@@ -10,7 +10,7 @@ Conflicts=shutdown.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'if /usr/local/sbin/fz-record-on; then if /usr/local/sbin/fz-record-on --excess; then printf "8 4 1 7" > /proc/sys/kernel/printk; else printf "4 4 1 7" > /proc/sys/kernel/printk; fi; printf on > /proc/sys/kernel/printk_devkmsg; else exit 0; fi'
+ExecStart=/bin/sh -c 'if /usr/local/sbin/fz-record-on; then if /usr/local/sbin/fz-record-on --excess; then printf "8 4 1 7" > /proc/sys/kernel/printk; else printf "4 4 1 7" > /proc/sys/kernel/printk; fi; printf on > /proc/sys/kernel/printk_devkmsg || true; else exit 0; fi'
 
 [Install]
 WantedBy=sysinit.target
