@@ -7,7 +7,7 @@ The release menu has two boot entries and a firmware entry; no submenu, no chain
 """
 import hashlib, pathlib, sys
 
-C = pathlib.Path(r'D:\CachyOS-ARM64\maverick-dev-candidate-20261110')
+C = pathlib.Path(r'D:\FroodzOS-ARM64\maverick-dev-candidate-20261110')
 v7 = (C / 'output' / 'grub.cfg.v7').read_text(encoding='utf-8').split('\n')
 pub = (C / 'output' / 'grub.cfg.public').read_text(encoding='utf-8').split('\n')
 

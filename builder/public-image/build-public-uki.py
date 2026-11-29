@@ -10,7 +10,7 @@ Outputs: froodzos-maverick-tp.efi (touchpad device tree) and froodzos-maverick-b
 import hashlib, importlib.util, json, lzma, os, re, shutil, subprocess, sys, fcntl
 from pathlib import Path
 
-D = Path('/mnt/d/CachyOS-ARM64'); C = D / 'maverick-dev-candidate-20261110'
+D = Path('/mnt/d/FroodzOS-ARM64'); C = D / 'maverick-dev-candidate-20261110'
 spec = importlib.util.spec_from_file_location('dt27uki', D / 'development/dt27-wifi/testing/boot-failure/build-dt27-wifi-uki.py')
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 BASE = C / 'input/kestrel-live-dt27-wifi.efi'; BASE_SHA = '4fb18edfb4ae2f2727658b5c94f43a3ccee78dd33d8e952a1b11a656ddd90867'

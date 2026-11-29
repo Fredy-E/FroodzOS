@@ -15,10 +15,10 @@ the table below is the one place to adjust a marker.
 import hashlib, json, os, re, select, shutil, socket, subprocess, sys, tempfile, time
 from pathlib import Path
 
-C = Path('/mnt/d/CachyOS-ARM64/maverick-dev-candidate-20261110'); B = Path('/mnt/d/FroodzOS-build')
+C = Path('/mnt/d/FroodzOS-ARM64/maverick-dev-candidate-20261110'); B = Path('/mnt/d/FroodzOS-build')
 IMG = B / os.environ.get('FZ_IMG', 'FroodzOS-0.1.0-dev-maverick-arm64-83n3-nofw.img'); TEST = B / 'qemu-public-test.img'
 EXPECT_BUILD = os.environ.get('FZ_EXPECT_BUILD', 'maverick-public-dev')
-FW = Path('/mnt/d/CachyOS-ARM64/testing/boot-failure/uefi-package/usr/share/qemu-efi-aarch64/QEMU_EFI.fd')
+FW = Path('/mnt/d/FroodzOS-ARM64/testing/boot-failure/uefi-package/usr/share/qemu-efi-aarch64/QEMU_EFI.fd')
 REC = os.environ.get('FZ_RECORDER', '').strip().lower()
 REC = 'full' if REC in ('1', 'full') else (REC if REC in ('power', 'unplug') else '')
 

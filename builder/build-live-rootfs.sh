@@ -22,7 +22,7 @@ Server = file:///srv/cachyos-arm64/aarch64
 EOF
 fi
 if ! pacman-key --list-keys "100A8D5D6E712043E283B2F0BF1F79CAB61B722F" >/dev/null 2>&1; then
-    pacman-key --add /mnt/d/CachyOS-ARM64/keys/offline/master-public.asc
+    pacman-key --add /mnt/d/FroodzOS-ARM64/keys/offline/master-public.asc
     pacman-key --lsign "100A8D5D6E712043E283B2F0BF1F79CAB61B722F"
 fi
 pacman -Sy --noconfirm
@@ -47,7 +47,7 @@ cp /usr/share/pacman/keyrings/archlinuxarm.* "$ROOT/usr/share/pacman/keyrings/" 
 arch-chroot "$ROOT" pacman-key --init
 arch-chroot "$ROOT" pacman-key --populate archlinuxarm
 if ! pacman-key --gpgdir "$ROOT/etc/pacman.d/gnupg" --list-keys "100A8D5D6E712043E283B2F0BF1F79CAB61B722F" >/dev/null 2>&1; then
-    pacman-key --gpgdir "$ROOT/etc/pacman.d/gnupg" --add /mnt/d/CachyOS-ARM64/keys/offline/master-public.asc
+    pacman-key --gpgdir "$ROOT/etc/pacman.d/gnupg" --add /mnt/d/FroodzOS-ARM64/keys/offline/master-public.asc
     pacman-key --gpgdir "$ROOT/etc/pacman.d/gnupg" --lsign "100A8D5D6E712043E283B2F0BF1F79CAB61B722F"
 fi
 BUILD_FPR=$(gpg --homedir /home/builder/.gnupg --list-keys --with-colons 'builder@local' | awk -F: '/^fpr/{print $10; exit}')

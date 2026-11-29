@@ -3,7 +3,7 @@
 # Build the firmware-free public-build root from the pinned private candidate SFS without unpacking it to disk:
 # loop-mount (read-only) -> tar stream -> public-root-filter.py -> sqfstar. Output goes to D:\FroodzOS-build (D: is tight).
 set -euo pipefail
-B=/mnt/d/CachyOS-ARM64/maverick-dev-candidate-20261110
+B=/mnt/d/FroodzOS-ARM64/maverick-dev-candidate-20261110
 IN=$B/input/airootfs.sfs
 OUTDIR=/mnt/d/FroodzOS-build
 M=/home/builder/mnt-cand

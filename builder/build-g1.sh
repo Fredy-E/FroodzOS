@@ -14,7 +14,7 @@ gcc -Q --help=target 2>/dev/null | grep -E 'march=|mtune=' | head -3
 echo "== G1: first signed package =="
 rm -rf /home/builder/g1
 sudo -u builder mkdir -p /home/builder/g1
-cp /mnt/d/CachyOS-ARM64/pkgs/cachyos-arm64-hello/PKGBUILD /home/builder/g1/
+cp /mnt/d/FroodzOS-ARM64/pkgs/cachyos-arm64-hello/PKGBUILD /home/builder/g1/
 chown builder /home/builder/g1/PKGBUILD
 
 sudo -u builder bash <<'BUILD'

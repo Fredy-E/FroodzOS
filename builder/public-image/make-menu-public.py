@@ -9,7 +9,7 @@ workstation, Ubuntu control) are not in the public image.
 """
 import hashlib, pathlib, sys
 
-C = pathlib.Path(r'D:\CachyOS-ARM64\maverick-dev-candidate-20261110')
+C = pathlib.Path(r'D:\FroodzOS-ARM64\maverick-dev-candidate-20261110')
 src = (C / 'output' / 'grub.cfg.v5').read_bytes()
 if hashlib.sha256(src).hexdigest() != 'cb726e554571304a113e5911021558dff691ee69ac00f105cca5033f77445d10':
     sys.exit('menu v5 pin mismatch')

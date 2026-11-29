@@ -21,9 +21,9 @@ MASTER=$(gpg --list-keys --with-colons 'master@local' | awk -F: '/^fpr/{print $1
 echo "MASTER_KEY=$MASTER"
 
 # export master public + private for the user's offline archive
-gpg --armor --export 'master@local' > /mnt/d/CachyOS-ARM64/keys/offline/master-public.asc
-gpg --armor --export-secret-keys 'master@local' > /mnt/d/CachyOS-ARM64/keys/offline/master-SECRET-backup.asc
-chmod 644 /mnt/d/CachyOS-ARM64/keys/offline/*.asc
+gpg --armor --export 'master@local' > /mnt/d/FroodzOS-ARM64/keys/offline/master-public.asc
+gpg --armor --export-secret-keys 'master@local' > /mnt/d/FroodzOS-ARM64/keys/offline/master-SECRET-backup.asc
+chmod 644 /mnt/d/FroodzOS-ARM64/keys/offline/*.asc
 
 # build key (builder's existing G1 key) — import into the project keyring and lsign
 export GNUPGHOME=/home/builder/.gnupg
