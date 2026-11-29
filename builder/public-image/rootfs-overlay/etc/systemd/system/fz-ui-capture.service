@@ -11,6 +11,7 @@ Type=simple
 ExecStartPre=-/usr/local/sbin/fz-ui-capture enable-qt
 ExecStart=/usr/local/sbin/fz-ui-capture journal-ui
 SyslogIdentifier=fz-ui-capture
+SuccessExitStatus=143
 Restart=always
 RestartSec=30
 KillMode=mixed

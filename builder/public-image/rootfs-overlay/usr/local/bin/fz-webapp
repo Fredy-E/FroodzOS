@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# FroodzOS: open a web service as its own app window (Helium --app), with one shared profile per service family.
+# Usage: fz-webapp word|excel|powerpoint|outlook|teams|onedrive|onenote|m365   (or: fz-webapp --list | --url NAME)
+# Microsoft 365 for the web is a service run by Microsoft in the browser; nothing of Microsoft is installed or shipped.
+# The profile (sign-in, cookies) lives in ~/.config/fz-webapps/microsoft on your stick or in RAM, never in the image.
+name=${1:-m365}
+[ $# -gt 0 ] && shift
+case "$name" in
+  --list) printf '%s\n' word excel powerpoint outlook teams onedrive onenote m365; exit 0 ;;
+  --url) name=${1:-m365}; [ $# -gt 0 ] && shift; printonly=1 ;;
+esac
+case "$name" in
+  word)       url=https://www.microsoft365.com/launch/word ;;
+  excel)      url=https://www.microsoft365.com/launch/excel ;;
+  powerpoint) url=https://www.microsoft365.com/launch/powerpoint ;;
+  onenote)    url=https://www.microsoft365.com/launch/onenote ;;
+  outlook)    url=https://outlook.office.com/mail/ ;;
+  teams)      url=https://teams.microsoft.com/v2/ ;;
+  onedrive)   url=https://www.microsoft365.com/launch/onedrive ;;
+  m365)       url=https://www.microsoft365.com/ ;;
+  *) echo "fz-webapp: unknown app '$name' (try --list)" >&2; exit 2 ;;
+esac
+if [ -n "${printonly:-}" ]; then printf '%s\n' "$url"; exit 0; fi
+profile=${XDG_CONFIG_HOME:-$HOME/.config}/fz-webapps/microsoft
+mkdir -p "$profile"
+exec /usr/local/bin/helium --app="$url" --user-data-dir="$profile" --class="fz-webapp-$name" \
+  --enable-features=WebRTCPipeWireCapturer "$@"

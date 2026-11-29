@@ -376,5 +376,25 @@ class FixtureTests(unittest.TestCase):
         self.assertNotIn("almaza", text.lower())
 
 
+class LaptopLogFindings(unittest.TestCase):
+    """Measured on the first dev.11 laptop boot (2026-11-28)."""
+
+    def test_qt_frame_debug_noise_is_recognised(self):
+        mod = load_module()
+        for msg in ("Setting frame event  QEvent::MouseMove", "handleUpdate QThread(0x1)",
+                    "requestUpdate", "deliverUpdateRequest"):
+            self.assertIsNotNone(mod.QT_FRAME_NOISE.match(msg), msg)
+        self.assertIsNone(mod.QT_FRAME_NOISE.match("QXcbConnection: Could not connect to display"))
+
+    def test_unit_treats_sigterm_as_success(self):
+        text = SERVICE.read_text(encoding="utf-8")
+        self.assertIn("SuccessExitStatus=143", text)
+
+    def test_record_kernel_unit_cannot_fail_on_locked_devkmsg(self):
+        # printk.devkmsg=on on the kernel command line locks the sysctl: the write is refused with EINVAL.
+        unit = (OVL / "etc/systemd/system/fz-record-kernel.service").read_text(encoding="utf-8")
+        self.assertIn("printk_devkmsg || true", unit)
+
+
 if __name__ == "__main__":
     unittest.main()

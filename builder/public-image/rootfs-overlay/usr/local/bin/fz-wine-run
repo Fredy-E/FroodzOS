@@ -1,0 +1,261 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-wine-run: open a Windows program with Wine (installed under /opt/wine) in a sandbox of its own.
+
+Usage: fz-wine-run [options] FILE [program arguments]
+Nothing is auto-run: the file manager entry asks first (--confirm). Never runs as root. Each program gets its own
+Wine prefix under ~/.local/share/fz-wine/prefixes, a log under ~/.local/state/fz-wine/logs and one line in runs.jsonl.
+Hybrid routing: the program's CPU type is read from its PE header. ARM64 programs run natively on Wine; x64 and x86
+programs need the FEX emulator DLLs next to Wine (libarm64ecfex.dll, libwow64fex.dll); Office and Teams installers are
+pointed to the web apps (fz-webapp); .apk files go to Waydroid. --explain shows the chosen layer, --force overrides hints.
+Exit codes: 0 ok, 2 usage, 3 bad file, 4 refused, 5 wine/prefix failure, 6 sandbox unavailable, 7 addon failure,
+8 no suitable layer installed for this program, otherwise the exit status of the program.
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+WINE_DEFAULT = "/opt/wine/bin/wine"
+KINDS = {".exe": "exe", ".msi": "msi", ".lnk": "lnk", ".bat": "bat", ".cmd": "bat", ".apk": "apk"}
+MACHINES = {0xAA64: "arm64", 0x8664: "x64", 0x14C: "x86"}
+EMULATOR_DLL = {"x64": "libarm64ecfex.dll", "x86": "libwow64fex.dll"}
+WEB_HINT = re.compile(r"(officesetup|office365|microsoft365|m365|winword|excel|powerpnt|outlook|onenote|msteams|teams_windows|teamssetup)", re.I)
+
+
+def die(code, msg):
+    sys.stderr.write("fz-wine-run: %s\n" % msg)
+    sys.exit(code)
+
+
+def parse(argv):
+    o = {"confirm": False, "explain": False, "yes": False, "prefix": None, "sandbox": None, "network": True,
+         "debug": False, "addons": False, "wine": WINE_DEFAULT, "dry": False, "gui": True, "force": False}
+    flags = {"--confirm": ("confirm", True), "--explain": ("explain", True), "--yes": ("yes", True),
+             "--no-network": ("network", False), "--debug": ("debug", True), "--install-addons": ("addons", True),
+             "--dry-run": ("dry", True), "--no-gui": ("gui", False), "--force": ("force", True)}
+    args = list(argv)
+    rest = []
+    while args:
+        a = args.pop(0)
+        if a in flags:
+            o[flags[a][0]] = flags[a][1]
+        elif a in ("--prefix", "--sandbox", "--wine"):
+            if not args:
+                die(2, "%s needs a value" % a)
+            o[a[2:]] = args.pop(0)
+        elif a.startswith("--") and not rest:
+            die(2, "unknown option %s" % a)
+        else:
+            rest.append(a)
+            rest.extend(args)
+            break
+    if not rest:
+        die(2, "usage: fz-wine-run [options] FILE [args]")
+    if o["sandbox"] not in (None, "bwrap", "none"):
+        die(2, "--sandbox must be bwrap or none")
+    o["file"], o["args"] = rest[0], rest[1:]
+    return o
+
+
+def pe_machine(path):
+    """CPU type named in the PE header: arm64, x64, x86 or unknown."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(64)
+            if head[:2] != b"MZ":
+                return "unknown"
+            f.seek(int.from_bytes(head[60:64], "little"))
+            pe = f.read(6)
+    except OSError:
+        return "unknown"
+    if pe[:4] != b"PE\0\0":
+        return "unknown"
+    return MACHINES.get(int.from_bytes(pe[4:6], "little"), "unknown")
+
+
+def route(o, kind, path):
+    """Pick the compatibility layer: dict(layer, arch, problem); problem is None or why nothing can run it."""
+    if kind == "apk":
+        ok = shutil.which("waydroid")
+        return {"layer": "Waydroid (Android)", "arch": "apk",
+                "problem": None if ok else "Waydroid is not installed; see fz-waydroid"}
+    arch = pe_machine(path) if kind == "exe" else "unknown"
+    if WEB_HINT.search(os.path.basename(path)) and not o["force"]:
+        return {"layer": "none", "arch": arch, "problem": "this looks like a Microsoft Office or Teams installer, which does not "
+                "work on Wine here; use the web apps (fz-webapp word|excel|teams|...) or add --force to try anyway"}
+    if arch in EMULATOR_DLL:
+        dll = os.path.join(os.path.dirname(os.path.dirname(o["wine"])), "lib/wine/aarch64-windows", EMULATOR_DLL[arch])
+        if not os.path.exists(dll):
+            return {"layer": "none", "arch": arch, "problem": "%s program: needs the FEX emulator (%s) next to Wine, which is "
+                    "not installed" % (arch, EMULATOR_DLL[arch])}
+        return {"layer": "Wine + FEX emulation (%s)" % arch, "arch": arch, "problem": None}
+    return {"layer": "Wine (native ARM64)" if arch == "arm64" else "Wine", "arch": arch, "problem": None}
+
+
+def slug_of(name):
+    base = os.path.splitext(os.path.basename(name))[0].lower()
+    return re.sub(r"[^a-z0-9._-]", "-", base)[:24].strip("-") or "app"
+
+
+def prefix_path(home, path, forced):
+    real = os.path.realpath(path)
+    key = hashlib.sha256((os.path.dirname(real) + "/" + os.path.basename(real)).encode()).hexdigest()[:12]
+    slug = re.sub(r"[^a-z0-9._-]", "-", forced.lower())[:24] if forced else slug_of(real)
+    return os.path.join(home, ".local/share/fz-wine/prefixes", "%s-%s" % (slug, key))
+
+
+def wine_argv(kind, wine, path, args):
+    if kind == "exe":
+        return [wine, path] + args
+    if kind == "msi":
+        return [wine, "msiexec", "/i", path] + args
+    if kind == "lnk":
+        return [wine, "start", "/unix", path] + args
+    return [wine, "cmd", "/c", path] + args
+
+
+def make_env(o, prefix, sandbox_home):
+    dll = "mscoree,mshtml=;winemenubuilder.exe=d"
+    if o["addons"]:
+        dll = "winemenubuilder.exe=d"
+    dbg = "fixme-all,err+all" + (",+seh,+loaddll" if o["debug"] else "")
+    env = {"HOME": sandbox_home, "WINEPREFIX": prefix, "WINEDEBUG": dbg, "WINEDLLOVERRIDES": dll,
+           "PATH": os.path.dirname(o["wine"]) + ":/usr/bin:/bin"}
+    fex32 = os.path.join(os.path.dirname(os.path.dirname(o["wine"])), "lib/wine/aarch64-windows", EMULATOR_DLL["x86"])
+    if os.path.exists(fex32):
+        env["HODLL"] = EMULATOR_DLL["x86"]  # 32-bit programs and the 32-bit half of a new prefix use FEX (Hangover build)
+    for k in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "PULSE_SERVER", "LANG"):
+        if os.environ.get(k):
+            env[k] = os.environ[k]
+    return env
+
+
+def bwrap_argv(o, prefix, sandbox_home, logdir, appdir, env, inner):
+    xdg = env.get("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
+    a = ["bwrap", "--unshare-all"] + (["--share-net"] if o["network"] else []) + [
+        "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/", "/", "--tmpfs", "/home",
+        "--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev", "--dev-bind-try", "/dev/dri", "/dev/dri",
+        "--dev-bind-try", "/dev/shm", "/dev/shm", "--bind", prefix, prefix, "--bind", sandbox_home, sandbox_home,
+        "--bind", logdir, logdir, "--ro-bind", appdir, appdir, "--ro-bind-try", "/tmp/.X11-unix", "/tmp/.X11-unix",
+        "--ro-bind-try", xdg + "/wayland-0", xdg + "/wayland-0", "--ro-bind-try", xdg + "/pulse", xdg + "/pulse"]
+    for k, v in sorted(env.items()):
+        a += ["--setenv", k, v]
+    return a + inner
+
+
+def dir_size(p):
+    total = 0
+    for root, _d, files in os.walk(p):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def wine_version(wine):
+    try:
+        return subprocess.run([wine, "--version"], capture_output=True, text=True, timeout=20).stdout.strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unavailable"
+
+
+def facts(o, path, prefix, sandbox, logpath, rt):
+    size = dir_size(prefix) if os.path.isdir(prefix) else 0
+    if rt["arch"] == "apk":
+        return "Program:  %s\nCompat layer: %s\nInstalls the Android app into Waydroid.\nLog:      %s" % (path, rt["layer"], logpath)
+    return ("Program:  %s (%s)\nCompat layer: %s, Wine %s\nSandbox:  %s\nNetwork:  %s\nPrefix:   %s (%d MB now)\nLog:      %s\n"
+            "Cost: Windows programs run through a compatibility layer, slower than native apps; x86/x64 programs also need emulation.%s" %
+            (path, rt["arch"], rt["layer"], wine_version(o["wine"]), sandbox, "yes" if o["network"] else "no", prefix,
+             size >> 20, logpath, ("\nProblem: " + rt["problem"]) if rt["problem"] else ""))
+
+
+def ask(o, text):
+    if o["yes"]:
+        return True
+    if o["gui"] and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")) and shutil.which("kdialog"):
+        return subprocess.run(["kdialog", "--yesno", text]).returncode == 0
+    sys.stderr.write(text + "\nRun it? [y/N] ")
+    sys.stderr.flush()
+    return sys.stdin.readline().strip().lower() in ("y", "yes")
+
+
+def main(argv):
+    o = parse(argv)
+    path = o["file"]
+    kind = KINDS.get(os.path.splitext(path)[1].lower())
+    if not os.path.isfile(path):
+        die(3, "no such file: %s" % path)
+    if kind is None:
+        die(3, "unsupported file type: %s" % path)
+    if os.geteuid() == 0:
+        die(4, "refusing to run Windows programs as root")
+    path = os.path.realpath(path)
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    rt = route(o, kind, path)
+    sandbox = o["sandbox"] or ("bwrap" if shutil.which("bwrap") else None)
+    if kind == "apk":
+        sandbox = "none"
+    if sandbox is None:
+        die(6, "bwrap is not installed; use --sandbox none to run without a sandbox")
+    if sandbox == "bwrap" and not shutil.which("bwrap") and not o["dry"]:
+        die(6, "bwrap is not installed")
+    prefix = prefix_path(home, path, o["prefix"])
+    sandbox_home = os.path.join(home, ".local/share/fz-wine/home")
+    logdir = os.path.join(home, ".local/state/fz-wine/logs")
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    logpath = os.path.join(logdir, "%s-%s.log" % (stamp, slug_of(path)))
+    text = facts(o, path, prefix, sandbox, logpath, rt)
+    if o["explain"]:
+        print(text)
+        return 0
+    if rt["problem"]:
+        die(8, rt["problem"])
+    in_downloads = any(c.lower() == "downloads" for c in path.split(os.sep))
+    if o["confirm"] or in_downloads:
+        if in_downloads and not o["confirm"]:
+            die(4, "refusing to run a program from a Downloads folder without --confirm")
+        if not ask(o, text):
+            die(4, "not confirmed, nothing was run")
+    env = make_env(o, prefix, sandbox_home)
+    run = ["waydroid", "app", "install", path] if kind == "apk" else wine_argv(kind, o["wine"], path, o["args"])
+    full = run if sandbox == "none" else bwrap_argv(o, prefix, sandbox_home, logdir, os.path.dirname(path), env, run)
+    if o["dry"]:
+        print(json.dumps({"argv": full, "env": env, "prefix": prefix, "log": logpath, "sandbox": sandbox}))
+        return 0
+    for d in (prefix, sandbox_home, logdir, os.path.dirname(logdir)):
+        os.makedirs(d, mode=0o700, exist_ok=True)
+    os.chmod(prefix, 0o700)
+    penv = dict(os.environ, **env)
+    penv["HOME"] = home
+    if kind != "apk" and not os.path.exists(os.path.join(prefix, ".fz-prefix-ok")):
+        boot = dict(penv, WINEDLLOVERRIDES="mscoree,mshtml=")
+        with open(logpath, "ab") as lg:
+            r = subprocess.run([o["wine"], "wineboot", "-i"], env=boot, stdout=lg, stderr=lg)
+        if r.returncode != 0:
+            die(5, "creating the Wine prefix failed (see %s)" % logpath)
+        open(os.path.join(prefix, ".fz-prefix-ok"), "w").close()
+    t0 = time.time()
+    with open(logpath, "ab") as lg:
+        code = subprocess.run(full, env=penv if sandbox == "none" else dict(os.environ), stdout=lg, stderr=lg).returncode
+    try:
+        if kind != "apk":
+            subprocess.run([os.path.join(os.path.dirname(o["wine"]), "wineserver"), "-k"], env=penv,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    rec = {"ts": stamp, "file": path, "argv": full, "prefix": prefix, "wine": o["wine"], "sandbox": sandbox,
+           "exit": code, "seconds": round(time.time() - t0, 2), "log": logpath}
+    with open(os.path.join(os.path.dirname(logdir), "runs.jsonl"), "a") as jf:
+        jf.write(json.dumps(rec) + "\n")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

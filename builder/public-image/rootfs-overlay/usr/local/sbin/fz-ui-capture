@@ -686,6 +686,9 @@ def parse_journal_line(line, redactor=None):
     return journal_record(obj, redactor)
 
 
+QT_FRAME_NOISE = re.compile(r"(Setting frame event|handleUpdate |requestUpdate|deliverUpdateRequest)")
+
+
 def _drain_file(writer, redactor, cursor, matches, label):
     cmd = ["journalctl", "-b", "-q", "--no-pager", "-o", "json", "-p", "debug",
            "-n", "50000", "--cursor-file=%s" % cursor] + list(matches)
@@ -722,6 +725,9 @@ def _drain_file(writer, redactor, cursor, matches, label):
             continue
         record, hit = parse_journal_line(raw.decode("utf-8", "replace"), redactor)
         if record is None:
+            continue
+        # Qt debug logging of every mouse move and scene-graph frame (measured: about 2000 lines in 4 minutes)
+        if record.get("severity") == "debug" and QT_FRAME_NOISE.match(str(record.get("message") or "")):
             continue
         try:
             writer.write(record)
@@ -1263,7 +1269,7 @@ def cmd_journal_ui():
                 count, event = drain_journal(writer, redactor, uid, env.get("FZ_LOG_BOOT_ID", ""))
             except (OSError, LocationFailed) as exc:
                 log("journal drain stopped: %s" % exc)
-                return 1
+                return 0 if STOP.is_set() else 1
             if count:
                 writer.flush()
             scheduled = ticks in (0, 2, 5, 13) or (ticks > 0 and ticks % 30 == 0)

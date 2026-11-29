@@ -1,0 +1,59 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# fz-addon: optional extras for the live system, installed from the Arch Linux ARM repositories on request (needs internet).
+#   fz-addon list | info NAME | install NAME [--yes] [--dry-run] | enter debian
+# Names: cosmic (second desktop session, Pop!_OS COSMIC), debian (a Debian arm64 container for .deb programs, via debootstrap and
+# systemd-nspawn), nix (the Nix package manager), distrobox (containers). Nothing here is part of the image: the live system keeps
+# the files in RAM unless a FROODZ_PERSIST partition is mounted (then the Debian container lives there). A package database refresh
+# plus install is a partial upgrade of the live system's packages; it is meant for a throw-away session, not for a system you keep.
+# Exit codes: 0 ok, 2 usage, 3 unknown add-on, 4 not confirmed, 5 failed.
+PAC_COSMIC_EXTRA="--assume-installed vulkan-driver"
+PERSIST=${FZ_PERSIST_MNT:-/run/fz-persist}
+RUN() { if [ -n "$DRY" ]; then echo "DRY $*"; else "$@"; fi; }
+die() { echo "fz-addon: $2" >&2; exit "$1"; }
+usage() { echo "usage: fz-addon list | info NAME | install NAME [--yes] [--dry-run] | enter debian" >&2; exit 2; }
+stratum_dir() { if mountpoint -q "$PERSIST" 2>/dev/null; then echo "$PERSIST/stratum"; else echo /var/lib/fz-stratum; fi; }
+describe() {
+  case "$1" in
+    cosmic) echo "COSMIC desktop (System76, Rust): adds a 'COSMIC' session next to Plasma at the login screen. About 160 MB download, 580 MB in RAM. Software rendering only (CPU), so expect it to be slower than on a laptop with GPU acceleration." ;;
+    debian) echo "Debian (trixie) arm64 container: debootstrap into $(stratum_dir)/debian, entered with 'fz-addon enter debian'. Use it for vendor .deb programs. About 300 MB download. Needs a persistent partition to survive a reboot." ;;
+    nix) echo "Nix package manager (Arch package 'nix'): gives access to nixpkgs binaries (for example fex, box64, teams-for-linux). Store in /nix (RAM unless you bind a persistent folder there)." ;;
+    distrobox) echo "distrobox and podman: run other distributions' containers with their own package managers." ;;
+    *) return 1 ;;
+  esac
+}
+need_root() { [ "$(id -u)" = 0 ] || [ -n "$DRY" ] || die 2 "run with sudo"; }
+confirm() { [ -n "$YES" ] && return 0; printf '%s\nContinue? [y/N] ' "$(describe "$1")" >&2; read -r a; case "$a" in y|Y|yes) return 0 ;; *) die 4 "not confirmed" ;; esac; }
+cmd=${1:-}; [ $# -gt 0 ] && shift
+DRY=; YES=; name=
+for a in "$@"; do case "$a" in --dry-run) DRY=1 ;; --yes) YES=1 ;; -*) usage ;; *) name=$a ;; esac; done
+case "$cmd" in
+  list) for n in cosmic debian nix distrobox; do printf '%-10s %s\n' "$n" "$(describe $n | cut -c1-90)"; done ;;
+  info) describe "$name" || die 3 "unknown add-on '$name'" ;;
+  enter)
+    [ "$name" = debian ] || usage
+    d=$(stratum_dir)/debian
+    [ -d "$d/usr" ] || die 5 "no Debian container yet: run 'sudo fz-addon install debian'"
+    exec systemd-nspawn -q -D "$d" -M fz-debian --as-pid2 /bin/bash ;;
+  install)
+    describe "$name" >/dev/null || die 3 "unknown add-on '$name'"
+    need_root; confirm "$name"
+    RUN pacman -Sy --noconfirm >/dev/null 2>&1 || die 5 "could not refresh the package databases (no internet?)"
+    case "$name" in
+      cosmic)
+        pk=$(pacman -Sgq cosmic 2>/dev/null | grep -v greeter | tr '\n' ' ')
+        [ -n "$pk" ] || [ -n "$DRY" ] || die 5 "the cosmic package group was not found"
+        RUN pacman -S --needed --noconfirm $PAC_COSMIC_EXTRA ${pk:-cosmic-session} || die 5 "pacman failed"
+        [ -n "$DRY" ] || [ -e /usr/share/wayland-sessions/cosmic.desktop ] || die 5 "the COSMIC session file is missing"
+        echo "COSMIC installed. Log out and pick the COSMIC session at the login screen." ;;
+      debian)
+        RUN pacman -S --needed --noconfirm debootstrap debian-archive-keyring || die 5 "pacman failed"
+        d=$(stratum_dir)/debian
+        RUN mkdir -p "$d"
+        RUN debootstrap --arch=arm64 --variant=minbase trixie "$d" http://deb.debian.org/debian || die 5 "debootstrap failed"
+        echo "Debian is ready. Enter it with: sudo fz-addon enter debian   (apt install ./some_arm64.deb)" ;;
+      nix) RUN pacman -S --needed --noconfirm nix || die 5 "pacman failed"; echo "Nix installed. See 'man nix' and https://wiki.archlinux.org/title/Nix" ;;
+      distrobox) RUN pacman -S --needed --noconfirm distrobox podman || die 5 "pacman failed" ;;
+    esac ;;
+  *) usage ;;
+esac
