@@ -8,6 +8,9 @@ namespaces and never mean a product release. Dates are record dates, not release
 
 Status: **development, not a qualified alpha. No qualified release exists; development pre-releases (`v0.1.0-dev*-maverick`) are published on GitHub and are marked as pre-releases.**
 
+### Fixed after the first native dev.13 boot (not yet released)
+- `fz-app`: the record files were created unreadable for the normal user under sudo (`fz-app list` said "Permission denied" and "no apps recorded"); they are now mode 644 and the script sets `umask 022`. `fz-app install flatpak:` now says up front that the first Flatpak app downloads its runtime (measured: 35 minutes for the Calculator on the USB stick).
+
 ### Direction (2026-11-11)
 - Main goal recorded: universal file and app compatibility, as native as feasible (`docs/releases/UNIVERSAL-COMPATIBILITY.md`). Not implemented yet.
 

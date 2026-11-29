@@ -20,6 +20,9 @@
 # Test hooks: FZ_APP_NET (up or down, overrides the network check), FZ_APP_PACMAN, FZ_APP_FLATPAK (executables to call, default pacman/flatpak), FZ_APP_HOME, FZ_APP_DRY (print
 # instead of acting), FZ_APP_FORCE_PERSISTENT=1 (treat the session as persistent), FZ_APP_PACMAN_ARGS (extra pacman arguments,
 # default "--assume-installed vulkan-driver", set it empty to disable).
+# Records and the restore log are world-readable on purpose: "fz-app list/status" run as a normal user. Under sudo the
+# live image's umask can be 077, which made the record files unreadable for the user (seen on the laptop, dev.13).
+umask 022
 PERSIST=${FZ_PERSIST_MNT:-/run/fz-persist}
 APPS=$PERSIST/apps
 PACMAN=${FZ_APP_PACMAN:-pacman}
@@ -56,6 +59,7 @@ record_add() {
   f=$(record_file "$kind") || return 1
   mkdir -p "$APPS" || return 1
   { [ -f "$f" ] && cat "$f"; for n in "$@"; do echo "$n"; done; } | sort -u > "$f.new" || return 1
+  chmod 644 "$f.new" 2>/dev/null
   mv "$f.new" "$f"
 }
 record_del() {
@@ -64,6 +68,7 @@ record_del() {
   f=$(record_file "$kind") || return 1
   [ -f "$f" ] || return 0
   grep -Fvx -- "$name" "$f" > "$f.new"
+  chmod 644 "$f.new" 2>/dev/null
   mv "$f.new" "$f"
 }
 cmd_status() {
@@ -124,6 +129,10 @@ cmd_install() {
     if [ -z "$ram" ]; then record_add pacman $pn || die 5 "could not write the record for:$pn"; fi
   fi
   if [ -n "$fn" ]; then
+    if [ -z "$DRY" ]; then
+      say "note: the first Flatpak app also downloads its runtime (often 0.5 to 1 GB, e.g. GNOME Platform) and writes about three times that to the stick;"
+      say "on a USB stick this can take 30 minutes or more. Later apps reuse the runtime. For small tools prefer pacman:NAME (seconds)."
+    fi
     exec_pm "$FLATPAK" install --noninteractive flathub $fn || die 5 "flatpak could not install:$fn"
     if [ -z "$ram" ]; then record_add flatpak $fn || die 5 "could not write the record for:$fn"; fi
   fi

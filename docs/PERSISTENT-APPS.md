@@ -79,7 +79,10 @@ that does not start with the ELF header.
 package it first tries the persistent cache, offline, with
 `--cachedir <partition>/pacman-pkg`; if that fails and a default route exists it
 retries from the repositories. Flatpak apps are installed from flathub only when they
-are gone. One failing app never stops the others. Each app gets one line in
+are gone. **Flatpak cost (measured on the laptop, dev.13):** `org.gnome.Calculator` pulled the GNOME runtime
+(about 550 MB of downloads, roughly 3 GB written to the USB stick) and took 35 minutes; `pacman:htop` took 21 seconds.
+The first Flatpak app pays for its runtime, later apps with the same runtime do not. Prefer `pacman:` for small tools.
+One failing app never stops the others. Each app gets one line in
 `<partition>/apps/restore.log`, which is trimmed to the last 200 lines; the detailed
 package manager output goes to `<partition>/apps/restore-detail.log`. Exit code 6
 means that at least one app failed, 5 that the package manager itself failed during
