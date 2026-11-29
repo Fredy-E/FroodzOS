@@ -1,15 +1,23 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# fz-persist: opt-in persistent home and Wi-Fi profiles for a FroodzOS live stick. With fz_persist=1 on the kernel command line and an ext4
+# fz-persist: opt-in persistence for a FroodzOS live stick. With fz_persist=1 on the kernel command line and an ext4
 # partition labelled FROODZ_PERSIST (on the boot stick or any attached disk), it mounts that partition and bind-mounts
 #   <partition>/home/<user>             over the live user's home directory (seeded from the live home on first use), and
 #   <partition>/nm-connections (0700)   over /etc/NetworkManager/system-connections (saved Wi-Fi networks and their passwords), and
-#   <partition>/waydroid                over /var/lib/waydroid (the Android image of Waydroid, so it is downloaded only once).
-# Everything else stays RAM-only. It runs before NetworkManager and the desktop session start. Without the flag, the label, or when
-# anything fails, it exits 0 and the session is simply not persistent. Whatever is stored on the partition (browser profiles, sign-ins,
-# Wi-Fi passwords) is readable by anyone who has the stick: use it only on media you control. Create the partition once with:
+#   <partition>/waydroid                over /var/lib/waydroid (the Android image of Waydroid, so it is downloaded only once), and
+#   <partition>/flatpak                 over /var/lib/flatpak (Flatpak apps and runtimes installed with fz-app), and
+#   <partition>/pacman-pkg              over /var/cache/pacman/pkg (downloaded Arch packages, reinstalled by fz-app), and
+#   <partition>/nix                     over /nix (the Nix store).
+# The last three binds happen only when the matching program is installed (flatpak, pacman, nix), so a session without them
+# keeps the old behaviour. The script also creates <partition>/apps (the fz-app records and its restore log) and
+# <partition>/stratum (the Debian container made by `fz-addon install debian`) without bind-mounting them.
+# Everything else stays RAM-only. It runs before NetworkManager and the desktop session start. Without the flag, the label, or
+# when anything fails, it exits 0 and the session is simply not persistent. Whatever is stored on the partition (browser
+# profiles, sign-ins, Wi-Fi passwords, installed programs) is readable by anyone who has the stick: use it only on media you
+# control. Create the partition once with:
 #   mkfs.ext4 -L FROODZ_PERSIST /dev/sdXN
-# Test hooks: FZ_CMDLINE, FZ_PERSIST_DEV, FZ_PERSIST_MNT, FZ_PERSIST_DRY (print instead of mounting).
+# Test hooks: FZ_CMDLINE, FZ_PERSIST_DEV, FZ_PERSIST_MNT, FZ_PERSIST_DRY (print instead of mounting), FZ_PERSIST_USER and
+# FZ_PERSIST_HOME (skip the passwd lookup, used by the tests when getent is missing).
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 CMDLINE=${FZ_CMDLINE:-/proc/cmdline}
 DEV=${FZ_PERSIST_DEV:-/dev/disk/by-label/FROODZ_PERSIST}
@@ -19,9 +27,11 @@ run() { if [ -n "$FZ_PERSIST_DRY" ]; then echo "DRY $*"; else "$@"; fi; }
 grep -qw 'fz_persist=1' "$CMDLINE" || exit 0
 i=0; while [ ! -e "$DEV" ] && [ $i -lt 40 ]; do sleep 0.5; i=$((i+1)); done
 [ -e "$DEV" ] || { say "no partition labelled FROODZ_PERSIST, session stays RAM-only"; exit 0; }
-U=$(getent passwd | awk -F: '$3>=1000 && $3<60000 && $7 !~ /nologin|false/ {print $1; exit}')
+U=${FZ_PERSIST_USER:-$(getent passwd 2>/dev/null | awk -F: '$3>=1000 && $3<60000 && $7 !~ /nologin|false/ {print $1; exit}')}
 [ -n "$U" ] || { say "no desktop user found"; exit 0; }
-H=$(getent passwd "$U" | cut -d: -f6); UID_=$(id -u "$U"); GID_=$(id -g "$U")
+H=${FZ_PERSIST_HOME:-$(getent passwd "$U" 2>/dev/null | cut -d: -f6)}
+[ -n "$H" ] || { say "no home directory for $U"; exit 0; }
+UID_=$(id -u "$U" 2>/dev/null || echo 0); GID_=$(id -g "$U" 2>/dev/null || echo 0)
 mkdir -p "$M" && run mount -o noatime,commit=30,errors=remount-ro "$DEV" "$M" || { say "could not mount $DEV"; exit 0; }
 P=$M/home/$U
 if [ ! -d "$P" ]; then
@@ -31,7 +41,7 @@ if [ ! -d "$P" ]; then
 fi
 run mount --bind "$P" "$H" && say "home of $U is persistent ($P)" || say "bind mount of the home failed"
 N=/etc/NetworkManager/system-connections
-if [ -d "$(dirname "$N")" ]; then
+if [ -d "$(dirname "$N")" ] || [ -n "$FZ_PERSIST_DRY" ]; then
   [ -d "$M/nm-connections" ] || { run mkdir -p "$M/nm-connections"; [ -d "$N" ] && run cp -a "$N/." "$M/nm-connections/" 2>/dev/null; }
   run chmod 700 "$M/nm-connections"; run chown root:root "$M/nm-connections"
   run mkdir -p "$N"; run mount --bind "$M/nm-connections" "$N" && say "saved Wi-Fi profiles are persistent"
@@ -40,4 +50,18 @@ fi
 if command -v waydroid >/dev/null 2>&1 || [ -n "$FZ_PERSIST_DRY" ]; then
   run mkdir -p "$M/waydroid" /var/lib/waydroid && run mount --bind "$M/waydroid" /var/lib/waydroid && say "Waydroid data is persistent ($M/waydroid)"
 fi
+# Installed software: Flatpak lives in /var/lib/flatpak, downloaded Arch packages in /var/cache/pacman/pkg and the Nix store in
+# /nix. Bind them only when the program is there (or in a dry run), so the normal desktop keeps its exact old bind list.
+if command -v flatpak >/dev/null 2>&1 || [ -n "$FZ_PERSIST_DRY" ]; then
+  run mkdir -p "$M/flatpak" /var/lib/flatpak && run mount --bind "$M/flatpak" /var/lib/flatpak && say "Flatpak apps are persistent ($M/flatpak)"
+fi
+if command -v pacman >/dev/null 2>&1 || [ -n "$FZ_PERSIST_DRY" ]; then
+  run mkdir -p "$M/pacman-pkg" /var/cache/pacman/pkg && run mount --bind "$M/pacman-pkg" /var/cache/pacman/pkg && say "downloaded pacman packages are persistent ($M/pacman-pkg)"
+fi
+if command -v nix >/dev/null 2>&1 || [ -n "$FZ_PERSIST_DRY" ]; then
+  run mkdir -p "$M/nix" /nix && run mount --bind "$M/nix" /nix && say "the Nix store is persistent ($M/nix)"
+fi
+# Not mounted, only created: fz-addon keeps its Debian container in <partition>/stratum, fz-app keeps its records and the
+# restore log in <partition>/apps.
+run mkdir -p "$M/apps" "$M/stratum"
 exit 0

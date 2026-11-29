@@ -1,0 +1,311 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# fz-app: keep software installed in a FroodzOS live session across reboots. When a FROODZ_PERSIST partition is mounted
+# (fz_persist=1 at boot, see fz-persist), every install is recorded under <partition>/apps and `fz-app restore` - run at
+# boot by fz-app-restore.service - installs the recorded apps that are missing again: pacman packages from the persistent
+# package cache (offline) or, if that fails and the network is up, from the repositories; Flatpak apps when they are gone.
+#   fz-app status                                   is this session persistent, which directories are bind-mounted, how many apps
+#   fz-app list                                     the recorded apps as pacman:NAME / flatpak:APPID
+#   fz-app install pacman:NAME... flatpak:APPID...  install (pacman -S --needed --noconfirm, flatpak install flathub) and record
+#   fz-app install --ram ...                        install for this session only; nothing is recorded and it is lost at power-off
+#   fz-app remove pacman:NAME|flatpak:APPID         uninstall and drop it from the record
+#   fz-app restore [--quiet]                        install the recorded apps that are missing; one line per app in restore.log
+#   fz-app appimage FILE                            copy an AppImage to ~/Applications and add a menu entry (never runs it)
+# Exit codes: 0 ok, 2 usage, 3 unknown, not recorded or not an ELF file, 4 not persistent, 5 package manager failed,
+# 6 partial restore (some apps failed).
+# Honest limitation: reinstalling pacman packages into a running live system is a partial upgrade. Packages that replace
+# libraries the desktop (or the running apps) already use can fail or break the session until the next boot; the cache holds
+# the versions that were installed, so a restore normally reinstalls exactly what was there before.
+# Everything on the partition is readable by whoever holds the stick; the record files contain package names only.
+# Test hooks: FZ_APP_NET (up or down, overrides the network check), FZ_APP_PACMAN, FZ_APP_FLATPAK (executables to call, default pacman/flatpak), FZ_APP_HOME, FZ_APP_DRY (print
+# instead of acting), FZ_APP_FORCE_PERSISTENT=1 (treat the session as persistent), FZ_APP_PACMAN_ARGS (extra pacman arguments,
+# default "--assume-installed vulkan-driver", set it empty to disable).
+PERSIST=${FZ_PERSIST_MNT:-/run/fz-persist}
+APPS=$PERSIST/apps
+PACMAN=${FZ_APP_PACMAN:-pacman}
+FLATPAK=${FZ_APP_FLATPAK:-flatpak}
+HOME_=${FZ_APP_HOME:-${HOME:-/root}}
+DRY=${FZ_APP_DRY:-}
+PAC_ARGS=${FZ_APP_PACMAN_ARGS---assume-installed vulkan-driver}
+SUDO=
+if [ "$(id -u 2>/dev/null || echo 0)" != 0 ] && command -v sudo >/dev/null 2>&1; then SUDO=sudo; fi
+say() { echo "fz-app: $*"; }
+warn() { echo "fz-app: $*" >&2; }
+die() { code=$1; shift; warn "$*"; exit "$code"; }
+usage() { echo "usage: fz-app status | list | install [--ram] pacman:NAME... flatpak:APPID... | remove KIND:NAME | restore [--quiet] | appimage FILE" >&2; exit 2; }
+is_mount() { command -v mountpoint >/dev/null 2>&1 && mountpoint -q "$1" 2>/dev/null; }
+is_persistent() { [ -n "${FZ_APP_FORCE_PERSISTENT:-}" ] && return 0; is_mount "$PERSIST"; }
+exec_pm() {
+  if [ -n "$DRY" ]; then echo "DRY ${SUDO:+$SUDO }$*"
+  elif [ -n "$SUDO" ]; then $SUDO "$@"
+  else "$@"
+  fi
+}
+parse_spec() {
+  KIND=${1%%:*}; NAME=${1#*:}
+  case ${1:-} in *:*) ;; *) return 1 ;; esac
+  case $KIND in pacman|flatpak) ;; *) return 1 ;; esac
+  [ -n "$NAME" ]
+}
+record_file() { case $1 in pacman) echo "$APPS/pacman.list" ;; flatpak) echo "$APPS/flatpak.list" ;; *) return 1 ;; esac; }
+record_has() { f=$(record_file "$1") && [ -f "$f" ] && grep -Fqx -- "$2" "$f"; }
+record_count() { f=$(record_file "$1") || return 1; if [ -f "$f" ]; then wc -l < "$f" | tr -d ' '; else echo 0; fi; }
+record_add() {
+  kind=$1; shift
+  [ -n "$DRY" ] && return 0
+  f=$(record_file "$kind") || return 1
+  mkdir -p "$APPS" || return 1
+  { [ -f "$f" ] && cat "$f"; for n in "$@"; do echo "$n"; done; } | sort -u > "$f.new" || return 1
+  mv "$f.new" "$f"
+}
+record_del() {
+  kind=$1; name=$2
+  [ -n "$DRY" ] && return 0
+  f=$(record_file "$kind") || return 1
+  [ -f "$f" ] || return 0
+  grep -Fvx -- "$name" "$f" > "$f.new"
+  mv "$f.new" "$f"
+}
+cmd_status() {
+  if is_persistent; then say "persistent: yes ($PERSIST)"; else say "persistent: no (nothing is mounted at $PERSIST)"; fi
+  bound=
+  for pair in "home=$HOME_" "wifi=/etc/NetworkManager/system-connections" "waydroid=/var/lib/waydroid" "flatpak=/var/lib/flatpak" "pacman-cache=/var/cache/pacman/pkg" "nix=/nix"; do
+    label=${pair%%=*}; target=${pair#*=}
+    if is_mount "$target"; then bound="$bound${bound:+, }$label"; fi
+  done
+  say "bound: ${bound:-none}"
+  p=$(record_count pacman); f=$(record_count flatpak)
+  say "apps: $((p + f)) recorded (pacman $p, flatpak $f)"
+  is_persistent || say "installs are refused in a RAM-only session; use --ram for a session-only install"
+  return 0
+}
+cmd_list() {
+  found=0
+  for kind in pacman flatpak; do
+    f=$(record_file "$kind")
+    [ -f "$f" ] || continue
+    while IFS= read -r n; do
+      n=$(printf '%s' "$n" | tr -d '\r')
+      [ -n "$n" ] || continue
+      echo "$kind:$n"
+      found=$((found+1))
+    done < "$f"
+  done
+  [ "$found" -gt 0 ] || say "no apps recorded"
+  return 0
+}
+cmd_install() {
+  ram=; specs=
+  for a in "$@"; do
+    case $a in
+      --ram) ram=1 ;;
+      -*) usage ;;
+      *) specs="$specs $a" ;;
+    esac
+  done
+  [ -n "$specs" ] || usage
+  for spec in $specs; do
+    parse_spec "$spec" || die 2 "bad app '$spec' (use pacman:NAME or flatpak:APPID)"
+  done
+  if [ -z "$ram" ] && ! is_persistent; then
+    die 4 "this session is not persistent (nothing is mounted at $PERSIST), nothing was installed; use --ram to install for this session only, or boot with fz_persist=1"
+  fi
+  pn=; fn=
+  for spec in $specs; do
+    parse_spec "$spec"
+    case $KIND in pacman) pn="$pn $NAME" ;; flatpak) fn="$fn $NAME" ;; esac
+  done
+  if [ -n "$pn" ]; then
+    if ! exec_pm "$PACMAN" -S --needed --noconfirm $PAC_ARGS $pn; then
+      warn "pacman failed; refreshing the package databases and trying once more (a partial upgrade, see the note in the header)"
+      exec_pm "$PACMAN" -Sy --noconfirm >/dev/null 2>&1
+      exec_pm "$PACMAN" -S --needed --noconfirm $PAC_ARGS $pn || die 5 "pacman could not install:$pn"
+    fi
+    if [ -z "$ram" ]; then record_add pacman $pn || die 5 "could not write the record for:$pn"; fi
+  fi
+  if [ -n "$fn" ]; then
+    exec_pm "$FLATPAK" install --noninteractive flathub $fn || die 5 "flatpak could not install:$fn"
+    if [ -z "$ram" ]; then record_add flatpak $fn || die 5 "could not write the record for:$fn"; fi
+  fi
+  if [ -n "$DRY" ]; then
+    say "dry run: nothing was installed or recorded"
+  elif [ -n "$ram" ]; then
+    say "installed for this session only (--ram): nothing was recorded, so it is lost at power-off"
+  else
+    say "recorded; the next boot with fz_persist=1 reinstalls whatever is missing"
+  fi
+  return 0
+}
+cmd_remove() {
+  [ $# -eq 1 ] || usage
+  parse_spec "$1" || die 2 "bad app '$1' (use pacman:NAME or flatpak:APPID)"
+  is_persistent || die 4 "this session is not persistent, there is no record to edit"
+  record_has "$KIND" "$NAME" || die 3 "$KIND:$NAME is not recorded"
+  case $KIND in
+    pacman) exec_pm "$PACMAN" -R --noconfirm "$NAME" || die 5 "pacman could not remove $NAME" ;;
+    flatpak) exec_pm "$FLATPAK" uninstall --noninteractive "$NAME" || die 5 "flatpak could not remove $NAME" ;;
+  esac
+  record_del "$KIND" "$NAME" || die 5 "could not update the record for $NAME"
+  say "removed $KIND:$NAME"
+  return 0
+}
+net_up() {
+  [ -n "$DRY" ] && return 0
+  if [ -n "${FZ_APP_NET:-}" ]; then [ "$FZ_APP_NET" = up ]; return $?; fi
+  if command -v ip >/dev/null 2>&1; then ip route 2>/dev/null | grep -q '^default'; return $?; fi
+  if command -v ping >/dev/null 2>&1; then ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1; return $?; fi
+  return 0
+}
+note() { [ -n "$quiet" ] || say "$*"; }
+logline() {
+  [ -n "$DRY" ] && return 0
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) $*" >> "$LOG"
+}
+pm_restore() {
+  if [ -n "$DRY" ]; then echo "DRY ${SUDO:+$SUDO }$*"
+  elif [ -n "$quiet" ]; then
+    if [ -n "$SUDO" ]; then $SUDO "$@" >> "$DETAIL" 2>&1; else "$@" >> "$DETAIL" 2>&1; fi
+  elif [ -n "$SUDO" ]; then $SUDO "$@"
+  else "$@"
+  fi
+}
+# Offline step, run once per restore: the persistent cache holds every package (and dependency) that was downloaded in an earlier
+# session. Install the newest cached file of each package with -U, which needs neither a database nor the network. Packages that
+# are already installed at that version are skipped (--needed).
+offline_u() {
+  d=$PERSIST/pacman-pkg
+  [ -d "$d" ] || return 1
+  files=$(ls "$d"/*.pkg.tar.* 2>/dev/null | grep -v '\.sig$' | sort -V | awk '{ b=$0; sub(/.*\//, "", b); n=b; sub(/-[^-]+-[^-]+-[^-]+\.pkg\.tar\..*$/, "", n); last[n]=$0 } END { for (k in last) print last[k] }')
+  [ -n "$files" ] || return 1
+  pm_restore "$PACMAN" -U --needed --noconfirm --noprogressbar $PAC_ARGS $files
+}
+restore_pacman() {
+  name=$1
+  if [ -z "$DRY" ] && "$PACMAN" -Q "$name" >/dev/null 2>&1; then
+    logline "pacman:$name present"; note "pacman:$name present"
+    ok=$((ok+1)); return 0
+  fi
+  if net_up && pm_restore "$PACMAN" -Sy --noconfirm --noprogressbar --cachedir "$PERSIST/pacman-pkg"        && pm_restore "$PACMAN" -S --needed --noconfirm --noprogressbar --cachedir "$PERSIST/pacman-pkg" $PAC_ARGS "$name"; then
+    logline "pacman:$name restored from the network"; note "pacman:$name restored from the network"
+    ok=$((ok+1)); return 0
+  fi
+  logline "pacman:$name FAILED"; note "pacman:$name FAILED"
+  failed=$((failed+1)); return 1
+}
+restore_flatpak() {
+  name=$1
+  if [ -z "$DRY" ] && "$FLATPAK" info "$name" >/dev/null 2>&1; then
+    logline "flatpak:$name already installed"; note "flatpak:$name already installed"
+    ok=$((ok+1)); return 0
+  fi
+  if pm_restore "$FLATPAK" install --noninteractive flathub "$name"; then
+    logline "flatpak:$name restored"; note "flatpak:$name restored"
+    ok=$((ok+1)); return 0
+  fi
+  logline "flatpak:$name FAILED"; note "flatpak:$name FAILED"
+  failed=$((failed+1)); return 1
+}
+trim_log() {
+  [ -n "$DRY" ] && return 0
+  [ -f "$LOG" ] || return 0
+  tail -n 200 "$LOG" > "$LOG.new" && mv "$LOG.new" "$LOG"
+}
+cmd_restore() {
+  quiet=
+  for a in "$@"; do
+    case $a in --quiet) quiet=1 ;; *) usage ;; esac
+  done
+  if ! is_persistent; then
+    [ -n "$quiet" ] || say "not persistent, nothing to restore"
+    return 0
+  fi
+  if [ -z "$DRY" ]; then mkdir -p "$APPS" "$PERSIST/pacman-pkg" || die 5 "could not create $APPS"; fi
+  LOG=$APPS/restore.log
+  DETAIL=$APPS/restore-detail.log
+  ok=0; failed=0; total=0
+  if [ -f "$APPS/pacman.list" ] && [ -s "$APPS/pacman.list" ]; then
+    missing=
+    while IFS= read -r name; do
+      name=$(printf '%s' "$name" | tr -d '\r'); [ -n "$name" ] || continue
+      if [ -n "$DRY" ] || ! "$PACMAN" -Q "$name" >/dev/null 2>&1; then missing=1; fi
+    done < "$APPS/pacman.list"
+    if [ -n "$missing" ]; then
+      if offline_u; then logline "pacman: cached packages installed offline"; note "pacman: cached packages installed offline"
+      else logline "pacman: no usable cached packages (offline step skipped)"; fi
+    fi
+  fi
+  for kind in pacman flatpak; do
+    f=$(record_file "$kind")
+    [ -f "$f" ] || continue
+    while IFS= read -r name; do
+      name=$(printf '%s' "$name" | tr -d '\r')
+      [ -n "$name" ] || continue
+      total=$((total+1))
+      case $kind in
+        pacman) restore_pacman "$name" ;;
+        flatpak) restore_flatpak "$name" ;;
+      esac
+    done < "$f"
+  done
+  trim_log
+  if [ "$total" -eq 0 ]; then
+    note "no recorded apps to restore"
+  else
+    note "restored $ok of $total recorded apps"
+  fi
+  [ "$failed" -eq 0 ] || return 6
+  return 0
+}
+cmd_appimage() {
+  [ $# -eq 1 ] || usage
+  src=$1
+  [ -f "$src" ] || die 3 "no such file: $src"
+  magic=$(head -c 4 "$src" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+  [ "$magic" = "7f454c46" ] || die 3 "not an ELF executable (an AppImage starts with the ELF header): $src"
+  base=${src##*/}
+  case $base in
+    *.AppImage) stem=${base%.AppImage} ;;
+    *.appimage) stem=${base%.appimage} ;;
+    *) stem=$base ;;
+  esac
+  slug=$(printf '%s' "$stem" | tr ' ' '-' | tr -cd 'A-Za-z0-9._-')
+  [ -n "$slug" ] || slug=fz-appimage
+  adir=$HOME_/Applications
+  dest=$adir/$base
+  ddir=$HOME_/.local/share/applications
+  desk=$ddir/$slug.desktop
+  if [ -n "$DRY" ]; then
+    echo "DRY mkdir -p $adir $ddir"; echo "DRY cp $src $dest"; echo "DRY chmod 755 $dest"; echo "DRY write $desk"
+    return 0
+  fi
+  mkdir -p "$adir" "$ddir" || die 5 "could not create $adir and $ddir"
+  cp "$src" "$dest" || die 5 "could not copy $src to $dest"
+  chmod 755 "$dest" || die 5 "could not make $dest executable"
+  case $dest in
+    *" "*) exec_line="Exec=\"$dest\" %U" ;;
+    *) exec_line="Exec=$dest %U" ;;
+  esac
+  {
+    echo "[Desktop Entry]"
+    echo "Type=Application"
+    echo "Name=$stem"
+    echo "$exec_line"
+    echo "Terminal=false"
+    echo "Categories=Utility;"
+  } > "$desk" || die 5 "could not write $desk"
+  say "installed $base as $dest (menu entry: $slug)"
+  is_persistent || say "this session is not persistent, so the copy is lost at power-off"
+  return 0
+}
+cmd=${1:-}; [ $# -gt 0 ] && shift
+case "$cmd" in
+  status) [ $# -eq 0 ] || usage; cmd_status ;;
+  list) [ $# -eq 0 ] || usage; cmd_list ;;
+  install) cmd_install "$@" ;;
+  remove) cmd_remove "$@" ;;
+  restore) cmd_restore "$@" ;;
+  appimage) cmd_appimage "$@" ;;
+  *) usage ;;
+esac
+code=$?
+exit "$code"

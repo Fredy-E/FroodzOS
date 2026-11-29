@@ -322,7 +322,7 @@ def build_recorder_stick(fs):
     subprocess.run(['mcopy', '-i', fs, '-o', str(script), '::/fz-recorder-selftest.sh'], check=True)
 
 
-def build_qemu_command(test_img, nvme, waydroid, recorder, monitor):
+def build_qemu_command(test_img, nvme, waydroid, recorder, monitor, persist=False):
     drive = ['-drive', 'if=none,id=stick,format=raw' + ('' if recorder else ',snapshot=on') + ',file=' + str(test_img),
              '-device', 'usb-storage,drive=stick']
     cmd = ['qemu-system-aarch64', '-M', 'virt,gic-version=3', '-cpu', 'cortex-a53', '-accel', 'tcg', '-m', '3072', '-smp', os.environ.get('FZ_SMP', '2'),
@@ -336,6 +336,9 @@ def build_qemu_command(test_img, nvme, waydroid, recorder, monitor):
     if nvme:
         cmd += ['-drive', 'if=none,id=nv,format=raw,snapshot=on,file=' + str(B / 'qemu-nvme-test.img'),
                 '-device', 'nvme,drive=nv,serial=fztest']
+    if persist:  # a throw-away ext4 disk labelled FROODZ_PERSIST, so fz-persist and fz-app run for real
+        cmd += ['-drive', 'if=none,id=pers,format=raw,snapshot=on,file=' + str(B / 'qemu-persist-test.img'),
+                '-device', 'usb-storage,drive=pers']
     return cmd
 
 
@@ -344,6 +347,36 @@ WINE_CMD = (b'echo ===WINE===; /opt/wine/bin/wine --version; echo WEBAPPS=$(fz-w
             b'timeout 1200 fz-wine-run --sandbox bwrap /run/archiso/bootmnt/fz-hello-x64.exe; echo WINEX64RC=$?; '
             b'timeout 1200 fz-wine-run --sandbox bwrap /run/archiso/bootmnt/fz-hello-a64.exe; echo WINERC=$?; '
             b'cat ~/.local/state/fz-wine/logs/*.log | tail -n 4; echo ===WINEEND===\n')
+
+# Chaffee (0.2): Open Anything, persistent apps and tools. Needs FZ_CHAFFEE=1 (adds a FROODZ_PERSIST disk and fz_persist=1).
+CHAFFEE_CMD = (b'echo ===CHAFFEE===; fz-open --explain /run/archiso/bootmnt/fz-hello-a64.exe 2>&1 | head -n 6; echo EXPLAINRC=$?; '
+               b'printf "x" > /tmp/fz-sample.zip; fz-open --dry-run --json /tmp/fz-sample.zip 2>&1 | head -n 3; '
+               b'echo FLATPAK=$(flatpak --version 2>&1); command -v plasma-discover; pacman -Q flatpak flatpak-kcm discover 7zip 2>&1 | wc -l; '
+               b'echo RESTOREUNIT=$(systemctl is-enabled fz-app-restore.service 2>&1); '
+               b'echo PERSISTSVC=$(systemctl is-active fz-persist.service 2>&1); sudo -n journalctl -u fz-persist.service --no-pager 2>&1 | tail -n 12; '
+               b'echo MNTS:; findmnt -rn -o TARGET | grep -E "^(/var/lib/flatpak|/var/cache/pacman/pkg|/var/lib/waydroid|/home/live)$"; '
+               b'sudo -n fz-app status 2>&1 | head -n 12; echo STATUSRC=$?; sudo -n fz-app list 2>&1 | head -n 4; '
+               b'sudo -n sh -c "FZ_PERSIST_DRY=1 FZ_CMDLINE=/proc/cmdline FZ_PERSIST_DEV=/dev/null FZ_PERSIST_USER=live FZ_PERSIST_HOME=/tmp/h FZ_PERSIST_MNT=/tmp/m fz-persist" > /tmp/fz-dry.txt 2>&1; echo DRYBINDS=$(grep -c "DRY mount --bind" /tmp/fz-dry.txt); '
+               b'echo ===CHAFFEEEND===\n')
+
+
+CHAFFEE_MARKER_KEYS = ('chaffee_open_explains_windows', 'chaffee_open_json', 'chaffee_flatpak_installed', 'chaffee_discover_installed',
+                       'chaffee_restore_unit_enabled', 'chaffee_persist_mounted', 'chaffee_app_status_ok', 'chaffee_persist_binds_dry')
+
+
+def evaluate_chaffee_markers(seg_text):
+    """Marker table for the Chaffee (0.2) block; pure text parsing so tests can feed canned guest output."""
+    s = seg_text
+    return {
+        'chaffee_open_explains_windows': 'EXPLAINRC=0' in s and bool(re.search(r'windows|wine', s, re.I)),
+        'chaffee_open_json': '"command": "fz-open"' in s,
+        'chaffee_flatpak_installed': bool(re.search(r'FLATPAK=Flatpak \d', s)),
+        'chaffee_discover_installed': '/usr/bin/plasma-discover' in s and 'was not found' not in s,
+        'chaffee_restore_unit_enabled': 'RESTOREUNIT=enabled' in s,
+        'chaffee_persist_mounted': 'PERSISTSVC=active' in s and '/var/lib/flatpak' in s.split('MNTS:')[-1] and '/var/cache/pacman/pkg' in s.split('MNTS:')[-1],
+        'chaffee_app_status_ok': 'STATUSRC=0' in s,
+        'chaffee_persist_binds_dry': bool(re.search(r'DRYBINDS=([5-9]|[1-9][0-9])\b', s)),
+    }
 
 
 def main():
@@ -356,6 +389,8 @@ def main():
     serial_opts = ' console=ttyAMA0,115200'
     if REC:
         serial_opts += ' fz_record=full kestrel_graphics=0'
+    if os.environ.get('FZ_CHAFFEE') == '1':
+        serial_opts += ' fz_persist=1'
     if os.environ.get('FZ_EXTRA_CMDLINE'):
         serial_opts += ' ' + os.environ['FZ_EXTRA_CMDLINE']
     cfg = cfg.replace('set timeout=10', 'set timeout=1').replace(' kestrel_efilog=0', ' kestrel_efilog=0' + serial_opts)
@@ -367,7 +402,14 @@ def main():
     NVME = os.environ.get('FZ_NVME') == '1'
     WD = os.environ.get('FZ_WAYDROID') == '1'
     WINE = os.environ.get('FZ_WINE') == '1'
-    if WINE:
+    CHAFFEE = os.environ.get('FZ_CHAFFEE') == '1'
+    if CHAFFEE:
+        pimg = B / 'qemu-persist-test.img'
+        pimg.unlink(missing_ok=True)
+        with pimg.open('wb') as f:
+            f.truncate(512 * 1024 * 1024)
+        subprocess.run(['mkfs.ext4', '-q', '-F', '-L', 'FROODZ_PERSIST', str(pimg)], check=True, capture_output=True)
+    if WINE or CHAFFEE:
         for exe in ('fz-hello-a64.exe', 'fz-hello-x64.exe'):
             subprocess.run(['mcopy', '-i', fs, '-o', str(B / 'wine' / exe), '::/' + exe], check=True)
     if NVME:
@@ -386,7 +428,7 @@ def main():
         with rec_disk.open('wb') as f:
             f.truncate(64 * 1024 * 1024)
         subprocess.run(['mkfs.vfat', '-F', '32', '-n', 'FZREC_TEST', str(rec_disk)], check=True, capture_output=True)
-    cmd = build_qemu_command(TEST, NVME, WD, REC, monitor)
+    cmd = build_qemu_command(TEST, NVME, WD, REC, monitor, CHAFFEE)
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
     start = time.monotonic(); out = b''; reason = 'deadline'; mu_at = None; typed = False; end_at = None; login_at = None
     nonce = 'qemu%06d' % (int(start) % 1000000)
@@ -403,6 +445,7 @@ def main():
             *([b'echo ===NVME===; ls /dev/nvme0n1*; for d in /dev/nvme0n1*; do echo "$d RO=$(sudo -n blockdev --getro $d)"; done; sudo -n dd if=/dev/zero of=/dev/nvme0n1p1 bs=512 count=1 conv=notrunc >/dev/null 2>&1; echo DDRC=$?; udevadm info -q property -n /dev/nvme0n1p1 | grep UDISKS_; echo ===NVMEEND===\n'] if NVME else []),
             *([b'echo ===WD===; sudo -n fz-waydroid check 2>&1 | tail -n 22; sudo -n lsmod | grep -c binder_linux; sudo -n fz-waydroid init 2>&1 | tail -n 3; echo ===WDEND===\n'] if WD else []),
             *([WINE_CMD] if WINE else []),
+            *([CHAFFEE_CMD] if CHAFFEE else []),
             b'echo ===MOUNTS===; findmnt -no SOURCE,FSTYPE / ; ls /run/archiso/bootmnt | head -8; echo ===END===\n']
     rec_cmds = [b'live\n', b'live\n',
                 b'echo FZREC_MARKER_' + nonce.encode() + b'\n',
@@ -464,6 +507,7 @@ def main():
     markers = {
         'grub_started': 'GNU GRUB' in text or 'Booting' in text or 'EFI stub' in text,
         'multi_user': mu_at is not None,
+        'system_running': bool(re.search(r'(?m)^running\s*$', seg('===JOBS===', '===JOBSEND==='))),  # systemd says running: no job left, the target was reached even when the console line was lost
         'logged_in_and_ran': '===END===' in clean,
         'identity_public_build': EXPECT_BUILD in clean and 'firmware-free public build' in clean,
         'no_firefox': "package 'firefox' was not found" in seg('===PHASE1===', '===PHASE1END==='),
@@ -493,6 +537,8 @@ def main():
         markers['wine_routes_arm64_native'] = 'Wine (native ARM64)' in wn
         markers['x64_runs_via_fex'] = 'WINEX64RC=7' in wn
         markers['wine_runs_arm64_pe'] = 'WINERC=7' in wn and 'hello from Windows ARM64 under Wine' in wn
+    if CHAFFEE:
+        markers.update(evaluate_chaffee_markers(seg('===CHAFFEE===', '===CHAFFEEEND===')))
     if WD:
         wd = seg('===WD===', '===WDEND===')
         markers['waydroid_binder_loads'] = 'binder filesystem: available' in wd
@@ -512,7 +558,7 @@ def main():
         if REC == 'power':
             passed = passed and powercut_markers_pass(powercut)
     else:
-        passed = all(markers[k] for k in ('multi_user', 'logged_in_and_ran', 'identity_public_build', 'kernel_package_renamed', 'selftest_pass', 'no_firefox', 'no_arch_logo', 'handlers_installed', 'r3_chromium_no_falkon', 'r3_files', 'smartlog_running')) and not markers['panic'] and (not NVME or all(markers[k] for k in ('nvme_all_read_only', 'nvme_write_refused', 'nvme_hidden_from_udisks'))) and (not WD or all(markers[k] for k in ('waydroid_binder_loads', 'waydroid_tools_present', 'waydroid_init_needs_persist'))) and (not WINE or all(markers[k] for k in ('wine_installed', 'webapps_listed', 'wine_not_in_binfmt', 'wine_routes_arm64_native', 'x64_runs_via_fex', 'wine_runs_arm64_pe')))
+        passed = (markers['multi_user'] or markers['system_running']) and all(markers[k] for k in ('logged_in_and_ran', 'identity_public_build', 'kernel_package_renamed', 'selftest_pass', 'no_firefox', 'no_arch_logo', 'handlers_installed', 'r3_chromium_no_falkon', 'r3_files', 'smartlog_running')) and not markers['panic'] and (not NVME or all(markers[k] for k in ('nvme_all_read_only', 'nvme_write_refused', 'nvme_hidden_from_udisks'))) and (not WD or all(markers[k] for k in ('waydroid_binder_loads', 'waydroid_tools_present', 'waydroid_init_needs_persist'))) and (not WINE or all(markers[k] for k in ('wine_installed', 'webapps_listed', 'wine_not_in_binfmt', 'wine_routes_arm64_native', 'x64_runs_via_fex', 'wine_runs_arm64_pe'))) and (not CHAFFEE or all(markers[k] for k in CHAFFEE_MARKER_KEYS))
     tail = clean[clean.rfind('===ID==='):] if '===ID===' in clean else clean[-3500:]
     summary = {'tag': tag, 'seconds': round(time.monotonic() - start, 1), 'stop_reason': reason, 'markers': markers, 'passed': passed,
                'image_sha256': img_sha, 'hardware_validated': False, 'recorder_mode': REC or None,

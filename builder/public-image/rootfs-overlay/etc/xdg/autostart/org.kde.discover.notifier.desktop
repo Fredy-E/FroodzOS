@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Discover update notifier
+Comment=Hidden on the live system: updates come with a new image, apps are installed with fz-app
+Exec=/usr/lib/DiscoverNotifier
+Hidden=true
+X-KDE-autostart-condition=false
