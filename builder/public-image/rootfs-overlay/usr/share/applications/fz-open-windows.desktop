@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Open with Windows compatibility layer (Wine)
+Comment=Runs a Windows program in its own sandbox and Wine prefix, after you confirm
+Exec=/usr/local/bin/fz-wine-run --confirm %f
+Icon=wine
+Terminal=false
+NoDisplay=true
+Categories=Utility;
+MimeType=application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;application/x-msi;application/x-ms-shortcut;application/x-bat;application/x-msdownload;application/x-dosexec;

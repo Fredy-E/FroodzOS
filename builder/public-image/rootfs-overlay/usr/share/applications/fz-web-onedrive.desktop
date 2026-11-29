@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=OneDrive (web)
+GenericName=Microsoft 365 in its own window
+Comment=Opens the Microsoft 365 web app in a separate window (needs internet and your Microsoft account; no Microsoft software is installed)
+Exec=/usr/local/bin/fz-webapp onedrive
+Icon=folder-cloud
+Terminal=false
+Categories=Network;FileTransfer;
+StartupWMClass=fz-webapp-onedrive

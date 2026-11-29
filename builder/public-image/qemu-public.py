@@ -339,6 +339,13 @@ def build_qemu_command(test_img, nvme, waydroid, recorder, monitor):
     return cmd
 
 
+WINE_CMD = (b'echo ===WINE===; /opt/wine/bin/wine --version; echo WEBAPPS=$(fz-webapp --list | wc -l); echo BINFMT:$(ls /proc/sys/fs/binfmt_misc)END; '
+            b'fz-wine-run --explain --sandbox none /run/archiso/bootmnt/fz-hello-a64.exe | grep "Compat layer"; '
+            b'timeout 1200 fz-wine-run --sandbox bwrap /run/archiso/bootmnt/fz-hello-x64.exe; echo WINEX64RC=$?; '
+            b'timeout 1200 fz-wine-run --sandbox bwrap /run/archiso/bootmnt/fz-hello-a64.exe; echo WINERC=$?; '
+            b'cat ~/.local/state/fz-wine/logs/*.log | tail -n 4; echo ===WINEEND===\n')
+
+
 def main():
     tag = os.environ.get('FZ_TAG', 'public-image-qemu-1')
     log_path = C / 'output' / (tag + '.log')
@@ -359,6 +366,10 @@ def main():
     subprocess.run(['mcopy', '-i', fs, '-o', str(tcfg), '::/boot/grub/grub.cfg'], check=True)
     NVME = os.environ.get('FZ_NVME') == '1'
     WD = os.environ.get('FZ_WAYDROID') == '1'
+    WINE = os.environ.get('FZ_WINE') == '1'
+    if WINE:
+        for exe in ('fz-hello-a64.exe', 'fz-hello-x64.exe'):
+            subprocess.run(['mcopy', '-i', fs, '-o', str(B / 'wine' / exe), '::/' + exe], check=True)
     if NVME:
         NVME_IMG = B / 'qemu-nvme-test.img'
         NVME_IMG.unlink(missing_ok=True)
@@ -391,6 +402,7 @@ def main():
             b'echo ===SELFTEST===; sudo -n python3 /usr/local/sbin/fz-touchpad.py --selftest; echo rc=$?\n',
             *([b'echo ===NVME===; ls /dev/nvme0n1*; for d in /dev/nvme0n1*; do echo "$d RO=$(sudo -n blockdev --getro $d)"; done; sudo -n dd if=/dev/zero of=/dev/nvme0n1p1 bs=512 count=1 conv=notrunc >/dev/null 2>&1; echo DDRC=$?; udevadm info -q property -n /dev/nvme0n1p1 | grep UDISKS_; echo ===NVMEEND===\n'] if NVME else []),
             *([b'echo ===WD===; sudo -n fz-waydroid check 2>&1 | tail -n 22; sudo -n lsmod | grep -c binder_linux; sudo -n fz-waydroid init 2>&1 | tail -n 3; echo ===WDEND===\n'] if WD else []),
+            *([WINE_CMD] if WINE else []),
             b'echo ===MOUNTS===; findmnt -no SOURCE,FSTYPE / ; ls /run/archiso/bootmnt | head -8; echo ===END===\n']
     rec_cmds = [b'live\n', b'live\n',
                 b'echo FZREC_MARKER_' + nonce.encode() + b'\n',
@@ -399,7 +411,7 @@ def main():
                 b'exit\n', b'SLEEP:20', b'live\n', b'live\n',
                 b'sh /run/archiso/bootmnt/fz-recorder-selftest.sh ' + nonce.encode() + b' /run/archiso/bootmnt ' + REC.encode() + b'\n']
     with log_path.open('xb') as log:
-        while time.monotonic() - start < 1500 and proc.poll() is None:
+        while time.monotonic() - start < (2400 if WINE else 1500) and proc.poll() is None:
             cleanw = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', out)
             if login_at is None and b'login:' in cleanw: login_at = time.monotonic()
             stalled = mu_at is None and login_at is not None and time.monotonic() - login_at > 120
@@ -421,7 +433,7 @@ def main():
                 else:
                     for line in CMDS:
                         proc.stdin.write(line); proc.stdin.flush(); time.sleep(12)
-                    end_at = time.monotonic() + 30
+                    end_at = time.monotonic() + (1700 if WINE else 30)  # the Wine step creates a Wine prefix under TCG: minutes
             if REC and hmp and (b'FZREC_POWER_READY' in out or b'FZREC_UNPLUG_READY' in out) and reason == 'logged-in':
                 time.sleep(6)
                 if REC == 'power':
@@ -439,6 +451,7 @@ def main():
             clean = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', out)
             if b'Falling back to interactive prompt' in out: reason = 'initramfs-mount-failure'; break
             if b'---[ end Kernel panic' in out: reason = 'kernel-panic'; break
+            if WINE and not REC and out.count(b'===END===') >= 2: reason = 'wine-steps-done'; break  # the typed command line echoes the marker once
             if b'===RECDIAGEND===' in out and REC and REC == 'full': reason = 'recorder-selftest'; break
             if mu_at is None and re.search(rb'Reached target [^\r\n]*Multi-User System', clean): mu_at = time.monotonic()
         if proc.poll() is None:
@@ -471,6 +484,15 @@ def main():
         markers['nvme_all_read_only'] = len(ros) >= 3 and all(v == '1' for _, v in ros)
         markers['nvme_write_refused'] = bool(re.search(r'DDRC=[1-9]', nv))
         markers['nvme_hidden_from_udisks'] = 'UDISKS_AUTO=0' in nv and 'UDISKS_IGNORE' not in nv and 'ro,nosuid,nodev,noexec' in nv
+    if WINE:
+        wn = seg('===WINE===', '===WINEEND===')
+        markers['wine_installed'] = 'wine-11.' in wn
+        markers['webapps_listed'] = 'WEBAPPS=8' in wn
+        bf = re.search(r'BINFMT:(.*?)END', wn)
+        markers['wine_not_in_binfmt'] = bf is not None and not re.search(r'wine|PE|windows', bf.group(1), re.I)
+        markers['wine_routes_arm64_native'] = 'Wine (native ARM64)' in wn
+        markers['x64_runs_via_fex'] = 'WINEX64RC=7' in wn
+        markers['wine_runs_arm64_pe'] = 'WINERC=7' in wn and 'hello from Windows ARM64 under Wine' in wn
     if WD:
         wd = seg('===WD===', '===WDEND===')
         markers['waydroid_binder_loads'] = 'binder filesystem: available' in wd
@@ -490,7 +512,7 @@ def main():
         if REC == 'power':
             passed = passed and powercut_markers_pass(powercut)
     else:
-        passed = all(markers[k] for k in ('multi_user', 'logged_in_and_ran', 'identity_public_build', 'kernel_package_renamed', 'selftest_pass', 'no_firefox', 'no_arch_logo', 'handlers_installed', 'r3_chromium_no_falkon', 'r3_files', 'smartlog_running')) and not markers['panic'] and (not NVME or all(markers[k] for k in ('nvme_all_read_only', 'nvme_write_refused', 'nvme_hidden_from_udisks'))) and (not WD or all(markers[k] for k in ('waydroid_binder_loads', 'waydroid_tools_present', 'waydroid_init_needs_persist')))
+        passed = all(markers[k] for k in ('multi_user', 'logged_in_and_ran', 'identity_public_build', 'kernel_package_renamed', 'selftest_pass', 'no_firefox', 'no_arch_logo', 'handlers_installed', 'r3_chromium_no_falkon', 'r3_files', 'smartlog_running')) and not markers['panic'] and (not NVME or all(markers[k] for k in ('nvme_all_read_only', 'nvme_write_refused', 'nvme_hidden_from_udisks'))) and (not WD or all(markers[k] for k in ('waydroid_binder_loads', 'waydroid_tools_present', 'waydroid_init_needs_persist'))) and (not WINE or all(markers[k] for k in ('wine_installed', 'webapps_listed', 'wine_not_in_binfmt', 'wine_routes_arm64_native', 'x64_runs_via_fex', 'wine_runs_arm64_pe')))
     tail = clean[clean.rfind('===ID==='):] if '===ID===' in clean else clean[-3500:]
     summary = {'tag': tag, 'seconds': round(time.monotonic() - start, 1), 'stop_reason': reason, 'markers': markers, 'passed': passed,
                'image_sha256': img_sha, 'hardware_validated': False, 'recorder_mode': REC or None,
