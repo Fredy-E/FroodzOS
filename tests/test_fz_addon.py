@@ -1,5 +1,6 @@
 """Tests for fz-addon (optional extras): dry runs only, no package manager, no root, no network."""
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -10,6 +11,7 @@ def run(*args, stdin=""):
     return subprocess.run(["sh", str(ADDON), *args], capture_output=True, text=True, input=stdin)
 
 
+@unittest.skipIf(sys.platform == "win32", "needs a POSIX sh and id")
 class Addon(unittest.TestCase):
     def test_list_names_every_addon(self):
         r = run("list")

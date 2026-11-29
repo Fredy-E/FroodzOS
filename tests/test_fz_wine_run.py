@@ -60,6 +60,7 @@ class Fixture(unittest.TestCase):
         return json.loads(r.stdout)
 
 
+@unittest.skipIf(sys.platform == "win32", "the launcher needs a POSIX host (geteuid, bubblewrap paths)")
 class WineRun(Fixture):
     def test_extension_dispatch(self):
         for name, tail in (("a.exe", ["{f}"]), ("a.msi", ["msiexec", "/i", "{f}"]), ("a.lnk", ["start", "/unix", "{f}"]),
@@ -175,6 +176,7 @@ def fake_pe(path, machine):
     Path(path).write_bytes(bytes(head) + b"PE\0\0" + machine.to_bytes(2, "little"))
 
 
+@unittest.skipIf(sys.platform == "win32", "the launcher needs a POSIX host (geteuid, bubblewrap paths)")
 class Routing(Fixture):
     """Hybrid routing: the CPU type in the PE header and the program's name pick the layer."""
 
