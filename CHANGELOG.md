@@ -8,8 +8,12 @@ namespaces and never mean a product release. Dates are record dates, not release
 
 Status: **development, not a qualified alpha. No qualified release exists; development pre-releases (`v0.1.0-dev*-maverick`) are published on GitHub and are marked as pre-releases.**
 
-### Fixed after the first native dev.13 boot (not yet released)
-- `fz-app`: the record files were created unreadable for the normal user under sudo (`fz-app list` said "Permission denied" and "no apps recorded"); they are now mode 644 and the script sets `umask 022`. `fz-app install flatpak:` now says up front that the first Flatpak app downloads its runtime (measured: 35 minutes for the Calculator on the USB stick).
+### Released (2026-11-29, 0.1.0-dev.14)
+- Pre-release `v0.1.0-dev.14-maverick` (build `maverick-public-dev-20261129.4`): **acceptance tooling and fixes from the first native dev.13 boot** (boot ecff07f6: clean, persistence mounted, `pacman` install 21 s, Flatpak Calculator 35 min, record unreadable for the user).
+- `fz-accept` (new): one command, run twice (before and after a reboot), runs the automatic laptop checks, installs through `fz-app`, asks five human questions, verifies the apps, a home marker and Wi-Fi after the reboot and writes a JSON and text report to the stick and the persistent partition. `docs/releases/ACCEPTANCE.md` maps it to the promotion gates. Menu entry "FroodzOS acceptance test".
+- `fz-app`: Flatpak installs run with the per-object fsync off in the persistent repository plus one `sync` at the end (benchmark of the Kingston stick: 9 MB/s sequential, 42 synced 32 KB files per second); a notice before a Flatpak install; the record files are world-readable (`umask 022`, `chmod 644`); tests for both.
+- `builder/public-image/qemu-cycle.py` (new): install - power off - boot without network - restore, in QEMU, driving `fz-accept` through both stages (passed in 442.7 s and 332.7 s).
+- Root r33 = r30 plus the changes above (overlay only; `fz-app`, `fz-accept`, its menu entry); boot images unchanged. Not booted natively yet.
 
 ### Direction (2026-11-11)
 - Main goal recorded: universal file and app compatibility, as native as feasible (`docs/releases/UNIVERSAL-COMPATIBILITY.md`). Not implemented yet.

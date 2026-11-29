@@ -20,6 +20,7 @@ TEST = B / 'qemu-cycle-test.img'
 PERSIST = B / 'qemu-cycle-persist.img'
 APP = os.environ.get('FZ_CYCLE_APP', 'htop')
 ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
+ANSI_B = re.compile(rb'\x1b\[[0-?]*[ -/]*[@-~]')
 
 BOOT1 = [
     'echo ===B1===',
@@ -31,6 +32,8 @@ BOOT1 = [
     'echo USERLIST:; fz-app list 2>&1; echo :USERLISTEND',
     'echo MODE=$(stat -c %a /run/fz-persist/apps/pacman.list)',
     'echo PKGCACHED=$(ls /run/fz-persist/pacman-pkg | grep -c "^%s-")' % APP,
+    # the real acceptance tool, stage 1 (no questions, no Flatpak); it must finish and leave a state file for stage 2
+    'fz-accept --no-prompts --no-flatpak --app %s --report-dir /tmp/acc1 2>&1 | tee /tmp/acc1.log | cut -c1-170; echo ACCEPT1RC=${PIPESTATUS[0]}; grep -E "^ACCEPT_STAGE|^\\[(PASS|FAIL)\\] (Install an Arch|The record)" /tmp/acc1.log; ls /tmp/acc1 | wc -l' % APP,
     'sudo -n sync; echo ===B1END===',
 ]
 BOOT2 = [
@@ -42,6 +45,7 @@ BOOT2 = [
     'echo RESTORELOG:; sudo -n tail -n 8 /run/fz-persist/apps/restore.log; echo :RESTORELOGEND',
     'pacman -Q %s; %s --version | head -n 1; echo AFTERRC=$?' % (APP, APP),
     'echo USERLIST:; fz-app list 2>&1; echo :USERLISTEND',
+    'fz-accept --no-prompts --report-dir /tmp/acc2 2>&1 | tee /tmp/acc2.log | cut -c1-170; echo ACCEPT2RC=${PIPESTATUS[0]}; grep -E "^ACCEPT_STAGE|^\\[(PASS|FAIL)\\] (Home folder|Arch package|fz-app-restore|fz-app list)" /tmp/acc2.log; ls /tmp/acc2 | wc -l',
     'sudo -n sync; echo ===B2END===',
 ]
 
@@ -71,9 +75,13 @@ def evaluate_cycle_markers(b1, b2, app='htop'):
         'cycle_b2_offline': 'DEFROUTES=0' in s2 and 'NICS=0' in s2,
         'cycle_b2_restore_finished': 'RESTORESTATE=inactive' in s2,
         'cycle_b2_restore_offline_from_cache': 'cached packages installed offline' in s2 and ('pacman:%s present' % app) in s2,
-        'cycle_b2_restore_counted': 'restored 1 of 1 recorded apps' in s2,
+        'cycle_b2_restore_unit_ok': '[PASS] fz-app-restore.service finished without error' in s2,
         'cycle_b2_app_runs_after_reboot': bool(re.search(ver, s2)) and 'AFTERRC=0' in s2,
         'cycle_b2_user_can_list': ('pacman:%s' % app) in l2 and 'Permission denied' not in l2,
+        # fz-accept itself: stage 1 ran and installed, stage 2 found stage 1 by itself and saw the app, the home marker and the restore unit
+        'cycle_accept_stage1_ran': 'ACCEPT_STAGE=1' in s1 and '[PASS] Install an Arch package' in s1,
+        'cycle_accept_stage2_detected': 'ACCEPT_STAGE=2' in s2,
+        'cycle_accept_stage2_checks': all(('[PASS] ' + t) in s2 for t in ('Home folder survived', 'Arch package', 'fz-app-restore.service finished')),
     }
 
 
@@ -90,21 +98,25 @@ def qemu_cmd(online):
     return cmd
 
 
-def run_boot(label, cmds, end_marker, online, log_path, deadline=1800):
+def run_boot(label, cmds, end_marker, online, log_path, deadline=2700):
     """Boot the test image, log in on the serial console, type cmds, wait for end_marker twice (echo + output), power off."""
     proc = subprocess.Popen(qemu_cmd(online), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
-    start = time.monotonic(); out = b''; login_at = None; typed = False; reason = 'deadline'; off_sent = False
+    start = time.monotonic(); out = b''; login_at = None; typed = False; nxt = 0; waiting = None; reason = 'deadline'; off_sent = False
     with open(log_path, 'ab') as log:
         while time.monotonic() - start < deadline and proc.poll() is None:
-            clean = ANSI.sub(b'', out)
+            clean = ANSI_B.sub(b'', out)
             if login_at is None and b'login:' in clean:
                 login_at = time.monotonic()
             if login_at and not typed and time.monotonic() - login_at > 90:
                 typed = True
                 for line in ('live', 'live'):
                     proc.stdin.write((line + '\n').encode()); proc.stdin.flush(); time.sleep(15)
-                for line in cmds:
-                    proc.stdin.write((line + '\n').encode()); proc.stdin.flush(); time.sleep(3)
+                nxt = 0; waiting = None
+            # One command at a time: lines typed ahead while a slow command runs reach bash as one bracketed
+            # paste and are never executed. Each command is followed by a marker whose text differs from its echo.
+            if typed and nxt < len(cmds) and (waiting is None or ('CMDDONE_%d' % waiting).encode() in clean):
+                proc.stdin.write(('%s; echo "CMDDONE""_%d"\n' % (cmds[nxt], nxt)).encode()); proc.stdin.flush()
+                waiting = nxt; nxt += 1
             if typed and not off_sent and clean.count(end_marker.encode()) >= 2:
                 time.sleep(5)
                 proc.stdin.write(b'sudo -n systemctl poweroff\n'); proc.stdin.flush(); off_sent = True; reason = 'powered-off'

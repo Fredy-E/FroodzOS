@@ -81,7 +81,7 @@ package it first tries the persistent cache, offline, with
 retries from the repositories. Flatpak apps are installed from flathub only when they
 are gone. **Flatpak cost (measured on the laptop, dev.13):** `org.gnome.Calculator` pulled the GNOME runtime
 (about 550 MB of downloads, roughly 3 GB written to the USB stick) and took 35 minutes; `pacman:htop` took 21 seconds.
-The first Flatpak app pays for its runtime, later apps with the same runtime do not. Prefer `pacman:` for small tools.
+The first Flatpak app pays for its runtime, later apps with the same runtime do not. Prefer `pacman:` for small tools. From dev.14 `fz-app` sets `fsync=false` in the Flatpak repository on the partition and runs one `sync` after the install (the stick manages about 42 synced small files per second, 9 MB/s for one big file); if the stick is pulled during an install, `flatpak repair` may be needed and the record file reinstalls the app at the next boot.
 One failing app never stops the others. Each app gets one line in
 `<partition>/apps/restore.log`, which is trimmed to the last 200 lines; the detailed
 package manager output goes to `<partition>/apps/restore-detail.log`. Exit code 6

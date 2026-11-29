@@ -27,6 +27,11 @@ pacman:htop
 :USERLISTEND
 MODE=644
 PKGCACHED=1
+ACCEPT1RC=0
+ACCEPT_STAGE=1 VERDICT=FAIL
+[PASS] Install an Arch package with fz-app (pacman:htop): done
+[PASS] The record is readable without sudo: pacman:htop
+5
 ===B1END===
 """
 B2 = """
@@ -38,7 +43,6 @@ NICS=0
 RESTORELOG:
 2026-11-29T20:00:00Z pacman: cached packages installed offline
 2026-11-29T20:00:01Z pacman:htop present
-2026-11-29T20:00:01Z restored 1 of 1 recorded apps
 :RESTORELOGEND
 htop 3.5.3-1
 htop 3.5.3-1-arch
@@ -46,6 +50,12 @@ AFTERRC=0
 USERLIST:
 pacman:htop
 :USERLISTEND
+ACCEPT2RC=1
+ACCEPT_STAGE=2 VERDICT=FAIL
+[PASS] Home folder survived the reboot (marker file): marker from the first boot found
+[PASS] Arch package htop is back after the reboot: htop 3.5.3-1
+[PASS] fz-app list works for the normal user: pacman:htop
+[PASS] fz-app-restore.service finished without error: success inactive
 ===B2END===
 """
 
