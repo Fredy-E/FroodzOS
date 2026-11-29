@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Service
+Name=Open Anything
+Comment=Open with the right viewer, helper or compatibility layer
+MimeType=all/allfiles;
+ServiceTypes=KonqPopupMenu/Plugin
+Actions=openWithOpenAnything;
+
+[Desktop Action openWithOpenAnything]
+Name=Open with Open Anything
+Exec=/usr/local/bin/fz-open --gui %F
+Icon=document-open

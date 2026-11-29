@@ -192,3 +192,19 @@ Research only, nothing shipped: Box64 (MIT), the Nix package manager, COSMIC, a 
 The build `maverick-public-dev-20261129.2` (root r28) is derived from the dev.11 root by overlay-only revisions (`FZ_SKIP_PACMAN=1`; r27 installed the Wine tarball, sha256 `0ca31b5d487eeca466ebfa899bcdd6b7578296ed6262558b676d645b2b296b44`, checked by `build-root.sh`; r28 set the version strings). No Arch Linux ARM package was added, removed or upgraded, so sections 1 to 14 apply unchanged; `pkglist.tsv` gains one row (`wine-hangover`).
 
 Open points: those of sections 2, 3, 5, 6, 7, 8 and 9. The Wine tarball hash and the final package list are recorded in the release manifest of the build.
+
+## 16. Addendum for the 0.1.0-dev.13 build (2026-11-29): Open Anything, persistent apps, Flatpak
+
+Ten unmodified Arch Linux ARM packages were added by the add-only root build (`FZ_ADD_ONLY=1`, no system upgrade; `7zip` was already installed). Their sources are those of the distribution (`SOURCE-OFFER.md` applies unchanged).
+
+| Package | Licence (as declared by the package) | Treatment |
+|---|---|---|
+| flatpak, xdg-dbus-proxy, libmalcontent | LGPL-2.1-or-later | Unmodified distribution packages. Accepted. |
+| ostree, flatpak-kcm, discover | LGPL-2.0-or-later (as declared by the packages) | Unmodified. Discover is installed only as the graphical front end for Flatpak. Accepted. |
+| composefs | LGPL-2.1-or-later, BSD-2-Clause OR GPL-2.0-or-later, GPL-2.0-only OR Apache-2.0, GPL-3.0-or-later (as declared; dependency of ostree) | Unmodified. Accepted. |
+| which | GPL-3.0-or-later (dependency of flatpak) | Unmodified. Accepted. |
+| qt6-webview | GPL-3.0-only, LGPL-3.0-only, Qt-GPL-exception-1.0 (the package also lists the Qt commercial licence, not used here; dependency of discover) | Unmodified. Accepted. |
+| archlinux-appstream-data | GPL (as declared by the package; application metadata for Discover) | Unmodified. Accepted. |
+| `fz-open`, `fz-app`, `fz-app-restore.service`, desktop and service-menu entries, `fz-persist` additions | Original, GPL-2.0-or-later | Accepted. |
+
+No Flatpak application, runtime or remote is in the image. `fz-app install flatpak:ID` downloads from Flathub at the user's request; the licences of those applications are theirs. `fz-open` never runs the opened file itself; it hands it to an installed viewer, to `fz-wine-run` (confirmation required) or to the add-ons. The persistent partition stores the user's own data and package files; the stick owner is warned in `docs/PERSISTENT-APPS.md` that it is not encrypted. Sections 1 to 15 apply otherwise unchanged; open points: those of sections 2, 3, 5, 6, 7, 8 and 9.

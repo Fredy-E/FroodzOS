@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Reinstall the apps recorded by fz-app when the FROODZ_PERSIST partition is present. Deliberately not ordered before the
+# display manager: restoring packages must never delay the desktop. It waits for the network so that apps missing from the
+# persistent cache can be fetched, and gives up after 15 minutes instead of blocking shutdown or the session.
+[Unit]
+Description=FroodzOS: reinstall apps recorded on the FROODZ_PERSIST partition (only with fz_persist=1)
+ConditionKernelCommandLine=fz_persist=1
+After=fz-persist.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/fz-app restore --quiet
+TimeoutStartSec=900
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

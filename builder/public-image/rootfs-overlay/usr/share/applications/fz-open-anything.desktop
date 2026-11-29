@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Open Anything
+Comment=Open any file with the right viewer, helper or compatibility layer
+Exec=/usr/local/bin/fz-open --gui %F
+Icon=document-open
+Terminal=false
+NoDisplay=false
+Categories=Utility;
+MimeType=application/octet-stream;

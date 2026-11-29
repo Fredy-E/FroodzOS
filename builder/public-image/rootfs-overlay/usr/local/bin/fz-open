@@ -1,0 +1,465 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-open: open a file of any kind with the right viewer, helper or compatibility layer.
+
+Usage: fz-open [--explain] [--dry-run] [--json] [--gui] [--yes] FILE...
+
+The file is never executed. Kind detection uses magic bytes, then the extension, then file(1) or
+xdg-mime; the first installed handler wins. Files are grouped per handler. AppImage, Debian and RPM
+packages are only explained (exit 8). Exit codes: 0 started, 2 usage, 3 missing/unreadable, 4 root
+refused, 5 no handler, 6 handler failed to start, 8 hint only.
+"""
+import json, os, shlex, shutil, subprocess, sys, time, zipfile
+
+CATEGORIES = {
+    "windows": [(["/usr/local/bin/fz-wine-run", "--confirm", "{file}"], True)],
+    "android": [(["/usr/local/bin/fz-wine-run", "--confirm", "{file}"], True)],
+    "diskimage": [(["/usr/local/bin/fz-mount-image", "{file}"], False)],
+    "flatpak": [(["flatpak", "install", "--user", "--from", "{file}"], True)],
+    "archive": [(["ark", "{files}"], False)], "document": [(["libreoffice", "{files}"], False)],
+    "pdf": [(["okular", "{files}"], False)], "web": [(["xdg-open", "{file}"], False)],
+    "image": [(["gwenview", "{files}"], False), (["xdg-open", "{file}"], False)],
+    "media": [(["haruna", "{files}"], False), (["xdg-open", "{file}"], False)],
+    "text": [(["kate", "{files}"], False), (["xdg-open", "{file}"], False)],
+    "directory": [(["dolphin", "{files}"], False), (["xdg-open", "{file}"], False)],
+    "unknown": [(["xdg-open", "{file}"], False)],
+}
+
+EXTENSIONS = {
+    "windows": ".exe .msi .lnk .bat .cmd", "android": ".apk", "appimage": ".appimage",
+    "deb": ".deb", "rpm": ".rpm", "flatpak": ".flatpakref .flatpakrepo .flatpak",
+    "archive": ".tar.gz .tar.xz .tar.zst .tar.bz2 .tgz .tbz2 .txz .tzst .zip .7z .rar .tar "
+               ".gz .xz .zst .bz2 .cab .cpio .lz4 .lzma",
+    "diskimage": ".iso .img .vhd .vhdx .vmdk .qcow2 .squashfs",
+    "document": ".odt .ods .odp .docx .xlsx .pptx .doc .xls .ppt .rtf .csv",
+    "pdf": ".pdf .epub .djvu",
+    "image": ".png .jpg .jpeg .gif .bmp .webp .tif .tiff .svg .svgz .ico .heic .avif",
+    "media": ".mp3 .flac .ogg .oga .opus .wav .m4a .aac .wma .mp4 .mkv .webm .avi .mov "
+             ".m4v .mpg .mpeg .wmv",
+    "web": ".html .htm .url .webloc",
+    "text": ".txt .md .markdown .json .log .yaml .yml .toml .ini .cfg .conf .py .sh .c .h "
+            ".cpp .hpp .js .ts .css .xml .sql .rs .go .java .rb .pl .php",
+}
+
+EXTRACTORS = ["bsdtar", "7z", "unar"]
+
+MIME_GROUPS = {
+    "pdf": "application/pdf application/epub+zip image/vnd.djvu",
+    "windows": "application/x-msdos-program application/x-msdownload "
+               "application/vnd.microsoft.portable-executable application/x-dosexec",
+    "deb": "application/vnd.debian.binary-package application/x-deb", "rpm": "application/x-rpm",
+    "diskimage": "application/x-iso9660-image application/x-cd-image application/x-apple-diskimage",
+    "archive": "application/zip application/x-zip-compressed application/x-7z-compressed "
+               "application/vnd.rar application/x-rar application/x-tar application/gzip "
+               "application/x-gzip application/x-xz application/zstd application/x-bzip2",
+    "flatpak": "application/vnd.flatpak application/vnd.flatpak.ref application/vnd.flatpak.repo",
+    "document": "application/msword application/rtf application/vnd.ms-excel "
+                "application/vnd.ms-powerpoint text/csv",
+    "directory": "inode/directory", "unknown": "application/octet-stream",
+}
+MIME_EXACT = {mime: kind for kind, mimes in MIME_GROUPS.items() for mime in mimes.split()}
+
+HINTS = {
+    "appimage": "AppImage files are never started automatically. If you trust this file, run "
+                "`chmod +x '{path}'` and then start it yourself, or install a Flatpak build instead.",
+    "deb": "A Debian package cannot be installed directly here. Use the Debian add-on: "
+           "`sudo fz-addon install debian`, `sudo fz-addon enter debian`, then "
+           "`apt install ./{name}`.",
+    "rpm": "An RPM package needs a compatible container. Use distrobox: create a Fedora "
+           "container, enter it, then `sudo dnf install {name}`.",
+    "flatpak": "Flatpak is not installed. Open Discover and install Flatpak support, then try "
+               "again with {name}.",
+}
+
+USAGE = "usage: fz-open [--explain] [--dry-run] [--json] [--gui] [--yes] FILE..."
+
+
+def die(code, msg):
+    sys.stderr.write("fz-open: %s\n" % msg)
+    sys.exit(code)
+
+
+def find_prog(prog):
+    """Resolve a handler, honouring FZ_OPEN_PATH (a colon-separated PATH override)."""
+    override = os.environ.get("FZ_OPEN_PATH")
+    if override is not None:
+        dirs = os.pathsep.join(d for d in override.split(os.pathsep) if d)
+        return shutil.which(os.path.basename(prog), path=dirs)
+    if os.path.isabs(prog):
+        return prog if os.path.isfile(prog) and os.access(prog, os.X_OK) else None
+    return shutil.which(prog)
+
+
+def show(o, msg, error=True):
+    sys.stderr.write("fz-open: %s\n" % msg)
+    if o.get("gui"):
+        kdialog = find_prog("kdialog")
+        if kdialog:
+            try:
+                subprocess.run([kdialog, "--error" if error else "--msgbox", msg])
+            except OSError:
+                pass
+
+
+def parse(argv):
+    o = {"explain": False, "dry": False, "json": False, "gui": False, "yes": False, "files": []}
+    flags = {"--explain": "explain", "--dry-run": "dry", "--json": "json", "--gui": "gui",
+             "--yes": "yes"}
+    args = list(argv)
+    while args:
+        a = args.pop(0)
+        if a == "--":
+            o["files"].extend(args)
+            break
+        if a in flags:
+            o[flags[a]] = True
+        elif a.startswith("-") and a != "-":
+            die(2, "unknown option %s\n%s" % (a, USAGE))
+        else:
+            o["files"].append(a)
+    if not o["files"]:
+        die(2, USAGE)
+    return o
+
+
+def zip_is_android(path):
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return "AndroidManifest.xml" in zf.namelist()
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
+def kind_from_magic(path, probe):
+    head, ext = probe[:4096], os.path.splitext(path)[1].lower()
+    if head.startswith(b"MZ"): return "windows", "magic: MZ executable header"
+    if head.startswith(b"\x7fELF") and head[8:11] == b"AI\x02": return "appimage", "magic: ELF AppImage"
+    if head.startswith(b"!<arch>\n") and b"debian-binary" in head: return "deb", "magic: Debian archive"
+    if head.startswith(b"\xed\xab\xee\xdb"): return "rpm", "magic: RPM package"
+    if probe[0x8001:0x8006] == b"CD001": return "diskimage", "magic: ISO9660 CD001 at 0x8001"
+    if head.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")):
+        if ext in (".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp"):
+            return "document", "extension: %s (ZIP container)" % ext
+        if ext == ".epub": return "pdf", "extension: .epub (ZIP container)"
+        if ext == ".apk": return "android", "magic: ZIP package (.apk)"
+        if zip_is_android(path): return "android", "magic: ZIP with AndroidManifest.xml"
+        return "archive", "magic: ZIP archive"
+    if head.startswith(b"%PDF"): return "pdf", "magic: PDF header"
+    if (head.startswith(b"\x89PNG\r\n\x1a\n") or head.startswith(b"\xff\xd8\xff")
+            or head.startswith((b"GIF87a", b"GIF89a")) or head.startswith(b"BM")):
+        return "image", "magic: image header"
+    if head.startswith((b"ID3", b"fLaC", b"OggS")): return "media", "magic: audio header"
+    if head.startswith(b"RIFF") and head[8:12] in (b"WAVE", b"AVI "): return "media", "magic: RIFF media"
+    if head.startswith(b"\x1aE\xdf\xa3"): return "media", "magic: Matroska"
+    if len(head) >= 12 and head[4:8] == b"ftyp": return "media", "magic: MP4/QuickTime"
+    if head.startswith((b"[Flatpak Ref]", b"[Flatpak Repo]")): return "flatpak", "magic: Flatpak ref"
+    return None, None
+
+
+def kind_from_extension(path):
+    name = os.path.basename(path).lower()
+    best = max(((len(ext), kind, ext) for kind, exts in EXTENSIONS.items()
+                for ext in exts.split() if name.endswith(ext)), default=None)
+    return (best[1], "extension: %s" % best[2]) if best else (None, None)
+
+
+def kind_from_mime(mime):
+    mime = (mime or "").strip().lower()
+    if mime in MIME_EXACT:
+        return MIME_EXACT[mime]
+    if mime.startswith(("application/vnd.oasis.opendocument.",
+                        "application/vnd.openxmlformats-officedocument.")):
+        return "document"
+    if mime.startswith("image/"):
+        return "image"
+    if mime.startswith(("audio/", "video/")):
+        return "media"
+    if mime.startswith(("text/html", "application/xhtml")):
+        return "web"
+    if mime.startswith("text/"):
+        return "text"
+    return None
+
+
+def query(argv):
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = r.stdout.strip().splitlines()
+    return lines[0].strip() if r.returncode == 0 and lines else None
+
+
+def classify(path):
+    if os.path.isdir(path):
+        return "directory", "directory"
+    try:
+        with open(path, "rb") as fh:
+            probe = fh.read(0x8006)
+    except OSError as exc:
+        return None, "unreadable: %s" % exc
+    kind, how = kind_from_magic(path, probe)
+    if not kind:
+        kind, how = kind_from_extension(path)
+    if not kind and find_prog("file"):
+        mime = query([find_prog("file"), "--mime-type", "-b", path])
+        kind, how = kind_from_mime(mime), "file(1): %s" % mime
+    if not kind and find_prog("xdg-mime"):
+        mime = query([find_prog("xdg-mime"), "query", "filetype", path])
+        kind, how = kind_from_mime(mime), "xdg-mime: %s" % mime
+    return (kind, how) if kind else ("unknown", "no known signature, extension or MIME type")
+
+
+def pick(kind):
+    for tokens, interactive in CATEGORIES.get(kind, []):
+        prog = find_prog(tokens[0])
+        if prog:
+            return {"argv": [prog] + list(tokens[1:]), "interactive": interactive,
+                    "multi": "{files}" in tokens}
+    return None
+
+
+def other_handlers(kind, chosen):
+    found = []
+    for tokens, _interactive in CATEGORIES.get(kind, []):
+        prog = find_prog(tokens[0])
+        if prog and [prog] + list(tokens[1:]) != chosen:
+            found.append([prog] + list(tokens[1:]))
+    return found
+
+
+def extractor():
+    return next((find_prog(name) for name in EXTRACTORS if find_prog(name)), None)
+
+
+def archive_stem(path):
+    base = os.path.basename(path)
+    low = base.lower()
+    for suffix in (".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2", ".tgz", ".tbz2", ".txz", ".tzst"):
+        if low.endswith(suffix):
+            return base[:-len(suffix)] or "extracted"
+    return os.path.splitext(base)[0] or "extracted"
+
+
+def dest_path(home, path, create=False):
+    root = os.path.join(home, "Extracted")
+    if create:
+        os.makedirs(root, exist_ok=True)
+    stem = archive_stem(path)
+    n = 1
+    while True:
+        dest = os.path.join(root, stem if n == 1 else "%s-%d" % (stem, n))
+        if create:
+            try:
+                os.makedirs(dest)
+                return dest
+            except FileExistsError:
+                pass
+        elif not os.path.exists(dest):
+            return dest
+        n += 1
+
+
+def extract_argv(tool, path, dest):
+    name = os.path.basename(tool)
+    if name.startswith("bsdtar"):
+        return [tool, "-xf", path, "-C", dest]
+    if name.startswith("7z"):
+        return [tool, "x", "-y", "-o" + dest, path]
+    return [tool, "-o", dest, path]
+
+
+def expand(tokens, files):
+    argv = []
+    for token in tokens:
+        if token in ("{file}", "{files}"):
+            argv.extend(files)
+        else:
+            argv.append(token)
+    return argv
+
+
+def plan_entry(path, kind, how, home):
+    template = HINTS.get(kind) if kind in ("appimage", "deb", "rpm") else None
+    hint = template.format(path=path, name=os.path.basename(path)) if template else None
+    entry = {"path": path, "kind": kind, "detected_by": how, "hint": hint, "plan": None,
+             "argv": None, "alternatives": [], "dest": None}
+    plan = None
+    if hint is None:
+        plan = pick(kind)
+        if kind == "flatpak" and plan is None:
+            hint = HINTS["flatpak"].format(path=path, name=os.path.basename(path))
+        elif kind == "archive" and plan is None:
+            tool = extractor()
+            if tool:
+                entry["dest"] = dest_path(home, path)
+                plan = {"argv": None, "interactive": False, "multi": False, "extract": tool}
+    entry["hint"], entry["plan"] = hint, plan
+    if plan and plan.get("extract"):
+        entry["argv"] = extract_argv(plan["extract"], path, entry["dest"])
+        entry["alternatives"] = [p for p in (find_prog(n) for n in EXTRACTORS)
+                                 if p and p != plan["extract"]]
+    elif plan:
+        entry["argv"] = expand(plan["argv"], [path])
+        entry["alternatives"] = [shlex.join(expand(a, [path]))
+                                 for a in other_handlers(kind, plan["argv"])]
+    return entry
+
+
+def describe(entry):
+    lines = ["File:  %s" % entry["path"], "Kind:  %s (%s)" % (entry["kind"], entry["detected_by"])]
+    if entry["hint"]:
+        lines.append("Refused: %s" % entry["hint"])
+    elif entry["plan"]:
+        lines.append("Handler: %s" % shlex.join(entry["argv"]))
+        if entry["dest"]:
+            lines.append("Destination: %s" % entry["dest"])
+        lines.append("Alternatives: %s" % (", ".join(entry["alternatives"]) or "none installed"))
+    else:
+        lines.append("Handler: none (no installed handler for %s)" % entry["kind"])
+    return "\n".join(lines)
+
+
+def json_entry(entry):
+    data = {"path": entry["path"], "kind": entry["kind"], "detected_by": entry["detected_by"],
+            "handler": shlex.join(entry["argv"]) if entry["argv"] else None,
+            "argv": entry["argv"], "alternatives": entry["alternatives"], "hint": entry["hint"],
+            "status": "hint" if entry["hint"] else ("ready" if entry["plan"] else "none")}
+    if entry["dest"]:
+        data["destination"] = entry["dest"]
+    return data
+
+
+def group_entries(entries):
+    groups, index = [], {}
+    for entry in entries:
+        plan = entry["plan"]
+        if plan and plan["multi"] and not plan.get("extract"):
+            key = tuple(plan["argv"])
+            if key not in index:
+                index[key] = {"entries": [], "plan": plan}
+                groups.append(index[key])
+            index[key]["entries"].append(entry)
+        else:
+            groups.append({"entries": [entry], "plan": plan})
+    return groups
+
+
+def log_run(home, path, kind, handler, rc):
+    if os.environ.get("FZ_OPEN_NOLOG") == "1":
+        return
+    directory = os.path.join(home, ".local", "state", "fz-open")
+    record = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "path": path,
+              "kind": kind, "handler": handler, "rc": rc}
+    try:
+        os.makedirs(directory, exist_ok=True)
+        with open(os.path.join(directory, "runs.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
+    except OSError:
+        pass
+
+
+def main(argv):
+    o = parse(argv)
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid and geteuid() == 0:
+        show(o, "refusing to open files as root")
+        sys.exit(4)
+    home = os.environ.get("FZ_OPEN_HOME") or os.environ.get("HOME") or os.path.expanduser("~")
+    entries, bad = [], False
+    for raw in o["files"]:
+        path = os.path.abspath(raw)
+        if not os.path.isdir(path) and not os.path.isfile(path):
+            show(o, "no such file: %s" % path)
+            bad = True
+            continue
+        kind, how = classify(path)
+        if kind is None:
+            show(o, "cannot read %s (%s)" % (path, how))
+            bad = True
+            continue
+        entries.append(plan_entry(path, kind, how, home))
+    if o["json"]:
+        print(json.dumps({"command": "fz-open", "files": [json_entry(e) for e in entries]}, indent=2))
+        return 3 if bad else 0
+    if o["explain"]:
+        for entry in entries:
+            print(describe(entry))
+            print()
+        return 3 if bad else 0
+
+    started = hinted = failed = nohandler = False
+    for group in group_entries(entries):
+        plan, members = group["plan"], group["entries"]
+        if plan is None:
+            for entry in members:
+                if entry["hint"]:
+                    show(o, entry["hint"], False)
+                    if not o["dry"]:
+                        log_run(home, entry["path"], entry["kind"], None, 8)
+                    hinted = True
+                else:
+                    show(o, "no handler for %s (kind %s: %s)"
+                         % (entry["path"], entry["kind"], entry["detected_by"]))
+                    if not o["dry"]:
+                        log_run(home, entry["path"], entry["kind"], None, 5)
+                    nohandler = True
+            continue
+        if plan.get("extract"):
+            entry = members[0]
+            dest = entry["dest"] if o["dry"] else dest_path(home, entry["path"], True)
+            ex_argv = extract_argv(plan["extract"], entry["path"], dest)
+            if o["dry"]:
+                print("would run: %s" % shlex.join(ex_argv))
+                started = True
+                continue
+            try:
+                result = subprocess.run(ex_argv, env=dict(os.environ, HOME=home),
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.PIPE, text=True)
+                rc = result.returncode
+                if rc and result.stderr:
+                    sys.stderr.write(result.stderr)
+            except OSError as exc:
+                show(o, "could not start %s: %s" % (plan["extract"], exc))
+                log_run(home, entry["path"], entry["kind"], shlex.join(ex_argv), 6)
+                failed = True
+                continue
+            if rc == 0:
+                print("fz-open: extracted %s to %s" % (entry["path"], dest))
+                started = True
+            else:
+                show(o, "could not extract %s (exit %s)" % (entry["path"], rc))
+                failed = True
+            log_run(home, entry["path"], entry["kind"], shlex.join(ex_argv), rc)
+            continue
+        run_argv = expand(plan["argv"], [e["path"] for e in members])
+        if o["dry"]:
+            print("would run: %s" % shlex.join(run_argv))
+            started = True
+            continue
+        try:
+            if plan["interactive"]:
+                rc = subprocess.run(run_argv, env=dict(os.environ, HOME=home)).returncode
+            else:
+                subprocess.Popen(run_argv, env=dict(os.environ, HOME=home), start_new_session=True,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+                rc = 0
+        except OSError as exc:
+            show(o, "could not start %s: %s" % (run_argv[0], exc))
+            for entry in members:
+                log_run(home, entry["path"], entry["kind"], shlex.join(run_argv), 6)
+            failed = True
+            continue
+        for entry in members:
+            log_run(home, entry["path"], entry["kind"], shlex.join(run_argv), rc)
+        started = True
+    for flag, code in ((bad, 3), (failed, 6), (started, 0), (nohandler, 5), (hinted, 8)):
+        if flag:
+            return code
+    return 5
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
