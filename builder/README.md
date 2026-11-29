@@ -2,7 +2,7 @@
 
 These are recipes and investigation tools from a dedicated ARM64 builder, not
 an installer for the host running them. The original workspace conventions are
-`/home/builder`, `/mnt/d/CachyOS-ARM64`, and the isolated `CachyOSBuilder` WSL2
+`/home/builder`, `/mnt/d/FroodzOS-ARM64`, and the isolated `CachyOSBuilder` WSL2
 distribution. Such absolute paths are historical conventions, not a guarantee
 that the scripts are portable or safe to run elsewhere.
 

@@ -4,7 +4,7 @@
 set -euo pipefail
 rm -rf /home/builder/pkg-linux
 sudo -u builder mkdir -p /home/builder/pkg-linux
-cp /mnt/d/CachyOS-ARM64/pkgs/linux-cachyos-arm64/PKGBUILD /home/builder/pkg-linux/
+cp /mnt/d/FroodzOS-ARM64/pkgs/linux-cachyos-arm64/PKGBUILD /home/builder/pkg-linux/
 chown builder /home/builder/pkg-linux/PKGBUILD
 
 sudo -u builder bash <<'BUILD'

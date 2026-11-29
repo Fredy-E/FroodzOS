@@ -11,10 +11,10 @@ egltest.py (EGL on the firmware-framebuffer DRM device) with: (1) LIBGL_ALWAYS_S
 import os, re, select, shutil, subprocess, time
 from pathlib import Path
 
-C = Path('/mnt/d/CachyOS-ARM64/maverick-dev-candidate-20261110'); B = Path('/mnt/d/FroodzOS-build')
+C = Path('/mnt/d/FroodzOS-ARM64/maverick-dev-candidate-20261110'); B = Path('/mnt/d/FroodzOS-build')
 IMG = B / os.environ.get('FZ_IMG', 'FroodzOS-0.1.0-dev.2-maverick-arm64-83n3.img'); TEST = B / 'qemu-egl-test.img'
 UKI = Path(os.environ['FZ_UKI']); tag = os.environ.get('FZ_TAG', 'egl')
-FW = Path('/mnt/d/CachyOS-ARM64/testing/boot-failure/uefi-package/usr/share/qemu-efi-aarch64/QEMU_EFI.fd')
+FW = Path('/mnt/d/FroodzOS-ARM64/testing/boot-failure/uefi-package/usr/share/qemu-efi-aarch64/QEMU_EFI.fd')
 log_path = C / 'output' / ('qemu-egl-%s.log' % tag); res_path = C / 'output' / ('qemu-egl-%s.txt' % tag)
 cfg = (C / 'output/grub.cfg.public').read_text(encoding='utf-8')
 cfg = cfg.replace('set timeout=10', 'set timeout=1').replace(' kestrel_efilog=0', ' kestrel_efilog=0 console=ttyAMA0,115200')

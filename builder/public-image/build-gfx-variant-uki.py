@@ -10,7 +10,7 @@ The cpio entry is rebuilt (header size field, padding) so no other entry moves.
 import importlib.util, fcntl, lzma, subprocess, sys
 from pathlib import Path
 
-D = Path('/mnt/d/CachyOS-ARM64')
+D = Path('/mnt/d/FroodzOS-ARM64')
 spec = importlib.util.spec_from_file_location('dt27uki', D / 'development/dt27-wifi/testing/boot-failure/build-dt27-wifi-uki.py')
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 src, envfile, out = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
