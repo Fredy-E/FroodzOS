@@ -126,6 +126,24 @@ class App(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.records("pacman"), ["htop", "zsh"])
 
+    def test_records_are_world_readable_even_under_a_strict_umask(self):
+        # Seen on the laptop (dev.13): under sudo the umask was 077, "fz-app list" as the normal user got "Permission denied".
+        env = dict(self.env)
+        env["FZ_APP_FORCE_PERSISTENT"] = "1"
+        r = subprocess.run([SH, "-c", 'umask 077; app=$1; shift; exec sh "$app" "$@"', "x", str(APP),
+                            "install", "pacman:htop", "flatpak:org.gnome.Calculator"],
+                           capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        for kind in ("pacman", "flatpak"):
+            mode = (self.persist / "apps" / (kind + ".list")).stat().st_mode & 0o777
+            self.assertEqual(mode & 0o044, 0o044, "%s.list mode %o" % (kind, mode))
+        self.assertIn("also downloads its runtime", r.stdout)
+        r = subprocess.run([SH, "-c", 'umask 077; app=$1; shift; exec sh "$app" "$@"', "x", str(APP),
+                            "remove", "pacman:htop"],
+                           capture_output=True, text=True, env=env, timeout=120)
+        mode = (self.persist / "apps" / "pacman.list").stat().st_mode & 0o777
+        self.assertEqual(mode & 0o044, 0o044, "after remove: mode %o" % mode)
+
     def test_install_uses_sudo_only_when_not_root(self):
         if hasattr(os, "getuid") and os.getuid() == 0:
             self.skipTest("running as root")
