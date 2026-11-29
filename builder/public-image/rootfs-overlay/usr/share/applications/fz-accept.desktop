@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=FroodzOS acceptance test
+Comment=Run the whole acceptance test once, reboot, run it again; writes one report to the stick
+Exec=konsole --hold -e fz-accept
+Icon=utilities-terminal
+Terminal=false
+Categories=System;

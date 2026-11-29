@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Pure tests for the install - power off - boot - restore QEMU cycle harness (marker table and command contract)."""
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("qemu_cycle", ROOT / "builder" / "public-image" / "qemu-cycle.py")
+MOD = importlib.util.module_from_spec(SPEC)
+sys.modules["qemu_cycle"] = MOD
+SPEC.loader.exec_module(MOD)
+
+B1 = """
+echo ===B1===
+===B1===
+PERSISTED=1
+BEFORERC=1
+DEFROUTES=1
+INSTALLRC=0
+fz-app: recorded; the next boot with fz_persist=1 reinstalls whatever is missing
+htop 3.5.3-1
+htop 3.5.3-1-arch
+USERLIST:
+pacman:htop
+:USERLISTEND
+MODE=644
+PKGCACHED=1
+ACCEPT1RC=0
+ACCEPT_STAGE=1 VERDICT=FAIL
+[PASS] Install an Arch package with fz-app (pacman:htop): done
+[PASS] The record is readable without sudo: pacman:htop
+5
+===B1END===
+"""
+B2 = """
+===B2===
+RESTORESTATE=inactive
+PERSISTED=1
+DEFROUTES=0
+NICS=0
+RESTORELOG:
+2026-11-29T20:00:00Z pacman: cached packages installed offline
+2026-11-29T20:00:01Z pacman:htop present
+:RESTORELOGEND
+htop 3.5.3-1
+htop 3.5.3-1-arch
+AFTERRC=0
+USERLIST:
+pacman:htop
+:USERLISTEND
+ACCEPT2RC=1
+ACCEPT_STAGE=2 VERDICT=FAIL
+[PASS] Home folder survived the reboot (marker file): marker from the first boot found
+[PASS] Arch package htop is back after the reboot: htop 3.5.3-1
+[PASS] fz-app list works for the normal user: pacman:htop
+[PASS] fz-app-restore.service finished without error: success inactive
+===B2END===
+"""
+
+
+class CycleMarkers(unittest.TestCase):
+    def test_good_transcript_passes_every_marker(self):
+        m = MOD.evaluate_cycle_markers(B1, B2, "htop")
+        self.assertEqual(set(m), set(MOD.CYCLE_MARKER_KEYS))
+        self.assertTrue(all(m.values()), [k for k, v in m.items() if not v])
+
+    def test_each_marker_can_fail(self):
+        base = (B1, B2)
+        broken = {
+            "cycle_b1_user_can_list": (B1.replace("pacman:htop", "fz-app: line 84: Permission denied"), B2),
+            "cycle_b1_record_world_readable": (B1.replace("MODE=644", "MODE=600"), B2),
+            "cycle_b1_install_ok": (B1.replace("INSTALLRC=0", "INSTALLRC=5"), B2),
+            "cycle_b1_app_absent_before": (B1.replace("BEFORERC=1", "BEFORERC=0"), B2),
+            "cycle_b1_package_cached": (B1.replace("PKGCACHED=1", "PKGCACHED=0"), B2),
+            "cycle_b2_offline": (B1, B2.replace("DEFROUTES=0", "DEFROUTES=1")),
+            "cycle_b2_restore_offline_from_cache": (B1, B2.replace("cached packages installed offline", "restored from the network")),
+            "cycle_b2_app_runs_after_reboot": (B1, B2.replace("AFTERRC=0", "AFTERRC=127")),
+            "cycle_b2_restore_finished": (B1, B2.replace("RESTORESTATE=inactive", "RESTORESTATE=failed")),
+        }
+        for key, (a, b) in broken.items():
+            with self.subTest(key=key):
+                self.assertFalse(MOD.evaluate_cycle_markers(a, b, "htop")[key])
+        self.assertTrue(all(MOD.evaluate_cycle_markers(*base, "htop").values()))
+
+    def test_empty_output_fails_everything(self):
+        self.assertFalse(any(MOD.evaluate_cycle_markers("", "", "htop").values()))
+
+    def test_boot_commands_wait_for_the_restore_unit_and_use_no_network_in_boot_two(self):
+        joined2 = "\n".join(MOD.BOOT2)
+        self.assertIn("fz-app-restore.service", joined2)
+        self.assertIn("is-active", joined2)
+        self.assertIn("'-nic', 'none'", Path(MOD.__file__).read_text(encoding="utf-8"))
+        self.assertIn("fz-app install pacman:", "\n".join(MOD.BOOT1))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,544 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-accept - one command that runs the whole acceptance test of this live image and writes one report.
+
+Run it twice with the same boot menu entry (it detects the stage by itself):
+  1st run (stage 1): automatic checks (boot health, persistence, network, power, devices, Open Anything, Windows layer),
+                     installs an Arch package (and optionally a Flatpak) with fz-app, asks a few questions that only a human
+                     can answer (touchpad, sound, brightness, desktop, external display) and writes the report.
+                     Then shut down normally and boot the same entry again.
+  2nd run (stage 2): checks that the apps and the home marker survived the reboot, that Wi-Fi came back by itself and that
+                     the system is as healthy as before, and writes the final report.
+Reports go to the current boot's Logs folder on the stick (read them from Windows) and to the persistent partition.
+
+  fz-accept [--no-prompts] [--no-flatpak] [--flatpak-app ID] [--app NAME] [--stage1|--stage2] [--report-dir DIR]
+
+Exit code 0: nothing failed (skipped and informational lines do not fail). 1: at least one check failed.
+It never changes a setting of the machine; it installs only through fz-app and writes only below the paths named above.
+"""
+import argparse
+import datetime
+import glob
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+
+PERSIST = os.environ.get("FZ_PERSIST_MNT", "/run/fz-persist")
+BOOTMNT = os.environ.get("FZ_ACCEPT_BOOTMNT", "/run/archiso/bootmnt")
+ALLOWED_FAILED = {"iio-sensor-proxy.service"}  # known and harmless on this laptop (no sensors hub)
+PASS, FAIL, SKIP, INFO = "pass", "fail", "skip", "info"
+FLATPAK_CAP_S = 1500  # one Flatpak install may run this long in the background before the report calls it a failure
+
+RESULTS = []
+
+
+def add(cid, title, status, detail=""):
+    RESULTS.append({"id": cid, "title": title, "status": status, "detail": str(detail).strip()})
+    mark = {PASS: "PASS", FAIL: "FAIL", SKIP: "skip", INFO: "info"}[status]
+    line = "[%s] %s" % (mark, title)
+    if detail:
+        line += ": " + str(detail).strip().replace("\n", " | ")[:300]
+    print(line, flush=True)
+
+
+def sh(cmd, timeout=60):
+    # Own process group, so a timeout kills grandchildren too: subprocess.run() would wait forever for a
+    # child (for example wine) that keeps the output pipe open after "sh" was killed.
+    try:
+        p = subprocess.Popen(["sh", "-c", cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                             errors="replace", start_new_session=True)
+    except OSError as exc:
+        return 127, str(exc)
+    try:
+        out, _ = p.communicate(timeout=timeout)
+        return p.returncode, (out or "").strip()
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            p.communicate(timeout=5)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
+        return 124, "timed out after %s s" % timeout
+
+
+def read(path, default=""):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read().strip()
+    except OSError:
+        return default
+
+
+def boot_id():
+    return read("/proc/sys/kernel/random/boot_id").replace("-", "") or "unknown"
+
+
+# ---------------------------------------------------------------- pure helpers (unit tested)
+
+def parse_failed_units(text):
+    """`systemctl --failed --no-legend --plain` -> set of unit names."""
+    names = set()
+    for line in text.splitlines():
+        parts = line.replace("●", " ").split()
+        if parts and "." in parts[0]:
+            names.add(parts[0])
+    return names
+
+
+def parse_nmcli_devices(text):
+    """`nmcli -t -f DEVICE,TYPE,STATE dev` -> list of (device, type, state)."""
+    rows = []
+    for line in text.splitlines():
+        p = line.split(":")
+        if len(p) >= 3:
+            rows.append((p[0], p[1], ":".join(p[2:])))
+    return rows
+
+
+def wifi_state(rows):
+    wifi = [r for r in rows if r[1] == "wifi"]
+    if not wifi:
+        return "none"
+    return "connected" if any(r[2].startswith("connected") for r in wifi) else "down"
+
+
+def parse_fz_app_status(text):
+    persistent = "persistent: yes" in text
+    m = re.search(r"bound: (.*)", text)
+    bound = [x.strip() for x in m.group(1).split(",")] if m else []
+    if bound == ["none"]:
+        bound = []
+    return persistent, bound
+
+
+def kernel_problems(text):
+    """Count lines that mean a real kernel problem (not ordinary warnings)."""
+    pat = re.compile(r"Oops|BUG:|Kernel panic|Call trace|Unable to handle kernel|refcount_t:|soft lockup|hard LOCKUP|blocked for more than", re.I)
+    return [ln for ln in text.splitlines() if pat.search(ln) and "Waydroid" not in ln][:5]
+
+
+def verdict(results):
+    c = {PASS: 0, FAIL: 0, SKIP: 0, INFO: 0}
+    for r in results:
+        c[r["status"]] += 1
+    return ("FAIL" if c[FAIL] else "PASS"), c
+
+
+# ---------------------------------------------------------------- automatic checks
+
+def check_identity():
+    osr = read("/etc/os-release")
+    bid = re.search(r"^BUILD_ID=(.*)$", osr, re.M)
+    ver = re.search(r"^VERSION_ID=\"?([^\"\n]*)", osr, re.M)
+    prod = read("/sys/class/dmi/id/product_name") or read("/sys/firmware/devicetree/base/model")
+    kern = os.uname().release
+    ok = bool(bid) and bool(ver)
+    add("identity", "Image identity", PASS if ok else FAIL,
+        "version %s build %s kernel %s machine %s" % (ver.group(1) if ver else "?", bid.group(1) if bid else "?", kern, prod or "?"))
+    laptop = "83N3" in prod or "IdeaPad" in prod or "Ideapad" in prod or "Lenovo" in read("/sys/class/dmi/id/sys_vendor")
+    add("hardware", "Running on the target laptop", PASS if laptop else INFO,
+        "yes: %s" % prod if laptop else "not the Lenovo 83N3 (%s): results are not laptop evidence" % (prod or "unknown machine"))
+
+
+def check_system():
+    rc, state = sh("systemctl is-system-running")
+    rc2, failed = sh("systemctl --failed --no-legend --plain")
+    names = parse_failed_units(failed)
+    bad = names - ALLOWED_FAILED
+    ok = state.strip() in ("running", "degraded") and not bad
+    add("system", "systemd is up and no unexpected unit failed", PASS if ok else FAIL,
+        "state=%s failed=%s" % (state.strip() or "?", ", ".join(sorted(names)) or "none") + (" unexpected: " + ", ".join(sorted(bad)) if bad else ""))
+    rc, dm = sh("sudo -n dmesg 2>/dev/null || dmesg 2>/dev/null", 20)
+    probs = kernel_problems(dm)
+    taint = read("/proc/sys/kernel/tainted", "?")
+    add("kernel", "No kernel oops, BUG, panic or lockup in dmesg", PASS if not probs else FAIL,
+        ("taint=%s " % taint) + ("; ".join(probs) if probs else "clean"))
+    rc, ro = sh("for d in /dev/nvme0n1*; do [ -e \"$d\" ] && echo \"$d $(blockdev --getro $d 2>/dev/null || sudo -n blockdev --getro $d)\"; done", 20)
+    if not ro.strip():
+        add("internal-ro", "Internal disk is read-only", SKIP, "no NVMe device")
+    else:
+        bad = [ln for ln in ro.splitlines() if not ln.strip().endswith(" 1")]
+        add("internal-ro", "Internal disk is read-only", PASS if not bad else FAIL, "all %d nodes read-only" % len(ro.splitlines()) if not bad else "; ".join(bad))
+    rc, rec = sh("systemctl is-active fz-smartlog")
+    add("recorder", "Log recorder running", PASS if rec.strip() == "active" else FAIL, rec.strip())
+    # Safe shutdown evidence: the kernel notes a dirty FAT volume when the previous boot did not unmount the stick cleanly.
+    # (Writing to the stick from Windows without ejecting it can set the same flag, so a failure here is a pointer, not a verdict.)
+    rc, dm2 = sh("sudo -n dmesg 2>/dev/null | grep -i -E 'FAT-fs .*(not properly unmounted|error)|EXT4-fs .*error' | head -n 3", 20)
+    add("prev-shutdown", "The previous shutdown left the stick and the partition clean", PASS if not dm2.strip() else FAIL,
+        dm2.strip().replace("\n", " | ") if dm2.strip() else "no dirty-volume or file-system error message")
+
+
+def check_persistence(expect_binds=("home", "wifi", "flatpak", "pacman-cache")):
+    rc, out = sh("fz-app status")
+    persistent, bound = parse_fz_app_status(out)
+    missing = [b for b in expect_binds if b not in bound]
+    add("persist", "Persistent partition mounted with its binds", PASS if persistent and not missing else FAIL,
+        "persistent=%s bound=%s" % (persistent, ",".join(bound) or "none") + (" missing: " + ",".join(missing) if missing else ""))
+    return persistent
+
+
+def check_network(started):
+    rc, dev = sh("nmcli -t -f DEVICE,TYPE,STATE dev")
+    state = wifi_state(parse_nmcli_devices(dev))
+    if state == "none":
+        add("wifi", "Wi-Fi connected", SKIP, "no Wi-Fi device")
+        return state
+    add("wifi", "Wi-Fi connected", PASS if state == "connected" else FAIL, state)
+    if state != "connected":
+        return state
+    rc, route = sh("ip route | grep -c '^default'")
+    add("route", "Default route present", PASS if route.strip() not in ("", "0") else FAIL, route.strip())
+    rc, out = sh("curl -fsSL -m 40 -r 0-6291455 -o /dev/null -w '%{speed_download} %{size_download}' https://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz", 60)
+    m = re.match(r"([\d.]+) (\d+)", out)
+    if m and int(m.group(2)) > 1000000:
+        add("download", "Download from the Internet works", PASS, "%.1f MB/s over %.1f MB" % (float(m.group(1)) / 1e6, int(m.group(2)) / 1e6))
+    else:
+        add("download", "Download from the Internet works", FAIL, out[-200:])
+    return state
+
+
+def check_power_thermal():
+    caps = glob.glob("/sys/class/power_supply/*/capacity")
+    if caps:
+        d = os.path.dirname(caps[0])
+        add("battery", "Battery readable", PASS, "%s%% status=%s" % (read(caps[0]), read(d + "/status")))
+    else:
+        add("battery", "Battery readable", FAIL, "no battery with a capacity file (ADSP firmware not running?)")
+    temps = []
+    for t in glob.glob("/sys/class/thermal/thermal_zone*/temp"):
+        try:
+            temps.append(int(read(t)))
+        except ValueError:
+            pass
+    if temps:
+        top = max(temps) / 1000.0
+        add("thermal", "Temperature below 80 C", PASS if top < 80 else FAIL, "hottest sensor %.1f C of %d" % (top, len(temps)))
+    else:
+        add("thermal", "Temperature below 80 C", FAIL, "no thermal zones")
+    rc, up = sh("cut -d' ' -f1 /proc/uptime")
+    add("uptime", "Uptime", INFO, "%s s" % up.strip())
+
+
+def check_devices():
+    cards = read("/proc/asound/cards")
+    add("sound-card", "Sound card present", PASS if cards and "no soundcards" not in cards else FAIL, (cards.splitlines() or ["none"])[0])
+    bl = glob.glob("/sys/class/backlight/*")
+    add("backlight", "Backlight present", PASS if bl else FAIL, "%s %s/%s" % (os.path.basename(bl[0]), read(bl[0] + "/brightness"), read(bl[0] + "/max_brightness")) if bl else "none")
+    tp = re.search(r"touchpad", read("/proc/bus/input/devices"), re.I)
+    add("touchpad", "Touchpad device present", PASS if tp else FAIL, "found" if tp else "none in /proc/bus/input/devices")
+    bt = glob.glob("/sys/class/bluetooth/hci*")
+    add("bluetooth", "Bluetooth controller present", PASS if bt else INFO, os.path.basename(bt[0]) if bt else "none (not required for 0.1)")
+    adsp = [read(p) for p in glob.glob("/sys/class/remoteproc/remoteproc*/state")]
+    names = [read(p) for p in glob.glob("/sys/class/remoteproc/remoteproc*/name")]
+    add("dsp", "ADSP running (battery and sound need it)", PASS if "running" in adsp else FAIL, ", ".join("%s:%s" % (n, s) for n, s in zip(names, adsp)) or "no remoteproc")
+    conns = []
+    for st in glob.glob("/sys/class/drm/card*-*/status"):
+        conns.append("%s=%s" % (os.path.basename(os.path.dirname(st)).split("-", 1)[-1], read(st)))
+    add("display-outputs", "Display outputs", INFO, ", ".join(conns) or "none listed")
+    # Evidence for the open "left and right swapped on some boots" question: how the two speaker amplifiers enumerated this boot.
+    rc, order = sh("sudo -n dmesg 2>/dev/null | grep -i -E 'wsa884x|SpkrLeft|SpkrRight|sdw:' | head -n 12 | cut -c1-120", 20)
+    rc, sdw = sh("ls /sys/bus/soundwire/devices 2>/dev/null | tr '\\n' ' '", 10)
+    rc, ctl = sh("amixer -c 0 scontrols 2>/dev/null | grep -i -E 'spkr' | head -n 4", 10)
+    add("speaker-order", "Speaker amplifier order this boot (for the left/right investigation)", INFO,
+        "sdw devices: %s | controls: %s | kernel: %s" % (sdw.strip() or "none", ctl.replace("\n", "; ") or "none", order.replace("\n", " ; ") or "none"))
+
+
+def check_open_anything():
+    with tempfile.TemporaryDirectory(prefix="fz-accept-") as d:
+        z = os.path.join(d, "sample.zip")
+        with zipfile.ZipFile(z, "w") as zf:
+            zf.writestr("hello.txt", "hello")
+        t = os.path.join(d, "note.txt")
+        with open(t, "w") as fh:
+            fh.write("plain text\n")
+        e = os.path.join(d, "fake.exe")
+        with open(e, "wb") as fh:
+            fh.write(b"MZ" + b"\0" * 62)
+        out = {}
+        for name, p in (("zip", z), ("text", t), ("exe", e)):
+            rc, o = sh("fz-open --explain %s" % p, 30)
+            out[name] = (rc, o)
+        ok = all(rc == 0 and "Kind:" in o for rc, o in out.values())
+        kinds = [re.search(r"Kind:\s*(\S+)", o).group(1) if re.search(r"Kind:\s*(\S+)", o) else "?" for _, o in out.values()]
+        add("open-anything", "fz-open classifies a zip, a text file and a Windows program", PASS if ok else FAIL, "kinds: " + ", ".join(kinds))
+
+
+def check_windows_layer():
+    rc, v = sh("/opt/wine/bin/wine --version", 120)
+    add("wine", "Wine starts and prints its version", PASS if v.startswith("wine-") else FAIL, v[-120:])
+    rc, w = sh("fz-webapp --list | wc -l")
+    add("webapps", "Microsoft 365 web-app launchers listed", PASS if w.strip() == "8" else FAIL, "%s launchers" % w.strip())
+
+
+# ---------------------------------------------------------------- apps and persistence
+
+def user_can_list(app_kind, name):
+    rc, out = sh("fz-app list")
+    return ("%s:%s" % (app_kind, name)) in out and "Permission denied" not in out, out
+
+
+def stage1_apps(app, flatpak_id):
+    rc, out = sh("sudo -n fz-app install pacman:%s" % app, 300)
+    present = sh("pacman -Q %s" % app)[0] == 0
+    add("app-install", "Install an Arch package with fz-app (pacman:%s)" % app, PASS if rc == 0 and present else FAIL, out.splitlines()[-1] if out else rc)
+    ok, listing = user_can_list("pacman", app)
+    add("app-record", "The record is readable without sudo", PASS if ok else FAIL, listing.replace("\n", ", ")[:160])
+    flat = None
+    if flatpak_id:
+        logf = os.path.join(PERSIST, "accept", "flatpak.log")
+        os.makedirs(os.path.dirname(logf), exist_ok=True)
+        lf = open(logf, "w")
+        flat = {"proc": subprocess.Popen(["sh", "-c", "sudo -n fz-app install flatpak:%s" % flatpak_id], stdout=lf, stderr=subprocess.STDOUT),
+                "start": time.monotonic(), "id": flatpak_id, "log": logf}
+    return flat
+
+
+def finish_flatpak(flat):
+    if not flat:
+        add("flatpak", "Install a Flatpak app from Flathub", SKIP, "not requested")
+        return None
+    p = flat["proc"]
+    left = FLATPAK_CAP_S - (time.monotonic() - flat["start"])
+    if p.poll() is None and left > 0:
+        print("Waiting for the Flatpak install (%s) for up to %d more minutes ..." % (flat["id"], int(left // 60) + 1), flush=True)
+        try:
+            p.wait(timeout=left)
+        except subprocess.TimeoutExpired:
+            pass
+    secs = int(time.monotonic() - flat["start"])
+    tail = read(flat["log"]).splitlines()[-1:] or [""]
+    if p.poll() is None:
+        p.terminate()
+        add("flatpak", "Install a Flatpak app from Flathub", FAIL, "still running after %d s: too slow (the stick is the limit)" % secs)
+        return None
+    ok = p.returncode == 0 and sh("flatpak info %s" % flat["id"])[0] == 0
+    add("flatpak", "Install a Flatpak app from Flathub (%s)" % flat["id"], PASS if ok else FAIL, "%d s; %s" % (secs, tail[0]))
+    return flat["id"] if ok else None
+
+
+def home_marker_write(bid):
+    path = os.path.expanduser("~/.fz-accept-home-marker")
+    with open(path, "w") as fh:
+        fh.write(json.dumps({"boot": bid, "time": time.time()}))
+    add("home-marker", "Wrote a marker file into the home folder", INFO, path)
+
+
+def stage2_checks(state, app):
+    path = os.path.expanduser("~/.fz-accept-home-marker")
+    try:
+        mk = json.loads(read(path))
+        add("home-survived", "Home folder survived the reboot (marker file)", PASS if mk.get("boot") == state.get("boot") else FAIL, "marker from the first boot found")
+    except ValueError:
+        add("home-survived", "Home folder survived the reboot (marker file)", FAIL, "marker missing or unreadable")
+    present = sh("%s --version" % app)[0] == 0 and sh("pacman -Q %s" % app)[0] == 0
+    add("app-survived", "Arch package %s is back after the reboot" % app, PASS if present else FAIL, sh("pacman -Q %s" % app)[1][:100])
+    ok, listing = user_can_list("pacman", app)
+    add("app-record-2", "fz-app list works for the normal user", PASS if ok else FAIL, listing.replace("\n", ", ")[:160])
+    rc, st = sh("systemctl show fz-app-restore.service -p Result -p ActiveState --value | tr '\\n' ' '")
+    add("restore-unit", "fz-app-restore.service finished without error", PASS if "success" in st else FAIL, st.strip())
+    rc, log = sh("sudo -n tail -n 6 %s/apps/restore.log" % PERSIST)
+    add("restore-log", "Restore log", INFO, log.replace("\n", " | "))
+    fid = state.get("flatpak")
+    if fid:
+        okf = sh("flatpak info %s" % fid)[0] == 0
+        add("flatpak-survived", "Flatpak app %s is back after the reboot" % fid, PASS if okf else FAIL, "installed" if okf else "missing")
+    else:
+        add("flatpak-survived", "Flatpak app survived the reboot", SKIP, "none was installed in the first boot")
+
+
+# ---------------------------------------------------------------- human questions
+
+QUESTIONS = [
+    ("desktop", "Desktop usable: panel, menu, Dolphin and Konsole open and respond?"),
+    ("touchpad", "Touchpad: pointer moves, left click selects, right click opens a menu (not swapped)?"),
+    ("sound", "Sound: a voice says \"Front Left\", then \"Front Right\". Did you hear it, and did \"Front Left\" come from the LEFT speaker? (answer n if silent or swapped)"),
+    ("brightness", "Brightness: the brightness keys (or the panel slider) change the screen brightness?"),
+    ("external", "External display on USB-C or HDMI shows a picture? (answer s if you have none to plug in)"),
+]
+
+
+def ask(prompts):
+    for qid, text in QUESTIONS:
+        if not prompts or not sys.stdin.isatty():
+            add("human-" + qid, text, SKIP, "not asked")
+            continue
+        if qid == "sound":
+            sh("timeout 12 speaker-test -c 2 -t wav -l 1 >/dev/null 2>&1", 16)
+        while True:
+            a = input("\n%s  [y]es / [n]o / [s]kip: " % text).strip().lower()[:1]
+            if a in ("y", "n", "s", ""):
+                break
+        if a == "y":
+            add("human-" + qid, text, PASS, "answered yes")
+        elif a == "n":
+            note = input("  what did you see or hear? (one line, Enter to skip): ").strip()
+            if qid == "sound":
+                print("  If the voice was on the wrong side, run  fz-swap-lr  afterwards and repeat the voice test; the report keeps this boot's speaker order.")
+            add("human-" + qid, text, FAIL, "answered no" + (": " + note if note else ""))
+        else:
+            add("human-" + qid, text, SKIP, "skipped")
+
+
+# ---------------------------------------------------------------- reports and state
+
+def report_dirs(override):
+    dirs = []
+    if override:
+        dirs.append(override)
+    else:
+        b = glob.glob(os.path.join(BOOTMNT, "Logs", "boot-" + (boot_id()[:8] + "*")))
+        if not b:
+            b = [p for p in glob.glob(os.path.join(BOOTMNT, "Logs", "boot-*")) if boot_id()[:8] in os.path.basename(p).replace("-", "")]
+        dirs += b[:1]
+        dirs.append(os.path.join(PERSIST, "accept", "reports"))
+    return dirs
+
+
+def write_reports(stage, dirs, started):
+    v, counts = verdict(RESULTS)
+    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    body = {"tool": "fz-accept", "stage": stage, "verdict": v, "counts": counts, "boot": boot_id(), "utc": ts,
+            "seconds": int(time.time() - started), "results": RESULTS}
+    text = ["FroodzOS acceptance report, stage %d, %s, verdict %s" % (stage, ts, v),
+            "pass %(pass)d, fail %(fail)d, skipped %(skip)d, info %(info)d" % counts, ""]
+    for r in RESULTS:
+        text.append("[%s] %s: %s" % (r["status"].upper(), r["title"], r["detail"]))
+    names = ("accept-stage%d-%s.json" % (stage, ts), "accept-stage%d-%s.txt" % (stage, ts))
+    written = []
+    for d in dirs:
+        try:
+            os.makedirs(d, exist_ok=True)
+            for name, data in zip(names, (json.dumps(body, indent=1), "\n".join(text) + "\n")):
+                with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
+                    fh.write(data)
+            written.append(d)
+        except OSError:
+            rc, _ = sh("sudo -n mkdir -p '%s'" % d)
+            ok = rc == 0
+            for name, data in zip(names, (json.dumps(body, indent=1), "\n".join(text) + "\n")):
+                p = subprocess.run(["sudo", "-n", "tee", os.path.join(d, name)], input=data, capture_output=True, text=True)
+                ok = ok and p.returncode == 0
+            if ok:
+                written.append(d)
+    home = os.path.expanduser("~/fz-accept-report.txt")
+    try:
+        with open(home, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(text) + "\n")
+        written.append(home)
+    except OSError:
+        pass
+    sh("sync")
+    return v, counts, written
+
+
+def load_state():
+    try:
+        return json.loads(read(os.path.join(PERSIST, "accept", "state.json")))
+    except ValueError:
+        return {}
+
+
+def save_state(state):
+    d = os.path.join(PERSIST, "accept")
+    try:
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "state.json"), "w") as fh:
+            json.dump(state, fh)
+    except OSError:
+        subprocess.run(["sudo", "-n", "sh", "-c", "mkdir -p '%s' && cat > '%s/state.json'" % (d, d)], input=json.dumps(state), text=True)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Run the FroodzOS acceptance test.")
+    ap.add_argument("--no-prompts", action="store_true", help="do not ask the human questions (they are reported as skipped)")
+    ap.add_argument("--no-flatpak", action="store_true", help="do not install a Flatpak app")
+    ap.add_argument("--flatpak-app", default="org.gnome.Calculator")
+    ap.add_argument("--app", default="htop", help="Arch package used for the install-reboot-restore proof")
+    ap.add_argument("--stage1", action="store_true")
+    ap.add_argument("--stage2", action="store_true")
+    ap.add_argument("--report-dir", default="")
+    args = ap.parse_args(argv)
+    started = time.time()
+    state = load_state()
+    persistent = os.path.ismount(PERSIST) or bool(os.environ.get("FZ_ACCEPT_FORCE_PERSISTENT"))
+    if args.stage2 or (not args.stage1 and state.get("stage1_done") and state.get("boot") != boot_id() and not state.get("stage2_done")):
+        stage = 2
+    else:
+        stage = 1
+    print("FroodzOS acceptance test, stage %d%s\n" % (stage, " (after the reboot)" if stage == 2 else ""), flush=True)
+    check_identity()
+    check_system()
+    check_persistence()
+    if stage == 1:
+        check_network(started)
+        check_power_thermal()
+        check_devices()
+        check_open_anything()
+        check_windows_layer()
+        flat = None
+        if persistent:
+            flat = stage1_apps(args.app, None if args.no_flatpak else args.flatpak_app)
+            home_marker_write(boot_id())
+            # saved now, so that a stage 1 that is cut short (power, hang) can still be checked after the reboot
+            save_state({"stage1_done": True, "boot": boot_id(), "app": args.app, "flatpak": None, "time": time.time()})
+        else:
+            add("app-install", "Install an Arch package with fz-app", SKIP, "not a persistent session (no FROODZ_PERSIST partition with fz_persist=1)")
+        ask(not args.no_prompts)
+        fid = finish_flatpak(flat) if persistent else None
+        rc, nm = sh("journalctl -b -u NetworkManager --no-pager --since '@%d' 2>/dev/null | grep -c -i 'disconnected'" % int(started))
+        add("wifi-stayed", "Wi-Fi stayed connected during the test", PASS if nm.strip() in ("0", "") else FAIL, "%s disconnect events" % (nm.strip() or "0"))
+        v, counts, written = write_reports(1, report_dirs(args.report_dir), started)
+        if persistent:
+            save_state({"stage1_done": True, "boot": boot_id(), "app": args.app, "flatpak": fid, "time": time.time()})
+        print("\nStage 1 verdict: %s (%s)" % (v, ", ".join("%s %d" % (k, n) for k, n in counts.items())))
+        print("Report: " + ", ".join(written))
+        if persistent:
+            print("\nNEXT: shut down normally (Start menu > Shut down), boot the SAME menu entry again, wait 2 minutes after the desktop appears and run  fz-accept  once more.")
+        print("ACCEPT_STAGE=1 VERDICT=%s" % v)
+        return 1 if v == "FAIL" else 0
+    # stage 2
+    check_network(started)
+    stage2_checks(state, state.get("app", args.app))
+    check_power_thermal()
+    v, counts, written = write_reports(2, report_dirs(args.report_dir), started)
+    state["stage2_done"] = True
+    save_state(state)
+    print("\nStage 2 verdict: %s (%s)" % (v, ", ".join("%s %d" % (k, n) for k, n in counts.items())))
+    print("Report: " + ", ".join(written))
+    print("ACCEPT_STAGE=2 VERDICT=%s" % v)
+    return 1 if v == "FAIL" else 0
+
+
+def run():
+    """main() with a safety net: a crash still produces a FAIL report instead of a bare traceback."""
+    started = time.time()
+    try:
+        return main()
+    except KeyboardInterrupt:
+        print("\nInterrupted; no report written.")
+        return 130
+    except Exception:  # noqa: BLE001 - the report must say what happened
+        import traceback
+        tb = traceback.format_exc()
+        print(tb, file=sys.stderr, flush=True)
+        add("crash", "fz-accept stopped on an internal error", FAIL, tb.strip().splitlines()[-1])
+        try:
+            v, counts, written = write_reports(0, report_dirs(""), started)
+            print("Crash report: " + ", ".join(written))
+        except Exception:  # noqa: BLE001
+            pass
+        print("ACCEPT_STAGE=0 VERDICT=FAIL")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(run())

@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Tests for fz-accept (the one-command acceptance test): pure parsers, verdict logic and a crash-free smoke run."""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOL = ROOT / "builder/public-image/rootfs-overlay/usr/local/bin/fz-accept"
+LOADER = importlib.machinery.SourceFileLoader("fz_accept", str(TOOL))
+SPEC = importlib.util.spec_from_loader("fz_accept", LOADER)
+MOD = importlib.util.module_from_spec(SPEC)
+sys.modules["fz_accept"] = MOD
+LOADER.exec_module(MOD)
+
+
+class Parsers(unittest.TestCase):
+    def test_failed_units(self):
+        text = "● iio-sensor-proxy.service loaded failed failed IIO Sensor Proxy service\n  foo.service loaded failed failed Foo\n"
+        self.assertEqual(MOD.parse_failed_units(text), {"iio-sensor-proxy.service", "foo.service"})
+        self.assertEqual(MOD.parse_failed_units(""), set())
+
+    def test_nmcli_and_wifi_state(self):
+        rows = MOD.parse_nmcli_devices("wlP4p1s0:wifi:connected\nlo:loopback:connected (externally)\np2p-dev-wlP4p1s0:wifi-p2p:disconnected\n")
+        self.assertEqual(MOD.wifi_state(rows), "connected")
+        self.assertEqual(MOD.wifi_state(MOD.parse_nmcli_devices("wlan0:wifi:disconnected\n")), "down")
+        self.assertEqual(MOD.wifi_state(MOD.parse_nmcli_devices("lo:loopback:connected\n")), "none")
+
+    def test_fz_app_status(self):
+        p, b = MOD.parse_fz_app_status("fz-app: persistent: yes (/run/fz-persist)\nfz-app: bound: home, wifi, flatpak, pacman-cache\nfz-app: apps: 0 recorded")
+        self.assertTrue(p)
+        self.assertEqual(b, ["home", "wifi", "flatpak", "pacman-cache"])
+        p, b = MOD.parse_fz_app_status("fz-app: persistent: no (nothing is mounted)\nfz-app: bound: none")
+        self.assertFalse(p)
+        self.assertEqual(b, [])
+
+    def test_kernel_problems_ignore_ordinary_warnings_and_waydroid(self):
+        text = "[ 1.0] ath12k: warning\n[ 2.0] BUG: unable to handle\n[ 3.0] Waydroid Oops lines are ignored\n[ 4.0] INFO: task blocked for more than 120 seconds"
+        probs = MOD.kernel_problems(text)
+        self.assertEqual(len(probs), 2)
+        self.assertEqual(MOD.kernel_problems("clean\nstill clean"), [])
+
+    def test_verdict_only_fails_on_a_failure(self):
+        r = [{"status": "pass"}, {"status": "skip"}, {"status": "info"}]
+        self.assertEqual(MOD.verdict(r)[0], "PASS")
+        r.append({"status": "fail"})
+        v, c = MOD.verdict(r)
+        self.assertEqual(v, "FAIL")
+        self.assertEqual(c["fail"], 1)
+
+
+@unittest.skipIf(sys.platform == "win32", "needs a POSIX host")
+class ShellHelper(unittest.TestCase):
+    def test_timeout_returns_even_when_a_grandchild_keeps_the_pipe_open(self):
+        t0 = time.monotonic()
+        rc, out = MOD.sh("sleep 30 & sleep 30", 2)
+        self.assertEqual(rc, 124)
+        self.assertIn("timed out", out)
+        self.assertLess(time.monotonic() - t0, 15)
+
+    def test_normal_output_and_exit_code(self):
+        self.assertEqual(MOD.sh("echo hi; echo err >&2; exit 3"), (3, "hi\nerr"))
+
+
+@unittest.skipIf(sys.platform == "win32", "needs a POSIX host")
+class Smoke(unittest.TestCase):
+    def test_stage1_without_persistence_runs_to_the_end_and_writes_json(self):
+        with tempfile.TemporaryDirectory(prefix="fz-accept-t-") as d:
+            env = dict(os.environ, FZ_PERSIST_MNT=d + "/persist", FZ_ACCEPT_BOOTMNT=d + "/bootmnt", HOME=d)
+            r = subprocess.run([sys.executable, str(TOOL), "--stage1", "--no-prompts", "--no-flatpak", "--report-dir", d + "/rep"],
+                               capture_output=True, text=True, env=env, timeout=240)
+            self.assertNotIn("Traceback", r.stderr + r.stdout)
+            self.assertIn("ACCEPT_STAGE=1", r.stdout)
+            self.assertIn(r.returncode, (0, 1))
+            reports = sorted(Path(d, "rep").glob("accept-stage1-*.json"))
+            self.assertEqual(len(reports), 1)
+            body = json.loads(reports[0].read_text(encoding="utf-8"))
+            self.assertEqual(body["stage"], 1)
+            self.assertIn(body["verdict"], ("PASS", "FAIL"))
+            ids = {x["id"] for x in body["results"]}
+            for want in ("identity", "system", "persist", "open-anything", "wine", "human-touchpad", "human-sound", "prev-shutdown", "speaker-order"):
+                self.assertIn(want, ids)
+            human = [x for x in body["results"] if x["id"].startswith("human-")]
+            self.assertTrue(human and all(x["status"] == "skip" for x in human))
+            self.assertTrue(Path(d, "rep").glob("accept-stage1-*.txt"))
+
+
+if __name__ == "__main__":
+    unittest.main()

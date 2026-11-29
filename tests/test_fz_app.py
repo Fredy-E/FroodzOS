@@ -144,6 +144,27 @@ class App(unittest.TestCase):
         mode = (self.persist / "apps" / "pacman.list").stat().st_mode & 0o777
         self.assertEqual(mode & 0o044, 0o044, "after remove: mode %o" % mode)
 
+    def test_flatpak_repo_fsync_is_turned_off_once(self):
+        # A USB stick does about 40 synced small files per second; ostree fsyncs every object (35 minutes for one runtime).
+        repo = self.tmp / "flatpakrepo"
+        repo.mkdir()
+        cfg = repo / "config"
+        cfg.write_text('[core]\nrepo_version=1\nmode=bare-user-only\n[remote "flathub"]\nurl=https://dl.flathub.org/repo/\n',
+                       encoding="utf-8", newline="\n")
+        extra = {"FZ_APP_FORCE_PERSISTENT": "1", "FZ_APP_FLATPAK_REPO": self.posix(repo)}
+        for _ in range(2):
+            r = self.run_app("install", "flatpak:org.gnome.Calculator", extra=extra)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        text = cfg.read_text(encoding="utf-8")
+        self.assertEqual(text.count("fsync=false"), 1, text)
+        self.assertIn("[core]\nfsync=false\n", text)
+        self.assertIn("remotes", self.log("flatpak"))
+        # dry run does not touch the config
+        cfg.write_text("[core]\nrepo_version=1\n", encoding="utf-8", newline="\n")
+        r = self.run_app("install", "flatpak:org.gnome.Calculator", extra=dict(extra, FZ_APP_DRY="1"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("fsync", cfg.read_text(encoding="utf-8"))
+
     def test_install_uses_sudo_only_when_not_root(self):
         if hasattr(os, "getuid") and os.getuid() == 0:
             self.skipTest("running as root")

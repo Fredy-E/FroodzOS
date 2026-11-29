@@ -44,6 +44,21 @@ exec_pm() {
   else "$@"
   fi
 }
+# Flatpak (ostree) fsyncs every object it writes. A USB stick does about 40 synced small files per second (measured on the
+# Kingston DataTraveler: 9 MB/s sequential, 1.3 MB/s synced 32 KB files), so one runtime took 35 minutes. We turn the
+# per-object fsync off in the persistent repo and call sync once when the install is over instead. If the stick is pulled
+# in the middle of an install, "flatpak repair" fixes the repo; the record file still reinstalls the app at the next boot.
+flatpak_fast_repo() {
+  [ -n "$DRY" ] && return 0
+  repo=${FZ_APP_FLATPAK_REPO:-/var/lib/flatpak/repo}
+  exec_pm "$FLATPAK" remotes >/dev/null 2>&1   # a fresh partition has no repo until flatpak runs once
+  cfg=$repo/config
+  [ -f "$cfg" ] || return 0
+  grep -q '^fsync=' "$cfg" 2>/dev/null && return 0
+  grep -q '^\[core\]' "$cfg" 2>/dev/null || return 0
+  exec_pm sed -i '/^\[core\]/a fsync=false' "$cfg" >/dev/null 2>&1 || warn "could not speed up the Flatpak repo (install continues, slowly)"
+  return 0
+}
 parse_spec() {
   KIND=${1%%:*}; NAME=${1#*:}
   case ${1:-} in *:*) ;; *) return 1 ;; esac
@@ -130,10 +145,12 @@ cmd_install() {
   fi
   if [ -n "$fn" ]; then
     if [ -z "$DRY" ]; then
-      say "note: the first Flatpak app also downloads its runtime (often 0.5 to 1 GB, e.g. GNOME Platform) and writes about three times that to the stick;"
-      say "on a USB stick this can take 30 minutes or more. Later apps reuse the runtime. For small tools prefer pacman:NAME (seconds)."
+      say "note: the first Flatpak app also downloads its runtime (often 0.5 to 1 GB, e.g. GNOME Platform). Later apps reuse it."
+      say "For small tools prefer pacman:NAME (seconds). Do not pull the stick until this command has finished."
     fi
+    flatpak_fast_repo
     exec_pm "$FLATPAK" install --noninteractive flathub $fn || die 5 "flatpak could not install:$fn"
+    [ -n "$DRY" ] || sync
     if [ -z "$ram" ]; then record_add flatpak $fn || die 5 "could not write the record for:$fn"; fi
   fi
   if [ -n "$DRY" ]; then
@@ -207,7 +224,9 @@ restore_flatpak() {
     logline "flatpak:$name already installed"; note "flatpak:$name already installed"
     ok=$((ok+1)); return 0
   fi
+  flatpak_fast_repo
   if pm_restore "$FLATPAK" install --noninteractive flathub "$name"; then
+    [ -n "$DRY" ] || sync
     logline "flatpak:$name restored"; note "flatpak:$name restored"
     ok=$((ok+1)); return 0
   fi
