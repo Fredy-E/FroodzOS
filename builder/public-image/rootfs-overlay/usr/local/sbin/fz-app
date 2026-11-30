@@ -325,6 +325,15 @@ cmd_appimage() {
   is_persistent || say "this session is not persistent, so the copy is lost at power-off"
   return 0
 }
+# Records written by dev.13 under umask 077 are unreadable for the normal user; any run as root (restore at boot, sudo install)
+# makes them world-readable again. Harmless when there is nothing to repair.
+heal_perms() {
+  [ "$(id -u 2>/dev/null || echo 1)" = 0 ] && [ -d "$APPS" ] || return 0
+  chmod 755 "$APPS" 2>/dev/null
+  for f in "$APPS"/*.list "$APPS"/restore.log; do [ -f "$f" ] && chmod 644 "$f" 2>/dev/null; done
+  return 0
+}
+heal_perms
 cmd=${1:-}; [ $# -gt 0 ] && shift
 case "$cmd" in
   status) [ $# -eq 0 ] || usage; cmd_status ;;

@@ -47,6 +47,43 @@ class Parsers(unittest.TestCase):
         self.assertEqual(len(probs), 2)
         self.assertEqual(MOD.kernel_problems("clean\nstill clean"), [])
 
+    def test_prev_shutdown_judgement(self):
+        dirty = "[    4.7] FAT-fs (sda1): Volume was not properly unmounted. Some data may be corrupt. Please run fsck."
+        ok_log = "2026-11-29T17:30:51Z remount ro of /run/archiso/bootmnt ok after 0 retries"
+        self.assertEqual(MOD.judge_prev_shutdown("", "")[0], "pass")
+        # dirty at mount but the last Linux shutdown reported a clean remount: the flag came from outside (Windows)
+        self.assertEqual(MOD.judge_prev_shutdown(dirty, ok_log)[0], "pass")
+        # dirty and no sign of a clean shutdown
+        self.assertEqual(MOD.judge_prev_shutdown(dirty, "")[0], "fail")
+        self.assertEqual(MOD.judge_prev_shutdown(dirty, "2026-11-29T17:30:51Z remount ro of x FAILED")[0], "fail")
+        # a real file system error always fails
+        self.assertEqual(MOD.judge_prev_shutdown("EXT4-fs (sda2): error count since last fsck: 1", ok_log)[0], "fail")
+
+    def test_battery_percent(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "energy_now").write_text("31150000\n")
+            Path(d, "energy_full").write_text("62300000\n")
+            self.assertEqual(MOD.battery_percent(d), 50)
+            Path(d, "capacity").write_text("87\n")
+            self.assertEqual(MOD.battery_percent(d), 87)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(MOD.battery_percent(d))
+            Path(d, "charge_now").write_text("1\n")
+            Path(d, "charge_full").write_text("0\n")
+            self.assertIsNone(MOD.battery_percent(d))
+
+    @unittest.skipIf(sys.platform == "win32", "needs pwd")
+    def test_desktop_user_prefers_sudo_user(self):
+        old = os.environ.get("SUDO_USER")
+        try:
+            os.environ["SUDO_USER"] = "live"
+            self.assertEqual(MOD.desktop_user(), "live")
+        finally:
+            if old is None:
+                os.environ.pop("SUDO_USER", None)
+            else:
+                os.environ["SUDO_USER"] = old
+
     def test_verdict_only_fails_on_a_failure(self):
         r = [{"status": "pass"}, {"status": "skip"}, {"status": "info"}]
         self.assertEqual(MOD.verdict(r)[0], "PASS")

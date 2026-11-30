@@ -8,6 +8,13 @@ namespaces and never mean a product release. Dates are record dates, not release
 
 Status: **development, not a qualified alpha. No qualified release exists; development pre-releases (`v0.1.0-dev*-maverick`) are published on GitHub and are marked as pre-releases.**
 
+### Released (2026-11-30, 0.1.0-dev.15)
+- Pre-release `v0.1.0-dev.15-maverick` (build `maverick-public-dev-20261130.1`): **fixes from the first native dev.14 boot** (owner, 2026-11-30, boot c5c671c4: desktop, Wi-Fi, touchpad, brightness and sound fine, Front Left from the left speaker, Flatpak Calculator in 39 s instead of 35 minutes; the acceptance tool itself misreported five checks).
+- `fz-accept`: hands over to the desktop user when started as root (`fz-open` refuses root and `~` was `/root`); no longer needs write access below the persistent mount (Flatpak log in `/tmp`, state and reports written through `sudo` with a world-readable umask); reads the battery from `energy_now/energy_full` (this driver has no `capacity` file); downloads from a mirror with a valid certificate (the old URL fails TLS); judges the previous shutdown by the shutdown helper's own record (a FAT dirty flag set by Windows stays dirty through clean Linux shutdowns); unit tests for each.
+- `fz-app`: any run as root makes the record files and the `apps` directory world-readable again (records written by dev.13 under `umask 077` were unreadable for the normal user).
+- `iio-sensor-proxy.service` is skipped instead of failing (its sensor registry needs `hexagonrpcd`, which is not shipped), so systemd reports `running` instead of `degraded`.
+- Root r34 = r33 plus the changes above (overlay only); boot images unchanged. Not booted natively yet.
+
 ### Released (2026-11-29, 0.1.0-dev.14)
 - Pre-release `v0.1.0-dev.14-maverick` (build `maverick-public-dev-20261129.4`): **acceptance tooling and fixes from the first native dev.13 boot** (boot ecff07f6: clean, persistence mounted, `pacman` install 21 s, Flatpak Calculator 35 min, record unreadable for the user).
 - `fz-accept` (new): one command, run twice (before and after a reboot), runs the automatic laptop checks, installs through `fz-app`, asks five human questions, verifies the apps, a home marker and Wi-Fi after the reboot and writes a JSON and text report to the stick and the persistent partition. `docs/releases/ACCEPTANCE.md` maps it to the promotion gates. Menu entry "FroodzOS acceptance test".

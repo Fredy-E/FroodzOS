@@ -4,7 +4,7 @@ Roadmap line (`ROADMAP.md`): *Qualify a repeatable persistent live workspace: pr
 installed-application / settings / tool persistence. Do not repeat the sealed HOME challenge.* Main-goal slice for 0.2: *archive,
 document, image and media handlers in the image and a first "Open Anything" launcher.*
 
-Status as of build `maverick-public-dev-20261129.4` (`0.1.0-dev.14`). **0.2 is not reached and no alpha is qualified.** This table says what
+Status as of build `maverick-public-dev-20261130.1` (`0.1.0-dev.15`). **0.2 is not reached and no alpha is qualified.** This table says what
 exists, how it was checked, and what is still open. Evidence classes follow `POLICY.md`: *unit* = repository tests, *emulator* = QEMU
 (TCG virt machine, no laptop hardware), *laptop* = booted on the 83N3 by the owner.
 
