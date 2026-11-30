@@ -10,14 +10,14 @@ fz-accept            # first boot: checks, installs, a few questions; second boo
 fz-accept --no-flatpak --no-prompts   # automatic checks only (used by the emulator test)
 ```
 
-It also exists in the application menu as "FroodzOS acceptance test".
+It also exists in the application menu as "FroodzOS acceptance test". Run it as the normal user (a plain `fz-accept` in Konsole); if it is started as root it hands over to the desktop user by itself.
 
 ## What it checks and which gate it feeds
 
 | Check | Gate in `POLICY.md` | Evidence class it can give |
 |---|---|---|
 | image identity, running on the Lenovo 83N3 | 2 | laptop (the report says when the machine is not the target) |
-| systemd running, no unexpected failed unit (only `iio-sensor-proxy` is allowed), no kernel oops/BUG/panic/lockup, internal disk read-only, recorder running | 2 | laptop |
+| systemd running, no unexpected failed unit (`iio-sensor-proxy` is skipped by a drop-in since dev.15; it stays on the allow list), no kernel oops/BUG/panic/lockup, internal disk read-only, recorder running | 2 | laptop |
 | Wi-Fi connected, default route, a real download with its speed, Wi-Fi did not drop during the test | 2 (network workflow) | laptop |
 | battery readable, hottest sensor below 80 C, ADSP running | 2 (power and thermal limits) | laptop |
 | sound card, backlight, touchpad, Bluetooth, display outputs | 2 | laptop |
@@ -37,3 +37,11 @@ It also exists in the application menu as "FroodzOS acceptance test".
 
 `builder/public-image/qemu-cycle.py` runs the real install, power-off, boot, offline restore sequence of the same image in QEMU and drives
 `fz-accept` through both stages (stage detection, report, restore checks). It proves the tool and the path, not the laptop.
+
+## First native run (dev.14, 2026-11-30) and what it taught
+The first laptop run (boot c5c671c4) passed every real-hardware check it could make (desktop, Wi-Fi without a drop, touchpad, brightness,
+sound with Front Left from the left speaker, battery, temperature, ADSP, Wine, web-app launchers, a Flatpak in 39 s) and failed five
+checks that were faults of the test or of small image details, all fixed in dev.15: run as root it could not see the desktop user's home
+or run `fz-open`; the download URL had a wrong certificate; the battery driver has no `capacity` file; a FAT dirty flag set by Windows
+was reported as a bad Linux shutdown (the check now reads the shutdown helper's record: remount read-only ok); `iio-sensor-proxy` failed.
+The reboot-restore (stage 2) was not run in that boot, so persistence across a reboot is still unproven on the laptop.

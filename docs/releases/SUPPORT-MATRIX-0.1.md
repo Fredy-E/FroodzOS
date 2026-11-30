@@ -30,6 +30,9 @@ Waydroid (software rendering, no GPU), Windows programs through Wine and FEX, Mi
 - Installing to the internal disk; any other board or laptop.
 - Native Hermes workstation (parked since 2026-11-10).
 
+## Evidence so far
+One laptop run of dev.14 (2026-11-30) supports the Boot, Console and input, Network, Power and thermal, Audio, Brightness and Open Anything rows and the Flatpak speed claim (see `ACCEPTANCE.md`). **Still missing: the reboot half of the Persistence row (stage 2) and a clean `prev-shutdown` record on the same boot pair**, both on the exact candidate image.
+
 ## What still has to happen before the tag
 1. The owner boots the exact candidate, runs `fz-accept` before and after a reboot, and sends the two reports (every "Supported" row green, or the scope narrowed in writing).
 2. Signing, rights review, privacy and log-leak scans pass for that exact release (they do for every dev release).

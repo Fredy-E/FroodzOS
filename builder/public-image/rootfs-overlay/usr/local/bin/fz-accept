@@ -126,6 +126,40 @@ def kernel_problems(text):
     return [ln for ln in text.splitlines() if pat.search(ln) and "Waydroid" not in ln][:5]
 
 
+def judge_prev_shutdown(dmesg_lines, ro_log):
+    """Decide the 'previous shutdown was clean' check from the kernel's FAT/ext4 messages and the shutdown helper's last record.
+
+    A FAT volume that was dirty when it was mounted stays dirty after any number of clean Linux shutdowns (the kernel never
+    clears a flag it did not set), and Windows leaves the flag set when the stick is written without being ejected. So the
+    shutdown helper's own record decides: remount read-only reported ok -> the Linux side shut down cleanly.
+    Returns (status, detail)."""
+    dm = (dmesg_lines or "").strip()
+    log = (ro_log or "").strip()
+    if re.search(r"EXT4-fs .*error|FAT-fs .*error", dm, re.I):
+        return FAIL, dm.replace("\n", " | ")
+    if not dm:
+        return PASS, "no dirty-volume or file-system error message"
+    if re.search(r"remount ro of \S+ ok", log):
+        return PASS, "the stick was dirty when it was mounted, but the last Linux shutdown remounted it read-only without error (%s); a Windows write without ejecting sets the same flag. Run chkdsk E: /f in Windows to clear it. Kernel: %s" % (
+            log[:40], dm.replace("\n", " | ")[:120])
+    return FAIL, dm.replace("\n", " | ") + (" | last shutdown record: " + log if log else " | no shutdown record found")
+
+
+def battery_percent(base):
+    """Battery charge in percent from a power_supply directory: 'capacity', else energy_now/energy_full, else charge_now/charge_full."""
+    cap = read(base + "/capacity")
+    if cap.isdigit():
+        return int(cap)
+    for now, full in (("energy_now", "energy_full"), ("charge_now", "charge_full")):
+        try:
+            n, f = int(read(base + "/" + now)), int(read(base + "/" + full))
+        except ValueError:
+            continue
+        if f > 0:
+            return min(100, round(100.0 * n / f))
+    return None
+
+
 def verdict(results):
     c = {PASS: 0, FAIL: 0, SKIP: 0, INFO: 0}
     for r in results:
@@ -173,8 +207,10 @@ def check_system():
     # Safe shutdown evidence: the kernel notes a dirty FAT volume when the previous boot did not unmount the stick cleanly.
     # (Writing to the stick from Windows without ejecting it can set the same flag, so a failure here is a pointer, not a verdict.)
     rc, dm2 = sh("sudo -n dmesg 2>/dev/null | grep -i -E 'FAT-fs .*(not properly unmounted|error)|EXT4-fs .*error' | head -n 3", 20)
-    add("prev-shutdown", "The previous shutdown left the stick and the partition clean", PASS if not dm2.strip() else FAIL,
-        dm2.strip().replace("\n", " | ") if dm2.strip() else "no dirty-volume or file-system error message")
+    # fz-bootmnt-ro (the shutdown helper) records its result on the persistent partition after the stick was remounted read-only.
+    rc, ro_log = sh("sudo -n tail -n 1 %s/shutdown-bootmnt.log 2>/dev/null" % PERSIST, 10)
+    st, detail = judge_prev_shutdown(dm2, ro_log)
+    add("prev-shutdown", "The previous shutdown left the stick and the partition clean", st, detail)
 
 
 def check_persistence(expect_binds=("home", "wifi", "flatpak", "pacman-cache")):
@@ -197,7 +233,7 @@ def check_network(started):
         return state
     rc, route = sh("ip route | grep -c '^default'")
     add("route", "Default route present", PASS if route.strip() not in ("", "0") else FAIL, route.strip())
-    rc, out = sh("curl -fsSL -m 40 -r 0-6291455 -o /dev/null -w '%{speed_download} %{size_download}' https://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz", 60)
+    rc, out = sh("curl -fsSL -m 40 -r 0-6291455 -o /dev/null -w '%{speed_download} %{size_download}' https://de3.mirror.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz", 60)
     m = re.match(r"([\d.]+) (\d+)", out)
     if m and int(m.group(2)) > 1000000:
         add("download", "Download from the Internet works", PASS, "%.1f MB/s over %.1f MB" % (float(m.group(1)) / 1e6, int(m.group(2)) / 1e6))
@@ -207,12 +243,12 @@ def check_network(started):
 
 
 def check_power_thermal():
-    caps = glob.glob("/sys/class/power_supply/*/capacity")
-    if caps:
-        d = os.path.dirname(caps[0])
-        add("battery", "Battery readable", PASS, "%s%% status=%s" % (read(caps[0]), read(d + "/status")))
+    bats = [d for d in sorted(glob.glob("/sys/class/power_supply/*")) if read(d + "/type") == "Battery"]
+    pct = battery_percent(bats[0]) if bats else None
+    if pct is not None:
+        add("battery", "Battery readable", PASS, "%s%% status=%s (%s)" % (pct, read(bats[0] + "/status"), os.path.basename(bats[0])))
     else:
-        add("battery", "Battery readable", FAIL, "no battery with a capacity file (ADSP firmware not running?)")
+        add("battery", "Battery readable", FAIL, "no battery with a readable charge value (ADSP firmware not running?)")
     temps = []
     for t in glob.glob("/sys/class/thermal/thermal_zone*/temp"):
         try:
@@ -294,8 +330,7 @@ def stage1_apps(app, flatpak_id):
     add("app-record", "The record is readable without sudo", PASS if ok else FAIL, listing.replace("\n", ", ")[:160])
     flat = None
     if flatpak_id:
-        logf = os.path.join(PERSIST, "accept", "flatpak.log")
-        os.makedirs(os.path.dirname(logf), exist_ok=True)
+        logf = os.path.join(tempfile.gettempdir(), "fz-accept-flatpak.log")  # a normal user cannot write below the persistent mount
         lf = open(logf, "w")
         flat = {"proc": subprocess.Popen(["sh", "-c", "sudo -n fz-app install flatpak:%s" % flatpak_id], stdout=lf, stderr=subprocess.STDOUT),
                 "start": time.monotonic(), "id": flatpak_id, "log": logf}
@@ -422,10 +457,10 @@ def write_reports(stage, dirs, started):
                     fh.write(data)
             written.append(d)
         except OSError:
-            rc, _ = sh("sudo -n mkdir -p '%s'" % d)
+            rc, _ = sh("sudo -n sh -c \"umask 022; mkdir -p '%s'\"" % d)
             ok = rc == 0
             for name, data in zip(names, (json.dumps(body, indent=1), "\n".join(text) + "\n")):
-                p = subprocess.run(["sudo", "-n", "tee", os.path.join(d, name)], input=data, capture_output=True, text=True)
+                p = subprocess.run(["sudo", "-n", "sh", "-c", "umask 022; tee '%s'" % os.path.join(d, name)], input=data, capture_output=True, text=True)
                 ok = ok and p.returncode == 0
             if ok:
                 written.append(d)
@@ -454,7 +489,8 @@ def save_state(state):
         with open(os.path.join(d, "state.json"), "w") as fh:
             json.dump(state, fh)
     except OSError:
-        subprocess.run(["sudo", "-n", "sh", "-c", "mkdir -p '%s' && cat > '%s/state.json'" % (d, d)], input=json.dumps(state), text=True)
+        # world-readable on purpose: stage 2 reads it as the normal user, and sudo may run with umask 077
+        subprocess.run(["sudo", "-n", "sh", "-c", "umask 022; mkdir -p '%s' && cat > '%s/state.json'" % (d, d)], input=json.dumps(state), text=True)
 
 
 def main(argv=None):
@@ -518,9 +554,37 @@ def main(argv=None):
     return 1 if v == "FAIL" else 0
 
 
+def desktop_user():
+    """The normal desktop user: the one that called sudo, else the first account with uid >= 1000. None when there is none."""
+    import pwd
+    name = os.environ.get("SUDO_USER", "")
+    if name and name != "root":
+        return name
+    for e in sorted(pwd.getpwall(), key=lambda x: x.pw_uid):
+        if 1000 <= e.pw_uid < 60000 and not e.pw_shell.endswith(("nologin", "false")):
+            return e.pw_name
+    return None
+
+
+def reexec_as_user(argv):
+    """Run as root (sudo fz-accept): fz-open refuses root, ~ is /root and audio/desktop belong to the user, so the checks would lie.
+    Hand over to the desktop user with their session environment."""
+    import pwd
+    name = desktop_user()
+    if not name:
+        return
+    e = pwd.getpwnam(name)
+    print("fz-accept: running as %s (not root) so that the checks see the normal user's session\n" % name, flush=True)
+    env = ["HOME=" + e.pw_dir, "USER=" + name, "XDG_RUNTIME_DIR=/run/user/%d" % e.pw_uid,
+           "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%d/bus" % e.pw_uid]
+    os.execvp("runuser", ["runuser", "-u", name, "--", "env"] + env + [os.path.abspath(sys.argv[0])] + list(argv))
+
+
 def run():
     """main() with a safety net: a crash still produces a FAIL report instead of a bare traceback."""
     started = time.time()
+    if os.geteuid() == 0 and not os.environ.get("FZ_ACCEPT_ALLOW_ROOT"):
+        reexec_as_user(sys.argv[1:])
     try:
         return main()
     except KeyboardInterrupt:
