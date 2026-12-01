@@ -84,6 +84,35 @@ class Parsers(unittest.TestCase):
             else:
                 os.environ["SUDO_USER"] = old
 
+    def test_state_survives_an_unreadable_persistent_copy(self):
+        """Regression: an old root-owned state file made stage 2 invisible and the owner repeated stage 1 twice."""
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            # "~" is HOME on POSIX and USERPROFILE on Windows
+            with mock.patch.dict(os.environ, {"HOME": d, "USERPROFILE": d}), mock.patch.object(MOD, "PERSIST", d + "/persist"):
+                MOD.save_state({"stage1_done": True, "boot": "abc", "time": 5})
+                self.assertEqual(MOD.load_state().get("boot"), "abc")
+                Path(d, "persist", "accept", "state.json").unlink()  # persistent copy gone or unreadable
+                self.assertEqual(MOD.load_state().get("boot"), "abc")  # the home copy still answers
+                Path(d, ".fz-accept-state.json").write_text("not json")
+                self.assertEqual(MOD.load_state(), {})
+
+    def test_default_run_asks_only_the_sound_question(self):
+        from unittest import mock
+        MOD.RESULTS.clear()
+        asked = []
+        fake_stdin = mock.Mock()
+        fake_stdin.isatty.return_value = True
+        with mock.patch("builtins.input", lambda prompt="": asked.append(prompt) or "y"), \
+                mock.patch.object(MOD.sys, "stdin", fake_stdin), mock.patch.object(MOD, "sh", lambda *a, **k: (0, "")):
+            MOD.ask(True, False)
+        self.assertEqual(len(asked), 1)
+        self.assertIn("Front Left", asked[0])
+        statuses = {r["id"]: r["status"] for r in MOD.RESULTS}
+        self.assertEqual(statuses["human-sound"], "pass")
+        self.assertEqual(statuses["human-touchpad"], "skip")
+        MOD.RESULTS.clear()
+
     def test_verdict_only_fails_on_a_failure(self):
         r = [{"status": "pass"}, {"status": "skip"}, {"status": "info"}]
         self.assertEqual(MOD.verdict(r)[0], "PASS")

@@ -8,6 +8,9 @@ namespaces and never mean a product release. Dates are record dates, not release
 
 Status: **development, not a qualified alpha. No qualified release exists; development pre-releases (`v0.1.0-dev*-maverick`) are published on GitHub and are marked as pre-releases.**
 
+### Next (after dev.15)
+- `fz-accept`: the stage-1 state is no longer lost. Owner boots 2026-12-01 (r34, dev.15) both ran stage 1 and never offered stage 2, because the state file left by dev.14 was root-only and unreadable for the desktop user; the state is now also kept in the home folder and read through `sudo` when needed, and rewritten world-readable. By default only the sound question is asked (desktop, touchpad, brightness and external display are asked with `--full`). Same two boots: left/right order was swapped on the first boot and correct on the second, with an identical amplifier order, so the cause is not the device order. Regression tests added.
+
 ### Released (2026-11-30, 0.1.0-dev.15)
 - Pre-release `v0.1.0-dev.15-maverick` (build `maverick-public-dev-20261130.1`): **fixes from the first native dev.14 boot** (owner, 2026-11-30, boot c5c671c4: desktop, Wi-Fi, touchpad, brightness and sound fine, Front Left from the left speaker, Flatpak Calculator in 39 s instead of 35 minutes; the acceptance tool itself misreported five checks).
 - `fz-accept`: hands over to the desktop user when started as root (`fz-open` refuses root and `~` was `/root`); no longer needs write access below the persistent mount (Flatpak log in `/tmp`, state and reports written through `sudo` with a world-readable umask); reads the battery from `energy_now/energy_full` (this driver has no `capacity` file); downloads from a mirror with a valid certificate (the old URL fails TLS); judges the previous shutdown by the shutdown helper's own record (a FAT dirty flag set by Windows stays dirty through clean Linux shutdowns); unit tests for each.

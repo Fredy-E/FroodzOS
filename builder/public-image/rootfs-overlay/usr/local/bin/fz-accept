@@ -11,7 +11,8 @@ Run it twice with the same boot menu entry (it detects the stage by itself):
                      the system is as healthy as before, and writes the final report.
 Reports go to the current boot's Logs folder on the stick (read them from Windows) and to the persistent partition.
 
-  fz-accept [--no-prompts] [--no-flatpak] [--flatpak-app ID] [--app NAME] [--stage1|--stage2] [--report-dir DIR]
+  fz-accept [--no-prompts] [--no-flatpak] [--flatpak-app ID] [--app NAME] [--stage1|--stage2] [--full] [--report-dir DIR]
+  By default only the sound question is asked (the rest was confirmed on earlier boots); --full asks all five.
 
 Exit code 0: nothing failed (skipped and informational lines do not fail). 1: at least one check failed.
 It never changes a setting of the machine; it installs only through fz-app and writes only below the paths named above.
@@ -401,10 +402,16 @@ QUESTIONS = [
 ]
 
 
-def ask(prompts):
+CONFIRMED_NATIVELY = ("desktop", "touchpad", "brightness", "external")  # owner-confirmed (or out of 0.1 scope): only asked with --full
+
+
+def ask(prompts, full=False):
     for qid, text in QUESTIONS:
         if not prompts or not sys.stdin.isatty():
             add("human-" + qid, text, SKIP, "not asked")
+            continue
+        if qid in CONFIRMED_NATIVELY and not full:
+            add("human-" + qid, text, SKIP, "already confirmed natively on earlier boots (ask again with --full)")
             continue
         if qid == "sound":
             sh("timeout 12 speaker-test -c 2 -t wav -l 1 >/dev/null 2>&1", 16)
@@ -475,22 +482,43 @@ def write_reports(stage, dirs, started):
     return v, counts, written
 
 
-def load_state():
+HOME_STATE = "~/.fz-accept-state.json"  # a copy the normal user always owns: the persistent copy may be root-only from an older run
+
+
+def _json_or_empty(text):
     try:
-        return json.loads(read(os.path.join(PERSIST, "accept", "state.json")))
+        data = json.loads(text)
+        return data if isinstance(data, dict) else {}
     except ValueError:
         return {}
 
 
+def load_state():
+    """Newest of: the persistent copy (read directly, else through sudo) and the copy in the home folder."""
+    path = os.path.join(PERSIST, "accept", "state.json")
+    text = read(path)
+    if not text and os.path.exists(path):
+        text = sh("sudo -n cat '%s'" % path)[1]  # a root-owned file from an older run
+    found = [_json_or_empty(text), _json_or_empty(read(os.path.expanduser(HOME_STATE)))]
+    return max(found, key=lambda s: s.get("time", 0))
+
+
 def save_state(state):
-    d = os.path.join(PERSIST, "accept")
     try:
-        os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, "state.json"), "w") as fh:
+        with open(os.path.expanduser(HOME_STATE), "w") as fh:
             json.dump(state, fh)
     except OSError:
-        # world-readable on purpose: stage 2 reads it as the normal user, and sudo may run with umask 077
-        subprocess.run(["sudo", "-n", "sh", "-c", "umask 022; mkdir -p '%s' && cat > '%s/state.json'" % (d, d)], input=json.dumps(state), text=True)
+        pass
+    d = os.path.join(PERSIST, "accept")
+    path = os.path.join(d, "state.json")
+    try:
+        os.makedirs(d, exist_ok=True)
+        with open(path, "w") as fh:
+            json.dump(state, fh)
+    except OSError:
+        # replace the file (an old root-owned 0600 one would keep its mode); world-readable on purpose
+        subprocess.run(["sudo", "-n", "sh", "-c", "umask 022; mkdir -p '%s' && rm -f '%s' && cat > '%s' && chmod 644 '%s'" % (d, path, path, path)],
+                       input=json.dumps(state), text=True)
 
 
 def main(argv=None):
@@ -501,6 +529,7 @@ def main(argv=None):
     ap.add_argument("--app", default="htop", help="Arch package used for the install-reboot-restore proof")
     ap.add_argument("--stage1", action="store_true")
     ap.add_argument("--stage2", action="store_true")
+    ap.add_argument("--full", action="store_true", help="also ask the questions already confirmed on earlier boots (desktop, touchpad, brightness, external display)")
     ap.add_argument("--report-dir", default="")
     args = ap.parse_args(argv)
     started = time.time()
@@ -528,7 +557,7 @@ def main(argv=None):
             save_state({"stage1_done": True, "boot": boot_id(), "app": args.app, "flatpak": None, "time": time.time()})
         else:
             add("app-install", "Install an Arch package with fz-app", SKIP, "not a persistent session (no FROODZ_PERSIST partition with fz_persist=1)")
-        ask(not args.no_prompts)
+        ask(not args.no_prompts, args.full)
         fid = finish_flatpak(flat) if persistent else None
         rc, nm = sh("journalctl -b -u NetworkManager --no-pager --since '@%d' 2>/dev/null | grep -c -i 'disconnected'" % int(started))
         add("wifi-stayed", "Wi-Fi stayed connected during the test", PASS if nm.strip() in ("0", "") else FAIL, "%s disconnect events" % (nm.strip() or "0"))
