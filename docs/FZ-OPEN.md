@@ -24,11 +24,11 @@ first. A directory opens in Dolphin.
 | flatpak | `.flatpak` `.flatpakref` `.flatpakrepo` | `flatpak install --user --from` |
 | archive | ZIP, 7z, RAR, tar, gz, xz, zst, bz2, cab, cpio | `ark`, else extract with `bsdtar`/`7z`/`unar` |
 | disk image | `.iso` `.img` `.vhd(x)` `.vmdk` `.qcow2`, `CD001` | `fz-mount-image` |
-| document | `.odt` `.ods` `.odp` `.docx` `.xlsx` `.pptx` `.doc` `.rtf` `.csv` | `libreoffice` |
+| document | `.odt` `.ods` `.odp` `.docx` `.xlsx` `.pptx` `.doc` `.rtf` `.csv` | `libreoffice` when installed, else Microsoft 365 for the web (`fz-webapp m365`; you upload the file there) |
 | pdf/ebook | `.pdf` `.epub` `.djvu` | `okular` |
 | image | PNG, JPEG, GIF, WebP, SVG, … | `gwenview` |
-| audio/video | MP3, FLAC, OGG, WAV, MP4, MKV, … | `haruna` |
-| text/source | `.txt` `.md` `.json` `.log` `.py` `.sh` `.conf` … | `kate` |
+| audio/video | MP3, FLAC, OGG, WAV, MP4, MKV, … | `vlc` (then `haruna`) |
+| text/source | `.txt` `.md` `.json` `.log` `.py` `.sh` `.conf` … | `kwrite` (then `kate`) |
 | web | `.html` `.htm` `.url` `.webloc` | `xdg-open` |
 | unknown | anything not recognised | `xdg-open`, or a description and exit 5 |
 

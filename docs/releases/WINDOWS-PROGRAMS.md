@@ -15,7 +15,7 @@ Microsoft ships no Office or Teams for Linux. On an ARM64 Linux laptop the reali
 | 5 | x86/x64 programs: **Hangover** (Wine + FEX-Emu, MIT) | emulated x64, no x86 root file system | GDI programs first | D3D/anti-cheat; heavy | later milestone |
 | 6 | Windows 11 ARM64 **in a VM** (Office ARM64 runs natively inside) | closest to native | everything | needs KVM, see below | later, experiment only |
 | 7 | Cloud desktop (Windows 365, Azure Virtual Desktop, Citrix) | remote | full desktop Office/Teams | subscription and network | the user's account |
-| 8 | LibreOffice (in the image), OnlyOffice (arm64 builds exist) | native ARM64 | offline docx/xlsx/pptx | layout fidelity varies | LibreOffice yes |
+| 8 | LibreOffice (no longer in the image since dev.16; install it as a Flatpak), OnlyOffice (arm64 builds exist) | native ARM64 | offline docx/xlsx/pptx | layout fidelity varies | not in the image |
 
 Microsoft retired its native Teams for Linux in December 2022 and offers the Teams PWA; Edge for Linux has no ARM64 build (research, sources in the vault note).
 

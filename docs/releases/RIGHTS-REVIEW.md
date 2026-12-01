@@ -208,3 +208,15 @@ Ten unmodified Arch Linux ARM packages were added by the add-only root build (`F
 | `fz-open`, `fz-app`, `fz-app-restore.service`, desktop and service-menu entries, `fz-persist` additions | Original, GPL-2.0-or-later | Accepted. |
 
 No Flatpak application, runtime or remote is in the image. `fz-app install flatpak:ID` downloads from Flathub at the user's request; the licences of those applications are theirs. `fz-open` never runs the opened file itself; it hands it to an installed viewer, to `fz-wine-run` (confirmation required) or to the add-ons. The persistent partition stores the user's own data and package files; the stick owner is warned in `docs/PERSISTENT-APPS.md` that it is not encrypted. Sections 1 to 15 apply otherwise unchanged; open points: those of sections 2, 3, 5, 6, 7, 8 and 9.
+
+## 17. Addendum for the 0.1.0-dev.16 build (2026-12-01): smaller image
+
+| Point | Finding | Decision |
+|---|---|---|
+| Zen Browser removed | The second browser (MPL-2.0) is no longer in the image; Helium is the only browser and runs the Microsoft 365 web launchers. | Rows for Zen in sections 5 and 15 apply to earlier builds only; `/opt/zen` and `/usr/share/licenses/zen-browser/` are gone. |
+| LibreOffice, Elisa, Haruna, mpv, Git removed | Removed with `pacman -Rns`; nothing of them ships. | Rows for them in earlier sections apply to earlier builds only. The office suite is Microsoft 365 for the web (a service run by Microsoft; nothing of Microsoft is installed). Running a licensed Microsoft Office through Wine stays a later step with the owner's own installer and licence. |
+| VLC 3.0.24 | Unmodified ALARM packages `vlc`, `vlc-gui-qt`, `vlc-cli`, `vlc-plugin-lua`, `vlc-plugin-pulse` (GPL-2.0-or-later, LGPL-2.1-or-later parts) and `lua51`. The VLC name and cone are the VideoLAN trademark; the package is unmodified and named as upstream. | Accepted. Source via the ALARM PKGBUILDs (`pkglist.tsv`). |
+| Removed files | Static libraries (`*.a`), pkg-config files, rare-script Noto fonts, developer and hardware-debug desktop entries, Discover's Snap backend plugin. | Only data a read-only live session does not use; licence texts stay. |
+| Helium duplicate | dev.15 and older roots held a second, identical copy of Helium in `/opt/helium/helium-0.21.2.1-arm64_linux`. | Removed; licence texts and SOURCE note unchanged. |
+
+Sections 1 to 16 apply otherwise unchanged; open points: those of sections 2, 3, 5, 6, 7, 8 and 9.

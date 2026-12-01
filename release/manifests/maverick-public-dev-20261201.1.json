@@ -1,0 +1,172 @@
+{
+  "build_id": "maverick-public-dev-20261201.1",
+  "schema": "froodzos-build-manifest/1",
+  "product": {
+    "version": "0.1.0-dev",
+    "codename": "Maverick"
+  },
+  "source": {
+    "repository": "https://github.com/Fredy-E/FroodzOS",
+    "revision": "main (78e9713) plus the release pull request for build maverick-public-dev-20261201.1 (slim image: build-root.sh FZ_SLIM, prune-root.sh steps 7 to 9, fz-open handlers, docs, manifest)",
+    "dirty_delta": "The build ran from builder/public-image/build-root.sh with FZ_SLIM=1 and PRUNE=1 (prune-root.sh) and builder/public-image/rootfs-overlay/ with content identical to the files in this release pull request (removed from the overlay: usr/local/bin/zen, usr/share/applications/zen.desktop; changed: usr/local/bin/fz-open, usr/local/bin/fz-accept). Root r36 is derived from r34 (dev.15): FZ_SLIM removes libreoffice-fresh, elisa, haruna, mpvqt, mpv, git, kdegraphics-thumbnailers (and what only they needed) and installs vlc, vlc-plugin-ffmpeg and their dependencies from the Arch Linux ARM repositories without a system upgrade; the root is squashed with 512 KiB blocks. The boot images are the dev.7 files, unchanged.",
+    "note": "The root is derived from the pinned Phase 1 root (sha256 22dde19c5a9e0b2a6e00f30cce7d0866d08159e1127871793553cd0478d1aacf) by builder/public-image/build-root.sh, built in successive steps (r10 = the dev.3 root; r11 adds PKGS=\"pipewire-audio pipewire-pulse plasma-pa libgpiod\" and the sound overlay; r12 adds pipewire-alsa and the shutdown drop-ins; r13 adds the fz-bootmnt-ro service; r14 to r16 add fz-sound-setup and its unit and launcher, the read-only internal-drive udev rule and the dev.5 version strings; r17 starts the sound set-up from a timer, fixes its --dry-run, adds fz-swap-lr and the dev.6 version strings; r18 replaces the udev read-only rule with one that runs blockdev --setro, updates fz-dtb-fixup.py and sets the dev.7 version strings; r19 adds waydroid, lxc, dnsmasq, libgbinder and python-gbinder with their dependencies (PKGS), the fz-waydroid helper, the sound channel report and a udev rule that shows the internal disk without mounting it; r20 adds the polkit rule for the read-only mount and sets the dev.8 version strings; r21 binds the persistent Waydroid folder over /var/lib/waydroid at boot, forbids suspend and hibernate, sets the dev.9 version strings and runs a full system upgrade; r22 installs smart log v3 and the record-mode layer, adds the package spectacle, bounds core dumps and sets the dev.10 version strings; r23 is an overlay-only revision of r22 built with FZ_SKIP_PACMAN=1 (no package changed): record levels, false-alarm fixes and longer recorder start timeout, dev.11 version strings; r24 is an overlay-only revision with the two record fixes; r25 and r26 are intermediate builds that added the Windows launchers and Wine 11.0; r27 installs the Hangover 11.16 build of Wine with the FEX-Emu DLLs under /opt/wine from a project-built tarball; r28 is an overlay-only revision that sets the dev.12 version strings), each a full system upgrade with PRUNE=1, the overlay files, a prebuilt ld.so.cache and size reduction. r29 adds the Flatpak packages (add-only mode); r30 hides the Discover update notifier. dev.14: r31, r32 and r33 are overlay-only revisions (fz-app fixes, fz-accept); no package change. dev.15: r34 is an overlay-only revision of r33 (fz-accept, fz-app, iio-sensor-proxy drop-in); no package change. dev.16: r36 is derived from r34 by build-root.sh FZ_SLIM=1 (packages removed and VLC added, Zen and the duplicate Helium copy removed, static libraries and developer launchers pruned)."
+  },
+  "inputs": {
+    "root_sfs_sha256": "0cb2a4eff8c205d2c16ab661ff607d8afebb22a7b6d13de31abfb9cbfaa78b82",
+    "root_base_sfs_sha256": "22dde19c5a9e0b2a6e00f30cce7d0866d08159e1127871793553cd0478d1aacf",
+    "raw_image_sha256": "e55a8d4005945fb371e7ff6f297028aa8d8b9a9219244c1c55c5365bd40676cb",
+    "touchpad_uki_sha256": "87554573e1c8e7f7a6ee6ee8674679d7e367fe5963005745d7a6c9bc71352e0e",
+    "base_uki_sha256": "b9418b062ca4055cb480f20cc3120028fc55f288efedc1d546626d1c48d82dbb",
+    "uki_change": "The first two boot entries use froodzos-maverick-dspN2.efi: the dev.4 sound boot image with a device-tree change made by fz-dtb-fixup.py --enable-nvme (internal NVMe PCIe controller and PHY enabled; the wake-gpios property of the controller node deleted because its root-port child repeats it). The third entry keeps the touchpad boot image, which does not enable the internal disk.",
+    "grub_efi_sha256": "e8e1a2544b3174950ca319666142e9fc6796cf279adf1ba0fe2e64313cc0c738",
+    "menu": "output/grub.cfg.public22 (sha256 e79493880ff0a74dfc482e20de192ebf2d509105d291039bd8554a3628f66269) generated from the dev.15 menu (grub.cfg.public21) by changing the version text to 0.1.0-dev.16 only; three boot entries and a firmware entry, no submenu, no chain-loading; kernel options as in dev.15",
+    "root_package_origin": "764 pacman packages (all unmodified Arch Linux ARM except the one project-built kernel); one unmodified upstream release tarball (Helium) listed in pkglist.tsv; and /opt/wine, a project-built Hangover 11.16 tree (see wine_tarball)",
+    "helium_tarball": "helium-0.21.2.1-arm64_linux.tar.xz sha256 720b90b55c190c25069d2443f121a0c3c4fee705564060d7b8d3f219aa9e1ef0 (signature verified, key BE67 7C19 89D3 5EAB 2C5F 26C9 3516 01AD 01D6 378E)",
+    "packages_removed": [
+      "linux-firmware-amd",
+      "linux-firmware-amdgpu",
+      "linux-firmware-broadcom",
+      "linux-firmware-cirrus",
+      "linux-firmware-intel",
+      "linux-firmware-mediatek",
+      "linux-firmware-nvidia",
+      "linux-firmware-other",
+      "linux-firmware-radeon",
+      "linux-firmware-ti",
+      "firefox",
+      "falkon (and its web engine user)",
+      "libreoffice-fresh (and its 40 libraries)",
+      "elisa",
+      "haruna",
+      "mpv",
+      "mpvqt",
+      "git (and its Perl modules)",
+      "kdegraphics-thumbnailers"
+    ],
+    "other_removals": [
+      "usr/lib/firmware/updates (vendor firmware extracted from a Windows installation)",
+      "pacman keyring private key and revocation certificate",
+      "project-local overlay repository and its signature",
+      "four Arch Linux logo files (usr/share/pixmaps/archlinux-logo*) and the LOGO reference",
+      "Mozilla Firefox (trademark policy)",
+      "firmware for other Qualcomm chip families and older Wi-Fi generations",
+      "translations except en, ar, fr",
+      "documentation, man pages, info",
+      "development headers, introspection and cmake files",
+      "boot/vmlinuz-* inside the root",
+      "Zen Browser (/opt/zen) and its licence folder",
+      "a second identical copy of Helium inside /opt/helium",
+      "135 static libraries (*.a, about 160 MB) and pkg-config files",
+      "rare-script Noto fonts and the display serif cut",
+      "desktop entries of Qt developer tools, camera and hardware-topology tools, phone-only settings pages and the Discover Snap backend"
+    ],
+    "size_reduction": "prune-root.sh as in dev.2 plus steps 7 to 9 (static libraries and pkg-config files, developer and phone-only launchers, Discover Snap backend plugin, rare-script fonts); squashfs xz with 512 KiB blocks (dev.15: 128 KiB)",
+    "first_entry_uki_sha256": "b39e580dddcccb4eb5d2a04656424a5869cb43374bef5f84e8ffa7749593542a",
+    "wine_tarball": "fz-wine-hangover-11.16-aarch64.tar.zst sha256 0ca31b5d487eeca466ebfa899bcdd6b7578296ed6262558b676d645b2b296b44 (96,823,376 bytes), built by builder/public-image/build-wine.sh from the Hangover git tag hangover-11.16 (commit 56e385b7ff490edd281b288f420677093563560b; submodules wine 3ea3a14941b6a122b892c84141ce9662c008081e, fex fa556167d5a64ec7adb5503c2aa15b169c292cac, box64 2f130fab1d6e1a4ee8a71dc60cfdfcc839ad192a, the last one not built); configure --enable-archs=arm64ec,aarch64,i386 --with-mingw=clang without Vulkan, CUPS, GStreamer, OpenCL and scanners",
+    "wine_toolchain": "llvm-mingw 20261117 ucrt ubuntu-22.04-aarch64 (mstorsjo, sha256 6d9442ead9ace3b3e4c3389bfef69f93f873305e0705e6cc60978ac895320872) for Wine; llvm-mingw 20250920 ucrt ubuntu-22.04-aarch64 (bylaws fork) for the FEX DLLs"
+  },
+  "toolchain": {
+    "builder": "CachyOSBuilder WSL2 distribution (aarch64)",
+    "squashfs": "mksquashfs from squashfs-tools 4.7.5, xz, 128 KiB blocks (build-root.sh)",
+    "grub": "Arch Linux ARM package grub 2:2.16-1 (grub-mkstandalone, arm64-efi)",
+    "uki": "stubblify with the pinned stubble stub (ubuntu/stubble 9f11278e080a5c4a77db6acf4c8f75c14412087a)",
+    "python": "3.14 (builder)",
+    "wine": "Hangover 11.16 built in the CachyOSBuilder aarch64 distribution with the toolchains in inputs.wine_toolchain; installed by build-root.sh WINE_TAR with a sha256 check"
+  },
+  "board_profile": {
+    "board": "Lenovo IdeaPad Slim 3 15Q8X10 (83N3), Snapdragon X1-26-100",
+    "firmware": "none of the vendor 83N3 firmware is included; Arch Linux ARM linux-firmware-qcom (X1E80100/X1P42100 and video decoder files only after pruning), -atheros (ath12k only after pruning), -realtek and licence texts are included",
+    "redistribution_status": "reviewed 2026-11-11, see RIGHTS-REVIEW.md; ALARM publishes no explicit redistribution statement (accepted risk); GPL written offer in SOURCE-OFFER.md"
+  },
+  "artifacts": [
+    {
+      "label": "raw_image",
+      "file": "FroodzOS-0.1.0-dev.16-maverick-arm64-83n3-r36.img",
+      "bytes": 1658847232,
+      "sha256": "e55a8d4005945fb371e7ff6f297028aa8d8b9a9219244c1c55c5365bd40676cb"
+    },
+    {
+      "label": "image_zst",
+      "file": "FroodzOS-0.1.0-dev.16-maverick-arm64-83n3.img.zst",
+      "bytes": 1396079393,
+      "sha256": "1e8f2fa4595ffc225b3003a72a380c2f041ebaf9d9199cc02e8dad9274a4aabe"
+    },
+    {
+      "label": "root_sfs",
+      "file": "airootfs-r36.sfs",
+      "bytes": 1251078144,
+      "sha256": "0cb2a4eff8c205d2c16ab661ff607d8afebb22a7b6d13de31abfb9cbfaa78b82"
+    },
+    {
+      "label": "pkglist",
+      "file": "pkglist.tsv",
+      "bytes": 65580,
+      "sha256": "85cc0ab0d311417a2ffd4340e17bad3633476735fb17e962d31182243f06e459"
+    }
+  ],
+  "test_receipts": [
+    {
+      "name": "file-listing comparison of this root against the dev.15 root",
+      "result": "removed: LibreOffice (about 12,000 files), the second Helium copy, Zen, Git, mpv, Haruna, Elisa and the files of the pruned classes above; added: VLC 3.0.24 with its Qt interface, command-line, Lua and PulseAudio plug-ins and Lua 5.1; the ffmpeg plug-in of VLC is present; Waydroid, Flatpak, Wine, Discover, Plasma, Kate, Okular, Gwenview and Dolphin are still there; nothing of the firmware set removed",
+      "scope": "file listings (sfs-delta.py)"
+    },
+    {
+      "name": "QEMU boot of this release image with the dev.12/13 checks",
+      "result": "passed in 1212.3 s with an emulated NVMe disk, the Waydroid checks and the Windows checks: systemd reports running, login and commands ran, build id maverick-public-dev-20261201.1, no firefox, no Arch logo files, handlers installed (ark, okular, gwenview, vlc, kate), /opt/zen absent, LibreOffice, Elisa, Haruna, mpv absent, the VLC codec plug-in present, fz-smartlog running, selftest pass, NVMe read-only markers, Waydroid markers, /opt/wine/bin/wine --version reports 11.16, x64 and ARM64 test programs ran in the sandbox and returned their exit code 7, eight web-app launchers; no panic",
+      "scope": "emulator (QEMU TCG virt, 4 virtual CPUs) with grub.cfg replaced by a test variant; image sha256 e55a8d4005945fb371e7ff6f297028aa8d8b9a9219244c1c55c5365bd40676cb; not laptop hardware"
+    },
+    {
+      "name": "QEMU boot with a FROODZ_PERSIST disk and fz_persist=1 (FZ_CHAFFEE=1)",
+      "result": "passed in 485.5 s: fz-persist bound home, Wi-Fi, Waydroid, /var/lib/flatpak and /var/cache/pacman/pkg; fz-app status and list ran; fz-app-restore.service enabled; flatpak present; plasma-discover present; fz-open classified a Windows test program; fz-persist dry run lists the binds",
+      "scope": "emulator only; a throw-away 512 MB ext4 disk labelled FROODZ_PERSIST"
+    },
+    {
+      "name": "QEMU install - power off - boot - restore cycle (qemu-cycle.py)",
+      "result": "passed (boot 1 450.8 s, boot 2 351.7 s): boot 1 installed htop as the live user, the record file was world-readable and listed by the normal user, the package file was cached on the persistent partition, fz-accept stage 1 ran as the normal user; boot 2 started from a fresh copy of the root with no network card, fz-app-restore.service finished and restored htop offline from the cache, htop ran, fz-accept found stage 1 by itself and its stage-2 checks for the home marker, the package and the restore unit passed",
+      "scope": "emulator only: Arch package route only (no Flatpak: it needs hundreds of MB over the network); a 512 MB ext4 disk; no laptop hardware, no USB-stick speed"
+    },
+    {
+      "name": "unit tests of the repository (python -m unittest discover -s tests)",
+      "result": "344 tests pass (24 skipped) in WSL; privacy scan and log-leak scan: 0 findings",
+      "scope": "repository files"
+    },
+    {
+      "name": "native boots on the Lenovo 83N3 of the previous release (dev.15, root r34, entry r34 RECORD, owner, 2026-12-01)",
+      "result": "two boots, each ran fz-accept stage 1. Boot f4b5c3e1: 28 checks passed, 1 failed (the voice test: \"Front Left\" came from the right speaker); boot ef33da7a: 29 passed, 0 failed (left and right correct). The amplifier order recorded by the tool was identical on both boots, so the swap is not caused by that order. Both boots: 83N3 identified, systemd running with no failed unit, no kernel oops, internal disk read-only, previous shutdown clean, battery 100 %, Wi-Fi without a disconnect, download 4.3 and 1.2 MB/s, ADSP running, Wine 11.16, eight web-app launchers, htop recorded, Flatpak Calculator installed in 117 s and 45 s. Stage 2 never ran in either boot: the state file left by dev.14 was unreadable for the normal user (fixed in the release before this one: a copy is kept in the home folder), so the tool started stage 1 again",
+      "scope": "previous release, not this exact image"
+    }
+  ],
+  "limitations": [
+    "No native boot of this exact image exists (dev.15, r34, was booted twice on 2026-12-01, see the test receipts). The reboot-and-restore of an app was never run on the laptop; fz-accept stage 2 is the tool for it. Left and right speakers were swapped on one of the two boots and correct on the other; the cause is unknown (fz-swap-lr swaps them back). The external-display question was skipped.",
+    "Sound needs the owner's own audio firmware: the image contains none. fz-sound-setup reads it from the owner's Windows partition on the internal disk (mounted read-only; not possible if Windows is BitLocker-encrypted) or from a FroodzOS-firmware folder on the stick, copies six files into memory and restarts the audio DSP (command, or the second boot entry, which starts it about 75 seconds after boot). Left and right can come out reversed on some boots (cause not found; fz-swap-lr swaps them).",
+    "Graphics are software-rendered (llvmpipe) on a firmware framebuffer; there is no GPU acceleration. USB-C display output and alternate modes are not claimed.",
+    "Touchpad: the kernel driver binds and the pad works in an owner test; gesture quality is unconfirmed. The second boot entry keeps the user-space polling driver.",
+    "Battery level, charge state and USB-C power data work in an owner test; power management beyond that is not claimed.",
+    "Wi-Fi does not recover after suspend and resume; suspend and resume are not claimed. A memory-bandwidth monitor driver (bwmon) fails to load its table.",
+    "RAR is extract-only (UnRAR licence). Wine, Waydroid and QEMU are not included.",
+    "Helium is an unmodified third-party release; its trademark and artwork terms were not reviewed separately and its signing key is not otherwise certified.",
+    "Browser sandboxes need unprivileged user namespaces; the image sets kernel.apparmor_restrict_unprivileged_userns=0.",
+    "Boot loader and kernel images are unsigned; Secure Boot must be off. The downloads are signed (SHA256SUMS.asc).",
+    "Opt-in persistence (fz_persist=1) was tested on hardware only on the private stick; whoever holds the stick can read what is stored on the persistent partition.",
+    "No vendor firmware is included. Default live accounts are those of the development image (user live, password live).",
+    "Arch Linux ARM publishes no explicit redistribution statement; the maintainer acceptance of the three-year written source offer is recorded at release approval.",
+    "The internal disk is visible to the live system and in the desktop file manager. It is flagged read-only by a udev rule when it appears (blockdev --setro on the disk and every partition), is never mounted automatically (UDISKS_AUTO=0), a mount by the user is forced to ro,nosuid,nodev,noexec, and a polkit rule lets the local active session do that mount without a password (owner-tested on the dev.8 candidate). There is a short moment before the flag is set. The cause of the dev.5 kernel crash with an enabled PCIe controller is not proven.",
+    "Waydroid is experimental: the Android image is not part of the release, it is downloaded by the user (about 800 MB to 1 GB) by waydroid init or fz-waydroid init and stored on the FROODZ_PERSIST partition, which is bound over /var/lib/waydroid at boot (the released image has no such partition; fz-waydroid init --ram keeps it in memory); no GPU acceleration, no Google Play, camera and sensors untested; the window may need the multi-window property. Wine is not included (not in the Arch Linux ARM repositories).",
+    "Suspend, hibernate and lid or idle suspend are disabled by systemd and logind drop-ins because the Wi-Fi chip (ath12k) does not come back after resume; the dev.9 disabling was only emulator-checked.",
+    "Core dumps are no longer kept (Storage=none); the backtrace goes to the journal.",
+    "Smart log v3 record mode was booted on the laptop once (dev.10 root r22): it recorded correctly but was slow and loud. The two record levels of this release (balanced and excess) are not yet tested on the laptop; the Android log with a running Android session, a real power cut and a 15-minute idle Wi-Fi check are also untested.",
+    "Windows programs (fz-wine-run, Wine 11.16 Hangover build) are experimental and were run only with small test programs in the emulator and the builder. Windows ARM64 programs run natively; x64 and x86 programs run through FEX-Emu CPU emulation (slow); no GPU acceleration, Direct3D and Vulkan are not built; anti-cheat and DRM do not work. Office 365 and Teams are not expected to run under Wine: the image offers Microsoft 365 for the web in app windows (fz-webapp), which needs internet and a Microsoft account; camera, microphone and screen sharing in the Teams web app are untested.",
+    "No Windows virtual machine is possible: Linux starts at EL1 under the Gunyah hypervisor on this laptop (kvm: HYP mode not available). fz-addon extras (COSMIC session, Debian container, Nix, distrobox) are installed from the network on request and are untested at run time.",
+    "Record mode (kernel option fz_record=full, absent from the public menu) records terminals, the journal at debug level and periodic screenshots; the logs are sensitive and redaction is best effort. By default only bounded basic streams are kept in RAM. The extra word fz_excess=1 (private test entries only) raises the console to level 8 and forwards the journal to the console: slow and loud. Neither level was run on the laptop with this release.",
+    "The release image itself was only emulator-tested.",
+    "Persistent apps were tested as units and in the emulator with Arch packages only (install, power off, offline restore); Flatpak was only installed on the laptop (dev.13, 35 minutes) and never restored. Reinstalling Arch packages into a running live system is a partial upgrade: safe for self-contained programs only. The FROODZ_PERSIST partition is not encrypted. With the Flatpak per-object fsync off, pulling the stick during an install can corrupt the Flatpak repository (flatpak repair).",
+    "fz-open (Open Anything) was tested with classification and dry-run output in the emulator and with --explain on the laptop; no viewer was launched from it on the laptop. It never executes the file it is given.",
+    "LibreOffice and a media player of the earlier images are gone (dev.16): office documents open in Microsoft 365 for the web (fz-open falls back to it; you upload the file there) or in an office suite you install yourself; a licensed Microsoft Office through Wine was not tried. VLC replaces Haruna and Elisa and was not started on the laptop."
+  ],
+  "publication": {
+    "status": "unpublished",
+    "owner_authorised": false,
+    "rights_cleared": false,
+    "qualified_release": false
+  }
+}
