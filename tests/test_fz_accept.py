@@ -86,23 +86,16 @@ class Parsers(unittest.TestCase):
 
     def test_state_survives_an_unreadable_persistent_copy(self):
         """Regression: an old root-owned state file made stage 2 invisible and the owner repeated stage 1 twice."""
+        from unittest import mock
         with tempfile.TemporaryDirectory() as d:
-            old = (MOD.PERSIST, os.environ.get("HOME"))
-            try:
-                MOD.PERSIST = d + "/persist"
-                os.environ["HOME"] = d
+            # "~" is HOME on POSIX and USERPROFILE on Windows
+            with mock.patch.dict(os.environ, {"HOME": d, "USERPROFILE": d}), mock.patch.object(MOD, "PERSIST", d + "/persist"):
                 MOD.save_state({"stage1_done": True, "boot": "abc", "time": 5})
                 self.assertEqual(MOD.load_state().get("boot"), "abc")
                 Path(d, "persist", "accept", "state.json").unlink()  # persistent copy gone or unreadable
                 self.assertEqual(MOD.load_state().get("boot"), "abc")  # the home copy still answers
                 Path(d, ".fz-accept-state.json").write_text("not json")
                 self.assertEqual(MOD.load_state(), {})
-            finally:
-                MOD.PERSIST = old[0]
-                if old[1] is None:
-                    os.environ.pop("HOME", None)
-                else:
-                    os.environ["HOME"] = old[1]
 
     def test_default_run_asks_only_the_sound_question(self):
         from unittest import mock
