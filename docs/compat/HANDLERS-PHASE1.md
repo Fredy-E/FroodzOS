@@ -4,6 +4,10 @@ This page records the file-handling packages added in the Phase 1 build, product
 `maverick-public-dev-20261111.3`). It is a package and format inventory, not a test report. It does not claim that any
 handler was tested on the laptop; the verification procedure is at the end.
 
+**Since `0.1.0-dev.16` this inventory is partly out of date:** `libreoffice-fresh`, `elisa`, `haruna`, `mpv` and `mpvqt` are no longer in the
+image, VLC (with its ffmpeg plug-in) is the media player, and Falkon was dropped earlier. Documents that no program handles open in
+Microsoft 365 for the web through `fz-open`. The current list is `pkglist.tsv` of the release.
+
 Extensions below are cross-checked against [`formats.tsv`](formats.tsv). Licences are as recorded in the Arch Linux
 ARM sync databases. A package being present does not, by itself, prove a desktop file association, a working decoder
 or a correct result.

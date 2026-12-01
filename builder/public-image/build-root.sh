@@ -79,10 +79,22 @@ $PAC -Rns --noconfirm falkon 2>&1 | tail -n 8 || true   # already gone when the 
 # full system upgrade together with the new packages: a partial upgrade is not supported on Arch
 $PAC -Syu --needed --noconfirm --ignore linux-firmware $PKGS 2>&1 | tail -n 60
 fi
+# FZ_SLIM=1 (dev.16): take out what the owner decided not to ship and add VLC as the one media player. No system upgrade: only VLC and the
+# dependencies it still needs are installed, so the tested desktop and graphics stack stays as it is.
+#   removed: LibreOffice (Microsoft 365 for the web is the office suite; a real Office through Wine is a later step), Elisa, Haruna and mpv (VLC replaces them),
+#   Git, the PDF thumbnailer (Okular and Ghostscript stay). Qt WebEngine stays: Discover needs it through qt6-webview.
+if [ -n "${FZ_SLIM:-}" ]; then
+  echo "FZ_SLIM set: removing libreoffice-fresh elisa haruna mpvqt mpv git kdegraphics-thumbnailers, installing vlc and its ffmpeg plugin"
+  $PAC -Rns --noconfirm libreoffice-fresh elisa haruna mpvqt mpv git kdegraphics-thumbnailers 2>&1 | tail -n 25
+  $PAC -Sy --noconfirm > /dev/null 2>&1 || true
+  $PAC -S --needed --noconfirm --ignore linux-firmware vlc vlc-plugin-ffmpeg 2>&1 | tail -n 25
+  for p in libreoffice-fresh elisa haruna mpv git; do $PAC -Q $p > /dev/null 2>&1 && { echo "SLIM FAILED: $p is still installed"; exit 6; }; done
+  $PAC -Q vlc vlc-plugin-ffmpeg kate okular > /dev/null || { echo "SLIM FAILED: vlc, vlc-plugin-ffmpeg, kate or okular missing"; exit 6; }
+fi
 echo "install done $(date -u +%T)"
 OVL=${OVL:-/mnt/d/FroodzOS-ARM64/publication/20261110-revamp/repository/builder/public-image/rootfs-overlay}
-for f in etc/mpv/mpv.conf etc/sysctl.d/90-froodzos-userns.conf usr/local/bin/fz-mount-image usr/share/applications/fz-mount-image.desktop usr/local/sbin/fz-smartlog etc/systemd/system/fz-smartlog.service etc/xdg/powerdevilrc usr/share/applications/fz-smartlog-now.desktop usr/local/sbin/fz-backlight-max usr/local/sbin/fz-kexec-uki usr/local/sbin/fz-stick-autorun etc/systemd/system/fz-stick-autorun.service usr/local/sbin/fz-persist etc/systemd/system/fz-persist.service usr/local/sbin/fz-bootmnt-ro etc/systemd/system/fz-bootmnt-ro.service usr/local/sbin/fz-waydroid usr/local/sbin/fz-sound-setup etc/systemd/system/fz-sound-setup.service etc/systemd/system/fz-sound-setup.timer usr/local/bin/fz-swap-lr usr/share/applications/fz-sound-setup.desktop etc/udev/rules.d/90-froodzos-internal-ro.rules etc/polkit-1/rules.d/90-froodzos-mount-internal.rules etc/systemd/sleep.conf.d/90-froodzos-nosuspend.conf etc/systemd/logind.conf.d/90-froodzos-nosuspend.conf etc/systemd/system/fz-touchpad.service.d/10-native-driver.conf etc/environment.d/90-froodzos.conf etc/systemd/system/fz-backlight-max.service etc/modules-load.d/90-froodzos-dsp.conf usr/local/bin/helium usr/local/bin/zen usr/share/applications/helium.desktop usr/share/applications/zen.desktop etc/systemd/system/NetworkManager.service.d/10-froodzos-stop.conf etc/systemd/system/iio-sensor-proxy.service.d/10-froodzos-stop.conf etc/systemd/system/iio-sensor-proxy.service.d/20-froodzos-skip.conf usr/share/alsa/ucm2/Qualcomm/x1e80100/LENOVO-Ideapad-3.conf usr/share/alsa/ucm2/Qualcomm/x1e80100/Ideapad-3-HiFi.conf usr/local/sbin/fz-smartlog-write usr/local/sbin/fz-record-on usr/local/sbin/fz-record-journald usr/local/sbin/fz-debug usr/local/sbin/fz-term-record usr/local/sbin/fz-ui-capture usr/lib/systemd/system-sleep/90-fz-record usr/local/lib/fz-term-record/render.py usr/local/lib/fz-term-record/fz_term_redact.py etc/fz-term-record.bash etc/profile.d/99-fz-term-record.sh usr/share/konsole/FroodzOS.profile etc/xdg/konsolerc etc/tmpfiles.d/fz-term-record.conf etc/sysctl.d/90-froodzos-record.conf etc/systemd/journald.conf.d/90-froodzos-record.conf etc/systemd/coredump.conf.d/90-froodzos.conf etc/systemd/system/fz-record-journald.service etc/systemd/system/fz-record-kernel.service etc/systemd/system/fz-debug-boot.service etc/systemd/system/fz-ui-capture.service etc/systemd/system/fz-ui-shots.service etc/systemd/system/fz-ui-shots.timer etc/systemd/system/fz-waydroid-logcat.service etc/xdg/QtProject/qtlogging-froodzos-full.ini etc/xdg/plasma-workspace/env/90-froodzos-ui-record.sh usr/local/lib/fz-smartlog/fz_smartlog/__init__.py usr/local/lib/fz-smartlog/fz_smartlog/__main__.py usr/local/lib/fz-smartlog/fz_smartlog/config.py usr/local/lib/fz-smartlog/fz_smartlog/dest.py usr/local/lib/fz-smartlog/fz_smartlog/index.py usr/local/lib/fz-smartlog/fz_smartlog/redact.py usr/local/lib/fz-smartlog/fz_smartlog/snapshot.py usr/local/lib/fz-smartlog/fz_smartlog/supervisor.py usr/local/lib/fz-smartlog/fz_smartlog/writer.py usr/local/sbin/fz-addon usr/local/bin/fz-webapp usr/local/bin/fz-wine-run usr/local/bin/fz-open usr/local/sbin/fz-app usr/local/bin/fz-accept usr/share/applications/fz-accept.desktop usr/share/applications/fz-open-anything.desktop usr/share/kio/servicemenus/fz-open-anything.desktop etc/systemd/system/fz-app-restore.service etc/xdg/autostart/org.kde.discover.notifier.desktop usr/share/applications/fz-open-windows.desktop usr/share/applications/fz-web-word.desktop usr/share/applications/fz-web-excel.desktop usr/share/applications/fz-web-powerpoint.desktop usr/share/applications/fz-web-onenote.desktop usr/share/applications/fz-web-outlook.desktop usr/share/applications/fz-web-teams.desktop usr/share/applications/fz-web-onedrive.desktop; do
-  mode=644; case "$f" in usr/local/bin/fz-mount-image|usr/local/sbin/fz-smartlog|usr/local/sbin/fz-backlight-max|usr/local/sbin/fz-kexec-uki|usr/local/sbin/fz-stick-autorun|usr/local/sbin/fz-persist|usr/local/sbin/fz-bootmnt-ro|usr/local/sbin/fz-sound-setup|usr/local/sbin/fz-waydroid|usr/local/bin/fz-swap-lr|usr/local/bin/helium|usr/local/bin/zen|usr/local/sbin/fz-smartlog-write|usr/local/sbin/fz-record-on|usr/local/sbin/fz-record-journald|usr/local/sbin/fz-debug|usr/local/sbin/fz-term-record|usr/local/sbin/fz-ui-capture|usr/lib/systemd/system-sleep/90-fz-record|usr/local/lib/fz-term-record/render.py|usr/local/bin/fz-webapp|usr/local/bin/fz-wine-run|usr/local/sbin/fz-addon|usr/local/bin/fz-open|usr/local/sbin/fz-app|usr/local/bin/fz-accept) mode=755;; esac
+for f in etc/sysctl.d/90-froodzos-userns.conf usr/local/bin/fz-mount-image usr/share/applications/fz-mount-image.desktop usr/local/sbin/fz-smartlog etc/systemd/system/fz-smartlog.service etc/xdg/powerdevilrc usr/share/applications/fz-smartlog-now.desktop usr/local/sbin/fz-backlight-max usr/local/sbin/fz-kexec-uki usr/local/sbin/fz-stick-autorun etc/systemd/system/fz-stick-autorun.service usr/local/sbin/fz-persist etc/systemd/system/fz-persist.service usr/local/sbin/fz-bootmnt-ro etc/systemd/system/fz-bootmnt-ro.service usr/local/sbin/fz-waydroid usr/local/sbin/fz-sound-setup etc/systemd/system/fz-sound-setup.service etc/systemd/system/fz-sound-setup.timer usr/local/bin/fz-swap-lr usr/share/applications/fz-sound-setup.desktop etc/udev/rules.d/90-froodzos-internal-ro.rules etc/polkit-1/rules.d/90-froodzos-mount-internal.rules etc/systemd/sleep.conf.d/90-froodzos-nosuspend.conf etc/systemd/logind.conf.d/90-froodzos-nosuspend.conf etc/systemd/system/fz-touchpad.service.d/10-native-driver.conf etc/environment.d/90-froodzos.conf etc/systemd/system/fz-backlight-max.service etc/modules-load.d/90-froodzos-dsp.conf usr/local/bin/helium usr/share/applications/helium.desktop etc/systemd/system/NetworkManager.service.d/10-froodzos-stop.conf etc/systemd/system/iio-sensor-proxy.service.d/10-froodzos-stop.conf etc/systemd/system/iio-sensor-proxy.service.d/20-froodzos-skip.conf usr/share/alsa/ucm2/Qualcomm/x1e80100/LENOVO-Ideapad-3.conf usr/share/alsa/ucm2/Qualcomm/x1e80100/Ideapad-3-HiFi.conf usr/local/sbin/fz-smartlog-write usr/local/sbin/fz-record-on usr/local/sbin/fz-record-journald usr/local/sbin/fz-debug usr/local/sbin/fz-term-record usr/local/sbin/fz-ui-capture usr/lib/systemd/system-sleep/90-fz-record usr/local/lib/fz-term-record/render.py usr/local/lib/fz-term-record/fz_term_redact.py etc/fz-term-record.bash etc/profile.d/99-fz-term-record.sh usr/share/konsole/FroodzOS.profile etc/xdg/konsolerc etc/tmpfiles.d/fz-term-record.conf etc/sysctl.d/90-froodzos-record.conf etc/systemd/journald.conf.d/90-froodzos-record.conf etc/systemd/coredump.conf.d/90-froodzos.conf etc/systemd/system/fz-record-journald.service etc/systemd/system/fz-record-kernel.service etc/systemd/system/fz-debug-boot.service etc/systemd/system/fz-ui-capture.service etc/systemd/system/fz-ui-shots.service etc/systemd/system/fz-ui-shots.timer etc/systemd/system/fz-waydroid-logcat.service etc/xdg/QtProject/qtlogging-froodzos-full.ini etc/xdg/plasma-workspace/env/90-froodzos-ui-record.sh usr/local/lib/fz-smartlog/fz_smartlog/__init__.py usr/local/lib/fz-smartlog/fz_smartlog/__main__.py usr/local/lib/fz-smartlog/fz_smartlog/config.py usr/local/lib/fz-smartlog/fz_smartlog/dest.py usr/local/lib/fz-smartlog/fz_smartlog/index.py usr/local/lib/fz-smartlog/fz_smartlog/redact.py usr/local/lib/fz-smartlog/fz_smartlog/snapshot.py usr/local/lib/fz-smartlog/fz_smartlog/supervisor.py usr/local/lib/fz-smartlog/fz_smartlog/writer.py usr/local/sbin/fz-addon usr/local/bin/fz-webapp usr/local/bin/fz-wine-run usr/local/bin/fz-open usr/local/sbin/fz-app usr/local/bin/fz-accept usr/share/applications/fz-accept.desktop usr/share/applications/fz-open-anything.desktop usr/share/kio/servicemenus/fz-open-anything.desktop etc/systemd/system/fz-app-restore.service etc/xdg/autostart/org.kde.discover.notifier.desktop usr/share/applications/fz-open-windows.desktop usr/share/applications/fz-web-word.desktop usr/share/applications/fz-web-excel.desktop usr/share/applications/fz-web-powerpoint.desktop usr/share/applications/fz-web-onenote.desktop usr/share/applications/fz-web-outlook.desktop usr/share/applications/fz-web-teams.desktop usr/share/applications/fz-web-onedrive.desktop; do
+  mode=644; case "$f" in usr/local/bin/fz-mount-image|usr/local/sbin/fz-smartlog|usr/local/sbin/fz-backlight-max|usr/local/sbin/fz-kexec-uki|usr/local/sbin/fz-stick-autorun|usr/local/sbin/fz-persist|usr/local/sbin/fz-bootmnt-ro|usr/local/sbin/fz-sound-setup|usr/local/sbin/fz-waydroid|usr/local/bin/fz-swap-lr|usr/local/bin/helium|usr/local/sbin/fz-smartlog-write|usr/local/sbin/fz-record-on|usr/local/sbin/fz-record-journald|usr/local/sbin/fz-debug|usr/local/sbin/fz-term-record|usr/local/sbin/fz-ui-capture|usr/lib/systemd/system-sleep/90-fz-record|usr/local/lib/fz-term-record/render.py|usr/local/bin/fz-webapp|usr/local/bin/fz-wine-run|usr/local/sbin/fz-addon|usr/local/bin/fz-open|usr/local/sbin/fz-app|usr/local/bin/fz-accept) mode=755;; esac
   sudo install -D -m "$mode" -o root -g root "$OVL/$f" "$BASE/merged/$f"
 done
 # sound: the ALSA card of this laptop is named X1E80100-LENOVO-Ideapad-3 (by short name and by long name) and matches no stock UCM profile
@@ -127,32 +139,29 @@ if sudo test -f "$M"; then
 else
   sudo install -D -m 644 -o root -g root "$OVL/etc/xdg-mimeapps-default.list" "$M"
 fi
-# browsers: Helium (GPL-3.0, Chromium based) and Zen (MPL-2.0, Firefox based), official linux-aarch64 release tarballs, unmodified
+# browser: Helium (GPL-3.0, Chromium based), official linux-aarch64 release tarball, unmodified (Zen was dropped in dev.16 to make the image smaller)
 BD=${BROWSER_DIR:-$OUTDIR/browsers-dl}
-HEL_SHA=720b90b55c190c25069d2443f121a0c3c4fee705564060d7b8d3f219aa9e1ef0; ZEN_SHA=8591434fcf498a836a32bc7314eb89fbdc4bdc8f03a2d735774b1ae69b6b21d5
+HEL_SHA=720b90b55c190c25069d2443f121a0c3c4fee705564060d7b8d3f219aa9e1ef0
 test "$(sha256sum "$BD/helium-0.21.2.1-arm64_linux.tar.xz" | cut -d' ' -f1)" = "$HEL_SHA" || { echo "Helium tarball does not match the pin"; exit 4; }
-test "$(sha256sum "$BD/zen.linux-aarch64.tar.xz" | cut -d' ' -f1)" = "$ZEN_SHA" || { echo "Zen tarball does not match the pin"; exit 4; }
 sudo mkdir -p "$BASE/merged/opt"
-if sudo test -x "$BASE/merged/opt/helium/helium" && sudo test -x "$BASE/merged/opt/zen/zen"; then
-  echo "browsers already in the input root (same pinned tarballs): not unpacked again"
+if sudo test -x "$BASE/merged/opt/helium/helium"; then
+  echo "Helium already in the input root (same pinned tarball): not unpacked again"
 else
   sudo tar -xJf "$BD/helium-0.21.2.1-arm64_linux.tar.xz" -C "$BASE/merged/opt" --no-same-owner --no-same-permissions
   sudo mv "$BASE/merged/opt/helium-0.21.2.1-arm64_linux" "$BASE/merged/opt/helium"
-  sudo tar -xJf "$BD/zen.linux-aarch64.tar.xz" -C "$BASE/merged/opt" --no-same-owner --no-same-permissions
 fi
-sudo chown -R root:root "$BASE/merged/opt/helium" "$BASE/merged/opt/zen"
-sudo chmod -R go-w "$BASE/merged/opt/helium" "$BASE/merged/opt/zen"
+# dev.15 and older roots carry a second, identical copy of Helium inside /opt/helium (stored once by squashfs, but 410 MB of inodes) and Zen: remove both
+sudo rm -rf "$BASE/merged/opt/helium/helium-0.21.2.1-arm64_linux" "$BASE/merged/opt/zen" "$BASE/merged/usr/share/licenses/zen-browser" "$BASE/merged/usr/local/bin/zen" "$BASE/merged/usr/share/applications/zen.desktop"
+sudo chown -R root:root "$BASE/merged/opt/helium"
+sudo chmod -R go-w "$BASE/merged/opt/helium"
 # Helium ships every translation; keep English, Arabic and French (smaller image)
 for f in "$BASE"/merged/opt/helium/locales/*.pak; do n=$(basename "$f" .pak); case "$n" in en-US*|en-GB*|ar*|fr*) ;; *) sudo rm -f "$f" ;; esac; done
-sudo mkdir -p "$BASE/merged/usr/share/licenses/helium" "$BASE/merged/usr/share/licenses/zen-browser"
+sudo mkdir -p "$BASE/merged/usr/share/licenses/helium"
 sudo install -m 644 "$BD/helium-LICENSE.txt" "$BASE/merged/usr/share/licenses/helium/LICENSE"
 sudo install -m 644 "$BD/helium-LICENSE.ungoogled_chromium.txt" "$BASE/merged/usr/share/licenses/helium/LICENSE.ungoogled_chromium"
-sudo install -m 644 "$BD/zen-LICENSE.txt" "$BASE/merged/usr/share/licenses/zen-browser/LICENSE"
 printf 'Helium 0.21.2.1 (arm64), GPL-3.0 with Chromium components (BSD-3-Clause and others), unmodified official release from https://github.com/imputnet/helium-linux/releases/tag/0.21.2.1 (tag object c594074e635a6567694017258e73cff8a8235424). Tarball sha256 %s, signature checked against key BE67 7C19 89D3 5EAB 2C5F 26C9 3516 01AD 01D6 378E. Source: https://github.com/imputnet/helium-linux and https://github.com/imputnet/helium (see also the FroodzOS source offer).
 ' "$HEL_SHA" | sudo tee "$BASE/merged/usr/share/licenses/helium/SOURCE" > /dev/null
-printf 'Zen Browser 1.24.2b (linux-aarch64), MPL-2.0, unmodified official release from https://github.com/zen-browser/desktop/releases/tag/1.24.2b . Tarball sha256 %s. Source: https://github.com/zen-browser/desktop (zen.source.tar.zst in the same release).
-' "$ZEN_SHA" | sudo tee "$BASE/merged/usr/share/licenses/zen-browser/SOURCE" > /dev/null
-sudo test -x "$BASE/merged/opt/helium/helium" && echo "helium present"; sudo test -x "$BASE/merged/opt/zen/zen" && echo "zen present"
+sudo test -x "$BASE/merged/opt/helium/helium" && echo "helium present"; sudo test ! -e "$BASE/merged/opt/zen" && echo "zen gone"
 sudo test ! -e "$BASE/merged/usr/bin/chromium" && echo "chromium absent"
 # Windows compatibility layer (optional): Wine built from source in the builder (see docs/releases/WINDOWS-PROGRAMS.md), shipped as one tarball under /opt/wine.
 # WINE_TAR=/path/to/fz-wine-<ver>-aarch64.tar.zst and WINE_SHA=<sha256> must both be set; without them the image has no Wine.
@@ -175,11 +184,10 @@ pacman --root "$BASE/merged" --dbpath "$BASE/merged/var/lib/pacman" -Q > "$OUTDI
 wc -l < "$OUTDIR/${OUTNAME:-r4}-installed.txt"
 # optional size reduction (PRUNE=1): see prune-root.sh
 if [ "${PRUNE:-0}" = 1 ]; then
-  $PAC -Rns --noconfirm signon-ui 2>&1 | tail -n 4 || true
-  PRUNE_SH=${PRUNE_SH:-/mnt/d/FroodzOS-ARM64/maverick-dev-candidate-20261110/tools/prune-root.sh}
+  PRUNE_SH=${PRUNE_SH:-$(dirname "$0")/prune-root.sh}
   . "$PRUNE_SH"
   # leftovers of the removed packages are fine; check the files the session needs
-  for f in usr/lib/firmware/ath12k usr/lib/firmware/qcom/x1e80100 opt/helium/helium opt/zen/zen usr/bin/haruna usr/lib/libreoffice usr/local/sbin/fz-smartlog; do sudo test -e "$BASE/merged/$f" && echo "kept: $f" || echo "MISSING: $f"; done
+  for f in usr/lib/firmware/ath12k usr/lib/firmware/qcom/x1e80100 opt/helium/helium usr/bin/vlc usr/bin/kate usr/local/sbin/fz-smartlog; do sudo test -e "$BASE/merged/$f" && echo "kept: $f" || echo "MISSING: $f"; done
   pacman --root "$BASE/merged" --dbpath "$BASE/merged/var/lib/pacman" -Q > "$OUTDIR/${OUTNAME:-r4}-installed.txt"
 fi
 # the shared-library cache is built here, so ldconfig.service (28 s on every live boot, measured 2026-11-18) is not needed at boot;
@@ -189,7 +197,7 @@ sudo ln -sf /dev/null "$BASE/merged/etc/systemd/system/ldconfig.service"
 # release the bind mounts before squashing
 for m in merged/dev merged/proc merged/sys; do sudo umount "$BASE/$m"; done
 echo "mksquashfs start $(date -u +%T)"
-sudo mksquashfs "$BASE/merged" "$OUTDIR/airootfs-${OUTNAME:-r4}.sfs" -comp xz -b 131072 -noappend -no-progress -processors 4 -mkfs-time 1794400000 > /dev/null
+sudo mksquashfs "$BASE/merged" "$OUTDIR/airootfs-${OUTNAME:-r4}.sfs" -comp xz -b ${SQ_BLOCK:-524288} -Xdict-size 100% -noappend -no-progress -processors 4 -mkfs-time 1794400000 > /dev/null
 echo "mksquashfs done $(date -u +%T)"
 sudo chown "$(id -u):$(id -g)" "$OUTDIR/airootfs-${OUTNAME:-r4}.sfs"
 ls -l "$OUTDIR/airootfs-${OUTNAME:-r4}.sfs"

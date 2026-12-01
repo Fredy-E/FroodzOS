@@ -4,7 +4,7 @@ Roadmap line (`ROADMAP.md`): *Qualify a repeatable persistent live workspace: pr
 installed-application / settings / tool persistence. Do not repeat the sealed HOME challenge.* Main-goal slice for 0.2: *archive,
 document, image and media handlers in the image and a first "Open Anything" launcher.*
 
-Status as of build `maverick-public-dev-20261130.1` (`0.1.0-dev.15`). **0.2 is not reached and no alpha is qualified.** This table says what
+Status as of build `maverick-public-dev-20261201.1` (`0.1.0-dev.16`). **0.2 is not reached and no alpha is qualified.** This table says what
 exists, how it was checked, and what is still open. Evidence classes follow `POLICY.md`: *unit* = repository tests, *emulator* = QEMU
 (TCG virt machine, no laptop hardware), *laptop* = booted on the 83N3 by the owner.
 
@@ -15,7 +15,7 @@ exists, how it was checked, and what is still open. Evidence classes follow `POL
 | 3 | Settings persistence | Home (KDE and application settings) is persistent through the accepted bind; Wi-Fi profiles persistent | as 1 | Settings of programs installed outside the home are not covered |
 | 4 | Tool persistence | AppImages go to `~/Applications` through `fz-app appimage` (home, persistent); Nix store and Debian container directories are kept when the add-ons are used | unit (AppImage helper); emulator not run for Nix or Debian | `fz-addon install cosmic/debian/nix` never run on real hardware |
 | 5 | "Open Anything" launcher | `fz-open` plus desktop entry and Dolphin service menu, 16 file kinds, never executes the file, run log | unit (15 tests), emulator (`--explain` on a Windows test file, `--json`) | Not used on the laptop; Plasma file-association integration not clicked through |
-| 6 | Archive / document / image / media handlers in the image | Ark, LibreOffice, Okular, Gwenview, Haruna, Kate, unrar (extract only), bsdtar, 7zip, unarchiver fallbacks already in the image since dev.2; Flatpak and Discover added in dev.13 | emulator (package and handler markers) | Layout fidelity of LibreOffice and codec coverage are not measured; formats of the catalogue still *planned* (`docs/compat/`) |
+| 6 | Archive / document / image / media handlers in the image | Ark, Okular, Gwenview, VLC, Kate, unrar (extract only), bsdtar, 7zip, unarchiver fallbacks already in the image since dev.2; Flatpak and Discover added in dev.13 | emulator (package and handler markers) | Layout fidelity of LibreOffice and codec coverage are not measured; formats of the catalogue still *planned* (`docs/compat/`) |
 | 7 | Repeatable (more than one boot) | Not demonstrated | - | Needs two consecutive laptop boots of one release image with the persistence partition, comparing what survived: `fz-accept` (`ACCEPTANCE.md`) does exactly this and writes the report |
 
 ## What qualification still needs (see `POLICY.md` for the formal gates; this is the project's own reading)

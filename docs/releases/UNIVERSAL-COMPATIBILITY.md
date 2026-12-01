@@ -12,6 +12,8 @@ Elisa for media, Kate, LibreOffice for office files, and the Falkon browser (det
 They are installed packages, **not yet tested on real sample files on the laptop**. Since 0.1.0-dev.8 Waydroid is installed (experimental); there is still no Wine or QEMU.
 Nothing below is promised for a date, and each row says what is technically possible.
 
+*Update (`0.1.0-dev.16`): Haruna, mpv, Elisa and LibreOffice are no longer in the image; VLC plays media and office documents open in Microsoft 365 for the web (see `docs/FZ-OPEN.md`). Wine (Hangover) has been in the image since `0.1.0-dev.12`.*
+
 ## What "native" means here
 
 | Level | Meaning | Examples |

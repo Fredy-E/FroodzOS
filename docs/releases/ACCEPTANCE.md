@@ -45,3 +45,6 @@ checks that were faults of the test or of small image details, all fixed in dev.
 or run `fz-open`; the download URL had a wrong certificate; the battery driver has no `capacity` file; a FAT dirty flag set by Windows
 was reported as a bad Linux shutdown (the check now reads the shutdown helper's record: remount read-only ok); `iio-sensor-proxy` failed.
 The reboot-restore (stage 2) was not run in that boot, so persistence across a reboot is still unproven on the laptop.
+
+## Second native run (dev.15, 2026-12-01): the tool repeated stage 1
+Both boots of entry `r34 RECORD` ran stage 1 and stage 2 never started: the state file left by dev.14 (written as root) could not be read by the desktop user, so the tool saw no earlier stage. The state is now also kept in `~/.fz-accept-state.json` and read through `sudo` as a fallback (dev.16). To run stage 2 on an older image: `sudo chmod 644 /run/fz-persist/accept/state.json` and then `fz-accept --stage2`. By default the tool now asks only the sound question; `--full` asks the desktop, touchpad, brightness and external-display questions as well. The first boot of the pair failed only the voice test (left and right swapped), the second passed it, with an identical amplifier order recorded in both reports.
