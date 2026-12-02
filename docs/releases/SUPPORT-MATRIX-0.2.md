@@ -1,7 +1,7 @@
 # Proposed support scope of the 0.2 Chaffee alpha (Lenovo 83N3 only)
 
 **Proposed, not accepted.** `POLICY.md` asks every release to name its declared support scope and to qualify only that. This page is
-the proposal for `0.2.0-alpha.1`. No tag or release exists; the owner decides after the laptop test.
+the proposal for `0.2.0-alpha.1`. No tag or release exists; the laptop test is recorded below and the owner decides about publishing.
 
 ## What 0.2 adds to the 0.1 scope
 Everything in [SUPPORT-MATRIX-0.1.md](SUPPORT-MATRIX-0.1.md) "Supported" is carried over and must pass again on the 0.2 image. 0.2 is the
@@ -29,9 +29,21 @@ Everything in [SUPPORT-MATRIX-0.1.md](SUPPORT-MATRIX-0.1.md) "Supported" is carr
 ## Known limits
 - The left and right speakers were swapped on 1 of the 5 boots whose speaker test was recorded; the cause is unknown and `fz-swap-lr`
   swaps them back.
+- `speaker-test` run from a terminal made no sound on the laptop on 2026-12-02, while the speaker test in System Settings worked. The
+  cause was not investigated.
 - Reinstalling pacman packages onto a newer base image can partially upgrade it (`PERSISTENT-APPS.md`, "Honest limitation").
 - Settings that a program keeps outside the home folder are not preserved.
 
 ## Evidence
-None for the 0.2 image yet. Emulator results are never hardware evidence. The persistence rows for home, packages and Flatpak passed on
-the laptop with the 0.1 alpha candidate (2026-12-02); they have to pass again on the 0.2 image.
+Laptop, 2026-12-02, with the `0.2.0-alpha.1` root (`airootfs.sfs` SHA-256 starting `70d57bf2`, build
+`chaffee-public-alpha-20261202.1`). It was booted from a test boot menu on the stick with `fz_sound=1 fz_persist=1` and record logging:
+the same root and boot image as the release image, not the release image's own menu. Emulator results are never hardware evidence.
+
+- `fz-accept` stage 1: 29 pass, 1 fail, 5 skipped. Stage 2: 21 pass, 0 fail. The home marker, the `htop` package, a Flatpak Calculator
+  and the test AppImage were there after the reboot, and the previous shutdown had left the stick clean.
+- The stage 1 failure was the Open Anything question. The record log shows that Dolphin was not used while it was asked, so it was
+  repeated on a third boot: "Open with Open Anything" opened a text file in KWrite and showed a notification for a `.deb` file (owner
+  report; the log shows both launches).
+- Audio: the voice question was skipped. The owner reported that the speaker test in System Settings worked. Left/right order was not
+  recorded on this image. The 0.1 check `human-sound` is retired at the owner's request after this image.
+- The desktop, touchpad and brightness questions were not asked again on this image (confirmed on earlier images).
