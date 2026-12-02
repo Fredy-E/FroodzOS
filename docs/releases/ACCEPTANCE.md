@@ -60,3 +60,16 @@ information.
 For the open left/right swap, the report also records each speaker amplifier's SoundWire status and device number and the number of
 bus clashes logged, once with the device checks and again right after the voice test. One swapped boot logged a bus clash that the
 good boots did not; one sample does not show a cause.
+
+## 0.2 addition (2026-12-02): the test AppImage and the Open Anything click
+
+Stage 1 now copies `/usr/bin/true` to a temporary `fz-accept-test.AppImage`, installs it with `fz-app appimage` as the normal user, and
+checks that the copy under `~/Applications` is executable and that its menu entry under `~/.local/share/applications` exists; the two
+paths are stored in the state file. Stage 2 checks that both files survived the reboot and that the copy still exits 0, then removes
+exactly those two files. If stage 1 did not install it, the check is skipped with that reason. Stage 1 also checks that
+`/usr/share/kio/servicemenus/fz-open-anything.desktop` and `/usr/share/applications/fz-open-anything.desktop` exist and that the
+command in their `Exec=` lines (`/usr/local/bin/fz-open --gui %F`) exists, and it asks the owner to use the Dolphin right-click entry
+and say whether a window appeared; that question is asked without `--full`, next to the sound question. The Exec starts the file's
+normal viewer (for example Kate for text, Ark for a ZIP). For a kind `fz-open` only explains or refuses it shows a `kdialog` box
+when that is installed and a desktop notification otherwise (the current image has no `kdialog`), so a click should always produce
+something visible. The tool cannot automate that click, and only the owner's answer proves the menu is wired in Dolphin.

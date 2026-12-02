@@ -31,6 +31,9 @@ ACCEPT1RC=0
 ACCEPT_STAGE=1 VERDICT=FAIL
 [PASS] Install an Arch package with fz-app (pacman:htop): done
 [PASS] The record is readable without sudo: pacman:htop
+[PASS] Install a test AppImage with fz-app (as the normal user): installed fz-accept-test.AppImage
+[PASS] The test AppImage copy is executable: /home/live/Applications/fz-accept-test.AppImage
+[PASS] The test AppImage menu entry exists: /home/live/.local/share/applications/fz-accept-test.desktop
 5
 ===B1END===
 """
@@ -56,6 +59,9 @@ ACCEPT_STAGE=2 VERDICT=FAIL
 [PASS] Arch package htop is back after the reboot: htop 3.5.3-1
 [PASS] fz-app list works for the normal user: pacman:htop
 [PASS] fz-app-restore.service finished without error: success inactive
+[PASS] The test AppImage and its menu entry survived the reboot: copy and menu entry present
+[PASS] The test AppImage still runs (exit 0) after the reboot: exit 0
+[PASS] Removed the test AppImage copy and its menu entry: removed both files
 ===B2END===
 """
 
@@ -78,6 +84,8 @@ class CycleMarkers(unittest.TestCase):
             "cycle_b2_restore_offline_from_cache": (B1, B2.replace("cached packages installed offline", "restored from the network")),
             "cycle_b2_app_runs_after_reboot": (B1, B2.replace("AFTERRC=0", "AFTERRC=127")),
             "cycle_b2_restore_finished": (B1, B2.replace("RESTORESTATE=inactive", "RESTORESTATE=failed")),
+            "cycle_accept_appimage_installed": (B1.replace("[PASS] The test AppImage menu entry", "[FAIL] The test AppImage menu entry"), B2),
+            "cycle_accept_appimage_survived": (B1, B2.replace("[PASS] The test AppImage still runs", "[FAIL] The test AppImage still runs")),
         }
         for key, (a, b) in broken.items():
             with self.subTest(key=key):

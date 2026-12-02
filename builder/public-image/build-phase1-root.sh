@@ -4,6 +4,8 @@
 #   public root squashfs (read-only) + overlay (upper layer in a loop-mounted file) -> pacman installs the packages -> mksquashfs of the merged view.
 # Output: D:\FroodzOS-build\airootfs-phase1.sfs. Needs sudo, an ARM64 builder, network access to the Arch Linux ARM mirror.
 set -euo pipefail
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+IDENTITY="$SCRIPT_DIR/release_identity.py"
 OUTDIR=/mnt/d/FroodzOS-build
 LOWERSFS=${LOWERSFS:-$OUTDIR/airootfs-public.sfs}
 PINSHA=${PINSHA:-e6f4a596a99e215eb39000a46a8ab512b7af2f7136533c431b235b92cceba981}
@@ -67,9 +69,10 @@ echo "install start $(date -u +%T)"
 # full system upgrade together with the new packages: a partial upgrade is not supported on Arch
 $PAC -Syu --needed --noconfirm --ignore linux-firmware $PKGS 2>&1 | tail -n 60
 echo "install done $(date -u +%T)"
-# identity: development increment of the same series
-sudo sed -i -e "s/^VERSION=.*/VERSION=\"$VER_ID (Maverick)\"/" -e "s/^VERSION_ID=.*/VERSION_ID=\"$VER_ID\"/" -e "s/^BUILD_ID=.*/BUILD_ID=$BUILD_ID/" "$BASE/merged/etc/os-release" "$BASE/merged/usr/lib/os-release"
-grep -E "^(VERSION|VERSION_ID|BUILD_ID)=" "$BASE/merged/etc/os-release"
+# identity: the codename follows the product version (release/codenames.json); etc/os-release may be a symlink
+sudo python3 -B "$IDENTITY" --version "$VER_ID" --build-id "$BUILD_ID" \
+  "$BASE/merged/etc/os-release" "$BASE/merged/usr/lib/os-release"
+grep -E "^(PRETTY_NAME|VERSION|VERSION_ID|VERSION_CODENAME|BUILD_ID)=" "$BASE/merged/etc/os-release"
 pacman --root "$BASE/merged" --dbpath "$BASE/merged/var/lib/pacman" -Q > "$OUTDIR/phase1-installed.txt"
 wc -l < "$OUTDIR/phase1-installed.txt"
 # release the bind mounts before squashing

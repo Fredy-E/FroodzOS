@@ -78,6 +78,25 @@ class MenuRelease(unittest.TestCase):
     def test_titles_and_order(self):
         self.assertEqual(TITLES, [title for title, _ in self.entries])
 
+    def test_titles_use_the_codename_of_the_requested_version(self):
+        for version, codename in (('0.1.0-alpha.2', 'Maverick'), ('0.2.0-alpha.1', 'Chaffee')):
+            with self.subTest(version=version):
+                out = Path(self.tmp.name) / ('menu-%s.cfg' % version)
+                result = run_script('--version', version, '--out', str(out))
+                self.assertEqual(0, result.returncode, result.stderr)
+                text = out.read_text('ascii')
+                self.assertIn("menuentry 'FroodzOS %s %s' {" % (version, codename), text)
+                self.assertTrue(text.startswith('# FroodzOS %s menu: %s desktop;' % (version, codename)))
+
+    def test_unknown_series_is_refused(self):
+        for version in ('4.1.0', '9.9.9-alpha.1'):
+            with self.subTest(version=version):
+                out = Path(self.tmp.name) / 'unknown.cfg'
+                result = run_script('--version', version, '--out', str(out))
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn('series', result.stderr)
+                self.assertFalse(out.exists())
+
     def test_uki_per_entry(self):
         expected = [MAIN_UKI, MAIN_UKI, MAIN_UKI, FALLBACK_UKI, MAIN_UKI, None]
         for (title, body), uki in zip(self.entries, expected):

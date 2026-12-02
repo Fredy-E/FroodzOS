@@ -82,6 +82,11 @@ def evaluate_cycle_markers(b1, b2, app='htop'):
         'cycle_accept_stage1_ran': 'ACCEPT_STAGE=1' in s1 and '[PASS] Install an Arch package' in s1,
         'cycle_accept_stage2_detected': 'ACCEPT_STAGE=2' in s2,
         'cycle_accept_stage2_checks': all(('[PASS] ' + t) in s2 for t in ('Home folder survived', 'Arch package', 'fz-app-restore.service finished')),
+        # an added tool (0.2): the test AppImage is installed in boot 1 and must be there, run and be removed again in boot 2
+        'cycle_accept_appimage_installed': all(('[PASS] ' + t) in s1 for t in (
+            'Install a test AppImage', 'The test AppImage copy is executable', 'The test AppImage menu entry exists')),
+        'cycle_accept_appimage_survived': all(('[PASS] ' + t) in s2 for t in (
+            'The test AppImage and its menu entry survived', 'The test AppImage still runs', 'Removed the test AppImage copy')),
     }
 
 

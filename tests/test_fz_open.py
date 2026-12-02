@@ -147,6 +147,30 @@ def subprocess_run(argv, env):
 
 
 @unittest.skipIf(sys.platform == "win32", "needs a POSIX host and /bin/sh fake handlers")
+class Refusals(Fixture):
+    """A refused file must show something when it was clicked (--gui): a dialog, or else a notification."""
+
+    def calls(self, *args, tools=()):
+        make_bin(self.root, tools)
+        self.fakelog.unlink(missing_ok=True)
+        result = self.run_open(*args)
+        self.assertEqual(result.returncode, 8, result.stderr)
+        return self.fakelog.read_text().splitlines() if self.fakelog.exists() else []
+
+    def test_a_click_without_kdialog_sends_a_notification(self):
+        lines = self.calls("--gui", self.files["pkg.deb"], tools=["notify-send"])
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("notify-send --app-name=Open Anything", lines[0])
+        self.assertIn(" -- Open Anything ", lines[0])
+
+    def test_kdialog_is_preferred_and_no_gui_stays_silent(self):
+        lines = self.calls("--gui", self.files["pkg.deb"], tools=["notify-send", "kdialog"])
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("kdialog --msgbox", lines[0])
+        self.assertEqual(self.calls(self.files["pkg.deb"], tools=["notify-send"]), [])
+
+
+@unittest.skipIf(sys.platform == "win32", "needs a POSIX host and /bin/sh fake handlers")
 class Opening(Fixture):
     def test_each_category_picks_its_handler(self):
         cases = [("a.exe", "windows", "fz-wine-run"),

@@ -6,6 +6,13 @@ Deterministic: the same --version always produces the same bytes (LF-only, ASCII
 """
 import argparse
 import pathlib
+import sys
+
+try:
+    from release_identity import CodenameError, codename_for
+except ImportError:
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    from release_identity import CodenameError, codename_for
 
 MAIN_UKI = 'froodzos-maverick-dspN2.efi'
 FALLBACK_UKI = 'froodzos-maverick-tp.efi'
@@ -69,10 +76,11 @@ def entry(title, uki, cmdline):
 
 
 def menu(version):
-    comment = ('# FroodzOS %s menu: Maverick desktop; sound setup; keep files + sound; fallback touchpad; '
-               'recovery text console; firmware menu.' % version)
+    codename = codename_for(version)
+    comment = ('# FroodzOS %s menu: %s desktop; sound setup; keep files + sound; fallback touchpad; '
+               'recovery text console; firmware menu.' % (version, codename))
     entries = [
-        entry('FroodzOS %s Maverick' % version, MAIN_UKI, DESKTOP_CMDLINE),
+        entry('FroodzOS %s %s' % (version, codename), MAIN_UKI, DESKTOP_CMDLINE),
         entry('FroodzOS - with sound setup', MAIN_UKI, DESKTOP_CMDLINE + ' fz_sound=1'),
         entry('FroodzOS - keep files, with sound (needs FROODZ_PERSIST)', MAIN_UKI,
               DESKTOP_CMDLINE + ' fz_sound=1 fz_persist=1'),
@@ -101,7 +109,10 @@ def main():
     problem = check_version(args.version)
     if problem:
         parser.error(problem)
-    text = menu(args.version)
+    try:
+        text = menu(args.version)
+    except CodenameError as exc:
+        parser.error(str(exc))
     out = pathlib.Path(args.out)
     out.write_bytes(text.encode('ascii'))
     print('wrote', out)

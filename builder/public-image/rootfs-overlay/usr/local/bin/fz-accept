@@ -4,17 +4,17 @@
 
 Run it twice with the same boot menu entry (it detects the stage by itself):
   1st run (stage 1): automatic checks (boot health, persistence, network, power, devices, Open Anything, Windows layer),
-                     installs an Arch package (and optionally a Flatpak) with fz-app, asks a few questions that only a human
-                     can answer (touchpad, sound, brightness, desktop, and the external display when the build supports it)
-                     and writes the report.
+                     installs an Arch package (and optionally a Flatpak) and a tiny test AppImage with fz-app, asks a few
+                     questions that only a human can answer (touchpad, sound, brightness, desktop, the external display
+                     when the build supports it, and the Dolphin right-click entry) and writes the report.
                      Then shut down normally and boot the same entry again.
-  2nd run (stage 2): checks that the apps and the home marker survived the reboot, that Wi-Fi came back by itself and that
-                     the system is as healthy as before, and writes the final report.
+  2nd run (stage 2): checks that the apps, the test AppImage and the home marker survived the reboot, that Wi-Fi came back
+                     by itself and that the system is as healthy as before, and writes the final report.
 Reports go to the current boot's Logs folder on the stick (read them from Windows) and to the persistent partition.
 
   fz-accept [--no-prompts] [--no-flatpak] [--flatpak-app ID] [--app NAME] [--stage1|--stage2] [--full] [--report-dir DIR]
-  By default only the sound question is asked (the rest was confirmed on earlier boots); --full asks all five, except the
-  external-display question when its driver is blacklisted on the kernel command line.
+  By default the sound and Open Anything questions are asked (the rest was confirmed on earlier boots); --full asks all six,
+  except the external-display question when its driver is blacklisted on the kernel command line.
 
 Exit code 0: nothing failed (skipped and informational lines do not fail). 1: at least one check failed.
 It never changes a setting of the machine; it installs only through fz-app and writes only below the paths named above.
@@ -25,6 +25,8 @@ import glob
 import json
 import os
 import re
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -39,6 +41,11 @@ SDW_DEVICES = os.environ.get("FZ_ACCEPT_SDW", "/sys/bus/soundwire/devices")
 ALLOWED_FAILED = {"iio-sensor-proxy.service"}  # known and harmless on this laptop (no sensors hub)
 PASS, FAIL, SKIP, INFO = "pass", "fail", "skip", "info"
 FLATPAK_CAP_S = 1500  # one Flatpak install may run this long in the background before the report calls it a failure
+APPIMAGE_NAME = "fz-accept-test.AppImage"
+APPIMAGE_STEM = "fz-accept-test"
+APPIMAGE_SOURCE = "/usr/bin/true"
+SERVICE_MENU_DESKTOP = "/usr/share/kio/servicemenus/fz-open-anything.desktop"
+LAUNCHER_DESKTOP = "/usr/share/applications/fz-open-anything.desktop"
 
 RESULTS = []
 
@@ -173,6 +180,50 @@ def battery_percent(base):
         if f > 0:
             return min(100, round(100.0 * n / f))
     return None
+
+
+def appimage_paths(home=None):
+    """Where `fz-app appimage fz-accept-test.AppImage` puts the copy and its menu entry."""
+    home = home or os.environ.get("FZ_APP_HOME") or os.path.expanduser("~")
+    return (os.path.join(home, "Applications", APPIMAGE_NAME),
+            os.path.join(home, ".local", "share", "applications", APPIMAGE_STEM + ".desktop"))
+
+
+def desktop_exec_commands(text):
+    """Every `Exec=` line of a desktop file, reduced to its command (the first token)."""
+    commands = []
+    for line in (text or "").splitlines():
+        if line.strip().startswith("Exec="):
+            value = line.strip().split("=", 1)[1]
+            try:
+                tokens = shlex.split(value)
+            except ValueError:
+                tokens = value.split()
+            if tokens:
+                commands.append(tokens[0])
+    return commands
+
+
+def desktop_action_name(text):
+    """The Name= of the first [Desktop Action ...] group (the Dolphin right-click label)."""
+    in_action = False
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if line.startswith("[Desktop Action ") and line.endswith("]"):
+            in_action = True
+        elif line.startswith("["):
+            in_action = False
+        elif in_action and line.startswith("Name="):
+            return line.split("=", 1)[1].strip()
+    return ""
+
+
+def open_anything_question():
+    """The human question, using the label and the behaviour of the installed service menu."""
+    label = desktop_action_name(read(SERVICE_MENU_DESKTOP)) or "Open with Open Anything"
+    return ('Open Anything: in Dolphin, right-click a file and choose "%s". '
+            'That runs fz-open --gui, which should open the file in its normal viewer (a text file in Kate, a zip in Ark); '
+            'for a kind it only explains (such as a .deb package) it should show a notification. Did something appear?' % label)
 
 
 def verdict(results):
@@ -336,6 +387,26 @@ def check_open_anything():
         add("open-anything", "fz-open classifies a zip, a text file and a Windows program", PASS if ok else FAIL, "kinds: " + ", ".join(kinds))
 
 
+def check_open_anything_desktops():
+    """The Dolphin service menu and the launcher exist and point at an installed fz-open."""
+    problems, found = [], []
+    for path in (SERVICE_MENU_DESKTOP, LAUNCHER_DESKTOP):
+        text = read(path)
+        if not text:
+            problems.append("%s missing" % path)
+            continue
+        commands = desktop_exec_commands(text)
+        if not commands:
+            problems.append("%s has no Exec line" % path)
+            continue
+        for cmd in commands:
+            if not (os.path.isfile(cmd) and os.access(cmd, os.X_OK)):
+                problems.append("%s: Exec %s missing or not executable" % (path, cmd))
+        found.append("%s -> %s" % (path, ", ".join(commands)))
+    add("open-anything-menu", "The Dolphin right-click entry and the Open Anything launcher exist and their Exec commands exist",
+        PASS if not problems else FAIL, "; ".join(problems) if problems else "; ".join(found))
+
+
 def check_windows_layer():
     rc, v = sh("/opt/wine/bin/wine --version", 120)
     add("wine", "Wine starts and prints its version", PASS if v.startswith("wine-") else FAIL, v[-120:])
@@ -363,6 +434,42 @@ def stage1_apps(app, flatpak_id):
         flat = {"proc": subprocess.Popen(["sh", "-c", "sudo -n fz-app install flatpak:%s" % flatpak_id], stdout=lf, stderr=subprocess.STDOUT),
                 "start": time.monotonic(), "id": flatpak_id, "log": logf}
     return flat
+
+
+def make_test_appimage(directory, source=APPIMAGE_SOURCE):
+    """A tiny AppImage is any executable ELF named *.AppImage; a copy of the real /usr/bin/true is enough."""
+    src = os.path.join(directory, APPIMAGE_NAME)
+    shutil.copy2(source, src)
+    os.chmod(src, 0o755)
+    return src
+
+
+def stage1_appimage():
+    """Install the test AppImage with fz-app as the normal user and remember where both files went."""
+    if getattr(os, "geteuid", lambda: 1)() == 0:
+        add("appimage-install", "Install a test AppImage with fz-app", SKIP,
+            "running as root: the copy must belong to the normal user")
+        return None
+    source = APPIMAGE_SOURCE if os.path.isfile(APPIMAGE_SOURCE) else "/bin/true"
+    if not os.path.isfile(source):
+        add("appimage-install", "Install a test AppImage with fz-app", SKIP, "no /usr/bin/true to copy")
+        return None
+    dest, desk = appimage_paths()
+    with tempfile.TemporaryDirectory(prefix="fz-accept-appimage-") as d:
+        try:
+            src = make_test_appimage(d, source)
+        except OSError as exc:
+            add("appimage-install", "Install a test AppImage with fz-app", FAIL,
+                "could not make the test AppImage: %s" % exc)
+            return None
+        rc, out = sh("fz-app appimage %s" % shlex.quote(src), 60)
+    copy_ok = os.path.isfile(dest) and os.access(dest, os.X_OK)
+    menu_ok = os.path.isfile(desk)
+    add("appimage-install", "Install a test AppImage with fz-app (as the normal user)", PASS if rc == 0 else FAIL,
+        out.splitlines()[-1] if out else "exit %s" % rc)
+    add("appimage-copy", "The test AppImage copy is executable", PASS if copy_ok else FAIL, dest)
+    add("appimage-menu", "The test AppImage menu entry exists", PASS if menu_ok else FAIL, desk)
+    return {"file": dest, "desktop": desk} if rc == 0 else None
 
 
 def finish_flatpak(flat):
@@ -418,6 +525,40 @@ def stage2_checks(state, app):
         add("flatpak-survived", "Flatpak app survived the reboot", SKIP, "none was installed in the first boot")
 
 
+def stage2_appimage(state):
+    """Check the test AppImage and its menu entry after the reboot, then remove exactly those two files."""
+    info = state.get("appimage") or {}
+    dest, desk = str(info.get("file") or ""), str(info.get("desktop") or "")
+    if not dest or not desk:
+        add("appimage-survived", "The test AppImage and its menu entry survived the reboot", SKIP,
+            "stage 1 did not install the test AppImage, or stage 2 already removed it")
+        return
+    copy_ok = os.path.isfile(dest) and os.access(dest, os.X_OK)
+    menu_ok = os.path.isfile(desk)
+    add("appimage-survived", "The test AppImage and its menu entry survived the reboot",
+        PASS if copy_ok and menu_ok else FAIL,
+        "copy %s (%s), menu entry %s (%s)" % (dest, "executable" if copy_ok else "missing or not executable",
+                                              desk, "present" if menu_ok else "missing"))
+    if copy_ok:
+        rc, out = sh(shlex.quote(dest), 30)
+    else:
+        rc, out = 127, "copy missing or not executable"
+    add("appimage-runs", "The test AppImage still runs (exit 0) after the reboot", PASS if rc == 0 else FAIL,
+        ("exit %s" % rc) + (": " + out if out else ""))
+    problems = []
+    for path in (dest, desk):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            problems.append("%s: %s" % (path, exc))
+    gone = not os.path.exists(dest) and not os.path.exists(desk)
+    add("appimage-cleanup", "Removed the test AppImage copy and its menu entry", PASS if gone and not problems else FAIL,
+        "; ".join(problems) if problems else "removed both files")
+    state["appimage"] = None  # a repeated stage 2 skips instead of looking for the files it just removed
+
+
 # ---------------------------------------------------------------- human questions
 
 QUESTIONS = [
@@ -426,6 +567,7 @@ QUESTIONS = [
     ("sound", "Sound: a voice says \"Front Left\", then \"Front Right\". Did you hear it, and did \"Front Left\" come from the LEFT speaker? (answer n if silent or swapped)"),
     ("brightness", "Brightness: the brightness keys (or the panel slider) change the screen brightness?"),
     ("external", "External display on USB-C or HDMI shows a picture? (answer s if you have none to plug in)"),
+    ("open-anything", "Open Anything: the Dolphin right-click entry should open the file's viewer or show a notification."),
 ]
 
 
@@ -435,6 +577,8 @@ CONFIRMED_NATIVELY = ("desktop", "touchpad", "brightness", "external")  # owner-
 def ask(prompts, full=False):
     external_off = "dispcc_x1e80100" in parse_module_blacklist(read(CMDLINE))
     for qid, text in QUESTIONS:
+        if qid == "open-anything":
+            text = open_anything_question()
         if qid == "external" and external_off:
             add("human-" + qid, text, SKIP, "not supported in this build: the display driver is switched off")
             continue
@@ -521,6 +665,11 @@ def write_reports(stage, dirs, started):
 HOME_STATE = "~/.fz-accept-state.json"  # a copy the normal user always owns: the persistent copy may be root-only from an older run
 
 
+def stage1_state(app, appimage, flatpak=None):
+    return {"stage1_done": True, "boot": boot_id(), "app": app, "flatpak": flatpak,
+            "appimage": appimage, "time": time.time()}
+
+
 def _json_or_empty(text):
     try:
         data = json.loads(text)
@@ -584,22 +733,26 @@ def main(argv=None):
         check_power_thermal()
         check_devices()
         check_open_anything()
+        check_open_anything_desktops()
         check_windows_layer()
         flat = None
+        appimage = None
         if persistent:
             flat = stage1_apps(args.app, None if args.no_flatpak else args.flatpak_app)
+            appimage = stage1_appimage()
             home_marker_write(boot_id())
             # saved now, so that a stage 1 that is cut short (power, hang) can still be checked after the reboot
-            save_state({"stage1_done": True, "boot": boot_id(), "app": args.app, "flatpak": None, "time": time.time()})
+            save_state(stage1_state(args.app, appimage))
         else:
             add("app-install", "Install an Arch package with fz-app", SKIP, "not a persistent session (no FROODZ_PERSIST partition with fz_persist=1)")
+            add("appimage-install", "Install a test AppImage with fz-app", SKIP, "not a persistent session (no FROODZ_PERSIST partition with fz_persist=1)")
         ask(not args.no_prompts, args.full)
         fid = finish_flatpak(flat) if persistent else None
         rc, nm = sh("journalctl -b -u NetworkManager --no-pager --since '@%d' 2>/dev/null | grep -c -i 'disconnected'" % int(started))
         add("wifi-stayed", "Wi-Fi stayed connected during the test", PASS if nm.strip() in ("0", "") else FAIL, "%s disconnect events" % (nm.strip() or "0"))
         v, counts, written = write_reports(1, report_dirs(args.report_dir), started)
         if persistent:
-            save_state({"stage1_done": True, "boot": boot_id(), "app": args.app, "flatpak": fid, "time": time.time()})
+            save_state(stage1_state(args.app, appimage, fid))
         print("\nStage 1 verdict: %s (%s)" % (v, ", ".join("%s %d" % (k, n) for k, n in counts.items())))
         print("Report: " + ", ".join(written))
         if persistent:
@@ -609,6 +762,7 @@ def main(argv=None):
     # stage 2
     check_network(started)
     stage2_checks(state, state.get("app", args.app))
+    stage2_appimage(state)
     check_power_thermal()
     v, counts, written = write_reports(2, report_dirs(args.report_dir), started)
     state["stage2_done"] = True
