@@ -9,7 +9,7 @@ xdg-mime; the first installed handler wins. Files are grouped per handler. AppIm
 packages are only explained (exit 8). Exit codes: 0 started, 2 usage, 3 missing/unreadable, 4 root
 refused, 5 no handler, 6 handler failed to start, 8 hint only.
 """
-import json, os, shlex, shutil, subprocess, sys, time, zipfile
+import html, json, os, shlex, shutil, subprocess, sys, time, zipfile
 
 CATEGORIES = {
     "windows": [(["/usr/local/bin/fz-wine-run", "--confirm", "{file}"], True)],
@@ -92,13 +92,21 @@ def find_prog(prog):
 
 def show(o, msg, error=True):
     sys.stderr.write("fz-open: %s\n" % msg)
-    if o.get("gui"):
-        kdialog = find_prog("kdialog")
-        if kdialog:
-            try:
-                subprocess.run([kdialog, "--error" if error else "--msgbox", msg])
-            except OSError:
-                pass
+    if not o.get("gui"):
+        return
+    kdialog = find_prog("kdialog")
+    if kdialog:
+        cmd = [kdialog, "--error" if error else "--msgbox", msg]
+    else:  # the image has no kdialog: without a notification a click on a refused file would show nothing
+        notify = find_prog("notify-send")
+        if not notify:
+            return
+        cmd = [notify, "--app-name=Open Anything", "--urgency=%s" % ("critical" if error else "normal"), "--",
+               "Open Anything", html.escape(msg, quote=False)]
+    try:
+        subprocess.run(cmd)
+    except OSError:
+        pass
 
 
 def parse(argv):

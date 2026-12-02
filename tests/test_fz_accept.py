@@ -5,6 +5,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -72,6 +73,169 @@ class Parsers(unittest.TestCase):
             Path(d, "charge_full").write_text("0\n")
             self.assertIsNone(MOD.battery_percent(d))
 
+    def test_appimage_paths_match_what_fz_app_appimage_writes(self):
+        home = os.path.join("home", "live")
+        dest, desk = MOD.appimage_paths(home)
+        self.assertEqual(dest, os.path.join(home, "Applications", "fz-accept-test.AppImage"))
+        self.assertEqual(desk, os.path.join(home, ".local", "share", "applications", "fz-accept-test.desktop"))
+
+    def test_stage1_appimage_installs_with_fz_app_as_the_user_and_returns_both_paths(self):
+        from unittest import mock
+        MOD.RESULTS.clear()
+        self.addCleanup(MOD.RESULTS.clear)
+        with tempfile.TemporaryDirectory() as d:
+            source = Path(d, "true")
+            source.write_bytes(b"\x7fELF\x02\x01\x01\x00")
+            home = Path(d, "home")
+            home.mkdir()
+            dest, desk = MOD.appimage_paths(str(home))
+            calls = []
+
+            def fake_sh(cmd, timeout=60):
+                calls.append(cmd)
+                Path(dest).parent.mkdir(parents=True, exist_ok=True)
+                Path(desk).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, dest)
+                os.chmod(dest, 0o755)
+                Path(desk).write_text("[Desktop Entry]\n", encoding="utf-8")
+                return 0, "installed fz-accept-test.AppImage"
+
+            with mock.patch.object(MOD, "APPIMAGE_SOURCE", str(source)), \
+                    mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home), "FZ_APP_HOME": str(home)}), \
+                    mock.patch.object(MOD, "sh", fake_sh):
+                info = MOD.stage1_appimage()
+        self.assertEqual(info, {"file": dest, "desktop": desk})
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0].startswith("fz-app appimage "))
+        self.assertNotIn("sudo", calls[0])
+        statuses = {r["id"]: r["status"] for r in MOD.RESULTS}
+        self.assertEqual(statuses["appimage-install"], "pass")
+        self.assertEqual(statuses["appimage-copy"], "pass")
+        self.assertEqual(statuses["appimage-menu"], "pass")
+
+    def test_stage1_appimage_is_skipped_when_running_as_root(self):
+        from unittest import mock
+        MOD.RESULTS.clear()
+        self.addCleanup(MOD.RESULTS.clear)
+        calls = []
+        with mock.patch.object(MOD.os, "geteuid", return_value=0, create=True), \
+                mock.patch.object(MOD, "sh", lambda *a, **k: calls.append(a) or (0, "")):
+            self.assertIsNone(MOD.stage1_appimage())
+        self.assertEqual(calls, [])
+        self.assertEqual(MOD.RESULTS[0]["id"], "appimage-install")
+        self.assertEqual(MOD.RESULTS[0]["status"], "skip")
+        self.assertIn("root", MOD.RESULTS[0]["detail"])
+
+    def test_stage2_appimage_checks_runs_and_removes_only_the_recorded_files(self):
+        from unittest import mock
+        MOD.RESULTS.clear()
+        self.addCleanup(MOD.RESULTS.clear)
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d, "Applications", "fz-accept-test.AppImage")
+            desk = Path(d, ".local", "share", "applications", "fz-accept-test.desktop")
+            dest.parent.mkdir(parents=True)
+            desk.parent.mkdir(parents=True)
+            dest.write_bytes(b"\x7fELF")
+            os.chmod(dest, 0o755)
+            desk.write_text("[Desktop Entry]\n", encoding="utf-8")
+            keep = Path(d, "fz-accept-test.txt")
+            keep.write_text("keep", encoding="utf-8")
+            calls = []
+
+            def fake_sh(cmd, timeout=60):
+                calls.append(cmd)
+                return 0, ""
+
+            state = {"appimage": {"file": str(dest), "desktop": str(desk)}}
+            with mock.patch.object(MOD, "sh", fake_sh):
+                MOD.stage2_appimage(state)
+            self.assertIsNone(state["appimage"])
+            self.assertEqual(len(calls), 1)
+            self.assertIn(str(dest), calls[0])
+            self.assertFalse(dest.exists())
+            self.assertFalse(desk.exists())
+            self.assertTrue(keep.exists())
+        statuses = {r["id"]: r["status"] for r in MOD.RESULTS}
+        self.assertEqual(statuses["appimage-survived"], "pass")
+        self.assertEqual(statuses["appimage-runs"], "pass")
+        self.assertEqual(statuses["appimage-cleanup"], "pass")
+
+    def test_stage2_appimage_skips_with_a_reason_when_stage1_did_not_install_it(self):
+        MOD.RESULTS.clear()
+        self.addCleanup(MOD.RESULTS.clear)
+        MOD.stage2_appimage({})
+        self.assertEqual(len(MOD.RESULTS), 1)
+        self.assertEqual(MOD.RESULTS[0]["id"], "appimage-survived")
+        self.assertEqual(MOD.RESULTS[0]["status"], "skip")
+        self.assertIn("did not install", MOD.RESULTS[0]["detail"])
+
+    def test_desktop_exec_commands_use_the_first_token_of_every_exec_line(self):
+        text = ('[Desktop Entry]\nExec="/opt/My App/bin/run" --gui %F\n\n'
+                '[Desktop Action openWithOpenAnything]\nExec=fz-open --gui %F\n')
+        self.assertEqual(MOD.desktop_exec_commands(text), ["/opt/My App/bin/run", "fz-open"])
+        self.assertEqual(MOD.desktop_exec_commands(""), [])
+
+    def test_open_anything_question_takes_the_label_from_the_service_menu(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "fz-open-anything.desktop")
+            path.write_text('[Desktop Entry]\nName=Open Anything\nActions=openWithOpenAnything;\n\n'
+                            '[Desktop Action openWithOpenAnything]\nName=Open with Test Entry\n'
+                            'Exec=/usr/local/bin/fz-open --gui %F\n', encoding="utf-8")
+            with mock.patch.object(MOD, "SERVICE_MENU_DESKTOP", str(path)):
+                text = MOD.open_anything_question()
+        self.assertIn('"Open with Test Entry"', text)
+        self.assertIn("fz-open --gui", text)
+        self.assertIn("viewer", text)
+
+    def test_open_anything_desktop_check_requires_both_files_and_their_exec(self):
+        from unittest import mock
+        MOD.RESULTS.clear()
+        self.addCleanup(MOD.RESULTS.clear)
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d, "fz-open")
+            exe.write_text("#!/bin/sh\n", encoding="utf-8")
+            if os.name != "nt":
+                os.chmod(exe, 0o755)
+            service = Path(d, "service.desktop")
+            launcher = Path(d, "launcher.desktop")
+            service.write_text("[Desktop Entry]\nName=Open Anything\n\n"
+                               "[Desktop Action openWithOpenAnything]\nName=Open with Open Anything\n"
+                               "Exec=%s --gui %%F\n" % exe.as_posix(), encoding="utf-8")
+            launcher.write_text("[Desktop Entry]\nName=Open Anything\nExec=%s --gui %%F\n" % exe.as_posix(), encoding="utf-8")
+            with mock.patch.object(MOD, "SERVICE_MENU_DESKTOP", str(service)), \
+                    mock.patch.object(MOD, "LAUNCHER_DESKTOP", str(launcher)):
+                MOD.check_open_anything_desktops()
+            self.assertEqual(MOD.RESULTS[-1]["id"], "open-anything-menu")
+            self.assertEqual(MOD.RESULTS[-1]["status"], "pass")
+
+            MOD.RESULTS.clear()
+            service.write_text("[Desktop Entry]\nName=Open Anything\n", encoding="utf-8")
+            with mock.patch.object(MOD, "SERVICE_MENU_DESKTOP", str(service)), \
+                    mock.patch.object(MOD, "LAUNCHER_DESKTOP", str(launcher)):
+                MOD.check_open_anything_desktops()
+            self.assertEqual(MOD.RESULTS[-1]["status"], "fail")
+            self.assertIn("no Exec line", MOD.RESULTS[-1]["detail"])
+
+            MOD.RESULTS.clear()
+            launcher.unlink()
+            with mock.patch.object(MOD, "SERVICE_MENU_DESKTOP", str(service)), \
+                    mock.patch.object(MOD, "LAUNCHER_DESKTOP", str(launcher)):
+                MOD.check_open_anything_desktops()
+            self.assertEqual(MOD.RESULTS[-1]["status"], "fail")
+            self.assertIn("missing", MOD.RESULTS[-1]["detail"])
+
+            MOD.RESULTS.clear()
+            service.write_text("[Desktop Entry]\nName=Open Anything\nExec=%s --gui %%F\n" % exe.as_posix(),
+                               encoding="utf-8")
+            launcher.write_text("[Desktop Entry]\nName=Open Anything\nExec=%s --gui %%F\n"
+                                % Path(d, "missing-fz-open").as_posix(), encoding="utf-8")
+            with mock.patch.object(MOD, "SERVICE_MENU_DESKTOP", str(service)), \
+                    mock.patch.object(MOD, "LAUNCHER_DESKTOP", str(launcher)):
+                MOD.check_open_anything_desktops()
+            self.assertEqual(MOD.RESULTS[-1]["status"], "fail")
+            self.assertIn("missing or not executable", MOD.RESULTS[-1]["detail"])
+
     @unittest.skipIf(sys.platform == "win32", "needs pwd")
     def test_desktop_user_prefers_sudo_user(self):
         old = os.environ.get("SUDO_USER")
@@ -83,6 +247,14 @@ class Parsers(unittest.TestCase):
                 os.environ.pop("SUDO_USER", None)
             else:
                 os.environ["SUDO_USER"] = old
+
+    def test_stage1_state_remembers_the_test_appimage(self):
+        info = {"file": "/home/live/Applications/fz-accept-test.AppImage",
+                "desktop": "/home/live/.local/share/applications/fz-accept-test.desktop"}
+        state = MOD.stage1_state("htop", info, "org.gnome.Calculator")
+        self.assertTrue(state["stage1_done"])
+        self.assertEqual(state["appimage"], info)
+        self.assertEqual(state["flatpak"], "org.gnome.Calculator")
 
     def test_state_survives_an_unreadable_persistent_copy(self):
         """Regression: an old root-owned state file made stage 2 invisible and the owner repeated stage 1 twice."""
@@ -105,7 +277,7 @@ class Parsers(unittest.TestCase):
                          {"a", "dispcc_x1e80100", "b"})
         self.assertEqual(MOD.parse_module_blacklist("not_module_blacklist=dispcc_x1e80100"), set())
 
-    def test_default_run_asks_only_the_sound_question(self):
+    def test_default_run_asks_sound_and_the_open_anything_click(self):
         from unittest import mock
         MOD.RESULTS.clear()
         asked = []
@@ -114,10 +286,12 @@ class Parsers(unittest.TestCase):
         with mock.patch("builtins.input", lambda prompt="": asked.append(prompt) or "y"), \
                 mock.patch.object(MOD.sys, "stdin", fake_stdin), mock.patch.object(MOD, "sh", lambda *a, **k: (0, "")):
             MOD.ask(True, False)
-        self.assertEqual(len(asked), 1)
+        self.assertEqual(len(asked), 2)
         self.assertIn("Front Left", asked[0])
+        self.assertIn("Open with Open Anything", asked[1])
         statuses = {r["id"]: r["status"] for r in MOD.RESULTS}
         self.assertEqual(statuses["human-sound"], "pass")
+        self.assertEqual(statuses["human-open-anything"], "pass")
         self.assertEqual(statuses["human-touchpad"], "skip")
         MOD.RESULTS.clear()
 
@@ -135,8 +309,9 @@ class Parsers(unittest.TestCase):
                     mock.patch("builtins.input", lambda prompt="": asked.append(prompt) or "y"), \
                     mock.patch.object(MOD.sys, "stdin", fake_stdin), mock.patch.object(MOD, "sh", lambda *a, **k: (0, "")):
                 MOD.ask(True, True)
-        self.assertEqual(len(asked), 4)
+        self.assertEqual(len(asked), 5)
         self.assertFalse([p for p in asked if "External display" in p])
+        self.assertTrue([p for p in asked if "Open Anything:" in p])
         external = [r for r in MOD.RESULTS if r["id"] == "human-external"][0]
         self.assertEqual(external["status"], "skip")
         self.assertEqual(external["detail"], "not supported in this build: the display driver is switched off")
@@ -250,7 +425,8 @@ class Smoke(unittest.TestCase):
             self.assertEqual(body["stage"], 1)
             self.assertIn(body["verdict"], ("PASS", "FAIL"))
             ids = {x["id"] for x in body["results"]}
-            for want in ("identity", "system", "persist", "open-anything", "wine", "human-touchpad", "human-sound", "prev-shutdown", "speaker-order"):
+            for want in ("identity", "system", "persist", "open-anything", "open-anything-menu", "appimage-install",
+                         "wine", "human-touchpad", "human-sound", "human-open-anything", "prev-shutdown", "speaker-order"):
                 self.assertIn(want, ids)
             human = [x for x in body["results"] if x["id"].startswith("human-")]
             self.assertTrue(human and all(x["status"] == "skip" for x in human))

@@ -10,6 +10,12 @@ always 'unpublished' and the three authorisation flags are false until the owner
 """
 import argparse, hashlib, json, pathlib, sys
 
+try:
+    from release_identity import CodenameError, codename_for
+except ImportError:
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    from release_identity import CodenameError, codename_for
+
 ap = argparse.ArgumentParser()
 ap.add_argument('--id', required=True)
 ap.add_argument('--facts', required=True)
@@ -17,6 +23,10 @@ ap.add_argument('--artifact', action='append', default=[], help='label=path')
 ap.add_argument('--out', required=True)
 ap.add_argument('--version', default='0.1.0-dev', help='product version recorded in the manifest, for example 0.1.0-alpha.1')
 a = ap.parse_args()
+try:
+    codename = codename_for(a.version)
+except CodenameError as exc:
+    sys.exit('make-build-manifest: %s' % exc)
 facts = json.load(open(a.facts, encoding='utf-8'))
 arts = []
 for spec in a.artifact:
@@ -30,7 +40,7 @@ for spec in a.artifact:
 man = {
     'build_id': a.id,
     'schema': 'froodzos-build-manifest/1',
-    'product': {'version': a.version, 'codename': 'Maverick'},
+    'product': {'version': a.version, 'codename': codename},
     'source': facts['source'],
     'inputs': facts['inputs'],
     'toolchain': facts['toolchain'],

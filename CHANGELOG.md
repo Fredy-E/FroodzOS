@@ -8,7 +8,12 @@ namespaces and never mean a product release. Dates are record dates, not release
 
 Status: **first alpha `v0.1.0-alpha.1` released 2026-12-02 as a GitHub pre-release, for one laptop and a declared scope. Earlier development pre-releases (`v0.1.0-dev*-maverick`) stay published.**
 
-### Not released yet (0.1.0-alpha.2, source changes after alpha.1)
+### Not released yet (0.2.0-alpha.1 "Chaffee", source changes after alpha.1)
+The changes planned as 0.1.0-alpha.2 are part of this candidate; no 0.1.0-alpha.2 was released. Proposed scope: `docs/releases/SUPPORT-MATRIX-0.2.md`.
+- The image names itself from the product version: `os-release` is rewritten through `release_identity.py` with the codename of `release/codenames.json` (the released 0.1.0-alpha.1 image still called itself `0.1.0-dev`), and the build manifest and menu tools take the codename the same way.
+- `fz-accept`: installs a test AppImage with `fz-app appimage` in the first boot and checks after the reboot that it is still there, still runs and has its menu entry, then removes it; checks that the "Open Anything" entries exist and asks whether clicking it showed something.
+- `fz-open`: without `kdialog` (the image has none) a refused or explained file now shows a desktop notification; before, a click showed nothing.
+- `qemu-cycle.py` also checks that the test AppImage is installed in the first emulator boot and survives, runs and is removed in the second.
 - `fz-accept`: the external-display question is skipped when the display driver is switched off, and an "n" answer is recorded as information instead of a failure. The report also records both speaker amplifiers' status, device number and logged bus clashes (for the open left/right swap).
 - Release menu from `make-menu-release.py`: adds "keep files, with sound (needs FROODZ_PERSIST)" and "recovery - text console, nothing saved"; shorter titles.
 - `qemu-public.py`: `FZ_ENTRY` boots another menu entry, checks that this entry is the one that booted (boot image and options) and what its command line asks for (text console, persistence, failed units); `FZ_PERSIST_DISK=1` attaches the persistence disk without adding `fz_persist=1`.
