@@ -4,17 +4,16 @@
 
 Run it twice with the same boot menu entry (it detects the stage by itself):
   1st run (stage 1): automatic checks (boot health, persistence, network, power, devices, Open Anything, Windows layer),
-                     installs an Arch package (and optionally a Flatpak) and a tiny test AppImage with fz-app, asks a few
-                     questions that only a human can answer (touchpad, sound, brightness, desktop, the external display
-                     when the build supports it, and the Dolphin right-click entry) and writes the report.
+                     installs an Arch package (and optionally a Flatpak) and a tiny test AppImage with fz-app, and writes
+                     the report. With --full it also asks the questions only a human can answer.
                      Then shut down normally and boot the same entry again.
   2nd run (stage 2): checks that the apps, the test AppImage and the home marker survived the reboot, that Wi-Fi came back
                      by itself and that the system is as healthy as before, and writes the final report.
 Reports go to the current boot's Logs folder on the stick (read them from Windows) and to the persistent partition.
 
   fz-accept [--no-prompts] [--no-flatpak] [--flatpak-app ID] [--app NAME] [--stage1|--stage2] [--full] [--report-dir DIR]
-  By default the sound and Open Anything questions are asked (the rest was confirmed on earlier boots); --full asks all six,
-  except the external-display question when its driver is blacklisted on the kernel command line.
+  By default no question is asked: what the questions cover was confirmed on earlier boots. --full asks all five, except the
+  external-display question when its driver is blacklisted on the kernel command line. There is no sound test.
 
 Exit code 0: nothing failed (skipped and informational lines do not fail). 1: at least one check failed.
 It never changes a setting of the machine; it installs only through fz-app and writes only below the paths named above.
@@ -564,14 +563,13 @@ def stage2_appimage(state):
 QUESTIONS = [
     ("desktop", "Desktop usable: panel, menu, Dolphin and Konsole open and respond?"),
     ("touchpad", "Touchpad: pointer moves, left click selects, right click opens a menu (not swapped)?"),
-    ("sound", "Sound: a voice says \"Front Left\", then \"Front Right\". Did you hear it, and did \"Front Left\" come from the LEFT speaker? (answer n if silent or swapped)"),
     ("brightness", "Brightness: the brightness keys (or the panel slider) change the screen brightness?"),
     ("external", "External display on USB-C or HDMI shows a picture? (answer s if you have none to plug in)"),
     ("open-anything", "Open Anything: the Dolphin right-click entry should open the file's viewer or show a notification."),
 ]
 
 
-CONFIRMED_NATIVELY = ("desktop", "touchpad", "brightness", "external")  # owner-confirmed (or out of 0.1 scope): only asked with --full; external is skipped when its driver is blacklisted
+CONFIRMED_NATIVELY = ("desktop", "touchpad", "brightness", "external", "open-anything")  # owner-confirmed (or out of scope): only asked with --full; external is skipped when its driver is blacklisted
 
 
 def ask(prompts, full=False):
@@ -588,8 +586,6 @@ def ask(prompts, full=False):
         if qid in CONFIRMED_NATIVELY and not full:
             add("human-" + qid, text, SKIP, "already confirmed natively on earlier boots (ask again with --full)")
             continue
-        if qid == "sound":
-            sh("timeout 12 speaker-test -c 2 -t wav -l 1 >/dev/null 2>&1", 16)
         while True:
             a = input("\n%s  [y]es / [n]o / [s]kip: " % text).strip().lower()[:1]
             if a in ("y", "n", "s", ""):
@@ -598,16 +594,12 @@ def ask(prompts, full=False):
             add("human-" + qid, text, PASS, "answered yes")
         elif a == "n":
             note = input("  what did you see or hear? (one line, Enter to skip): ").strip()
-            if qid == "sound":
-                print("  If the voice was on the wrong side, run  fz-swap-lr  afterwards and repeat the voice test; the report keeps this boot's speaker order.")
             if qid == "external":
                 add("human-" + qid, text, INFO, "answered no (outside the supported scope, does not count)" + (": " + note if note else ""))
             else:
                 add("human-" + qid, text, FAIL, "answered no" + (": " + note if note else ""))
         else:
             add("human-" + qid, text, SKIP, "skipped")
-        if qid == "sound":  # a bus clash can appear during playback, so look again after the voices
-            add("speaker-after-test", "Speaker amplifiers right after the voice test", INFO, speaker_state())
 
 
 # ---------------------------------------------------------------- reports and state

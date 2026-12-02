@@ -6,7 +6,7 @@ boots one menu entry, runs it, shuts down, boots the **same** entry again and ru
 changed except through `fz-app`, and no setting of the machine is touched.
 
 ```
-fz-accept            # first boot: checks, installs, a few questions; second boot: restore checks
+fz-accept            # first boot: checks and installs (no questions); second boot: restore checks
 fz-accept --no-flatpak --no-prompts   # automatic checks only (used by the emulator test)
 ```
 
@@ -24,7 +24,7 @@ It also exists in the application menu as "FroodzOS acceptance test". Run it as 
 | persistent partition mounted with its binds, `fz-app install` of an Arch package, the record readable without sudo, optional Flatpak install | 3 | laptop |
 | home marker file, the installed package and the Flatpak app **after the reboot**, restore unit result, restore log, Wi-Fi back by itself | 3 (declared persistent features survive the required reboot) | laptop, needs the second run |
 | `fz-open` classifies a zip, a text file and a Windows program; Wine prints its version; the eight Microsoft 365 launchers exist | main goal | laptop |
-| five questions only a person can answer: desktop usable, touchpad buttons right, sound heard, brightness keys, external display | 2 | laptop (answers are recorded as given; "skip" is never counted as a pass) |
+| with `--full` only, five questions a person can answer: desktop usable, touchpad buttons right, brightness keys, external display, the Open Anything click | 2 | laptop (answers are recorded as given; "skip" is never counted as a pass) |
 
 ## What it cannot show
 
@@ -73,3 +73,11 @@ and say whether a window appeared; that question is asked without `--full`, next
 normal viewer (for example Kate for text, Ark for a ZIP). For a kind `fz-open` only explains or refuses it shows a `kdialog` box
 when that is installed and a desktop notification otherwise (the current image has no `kdialog`), so a click should always produce
 something visible. The tool cannot automate that click, and only the owner's answer proves the menu is wired in Dolphin.
+
+## No sound test, and no questions by default (2026-12-02, after the 0.2.0-alpha.1 laptop run)
+The owner asked for the sound test to be removed. `fz-accept` no longer plays the spoken "Front Left / Front Right" test or asks about
+it, so `human-sound` and the "amplifiers right after the voice test" line no longer appear in reports; speakers are tried with the
+speaker test in System Settings. The passive sound-card and amplifier-order lines stay. The Open Anything click was confirmed on the
+laptop, so it is now asked only with `--full`, and a default run asks nothing. The `0.2.0-alpha.1` image that was tested still has the
+old questions; the change is in images built after it. On that laptop run `speaker-test` from a terminal was silent while the System
+Settings test worked; the cause was not investigated.

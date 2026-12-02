@@ -8,6 +8,9 @@ namespaces and never mean a product release. Dates are record dates, not release
 
 Status: **first alpha `v0.1.0-alpha.1` released 2026-12-02 as a GitHub pre-release, for one laptop and a declared scope. Earlier development pre-releases (`v0.1.0-dev*-maverick`) stay published.**
 
+### After the 0.2.0-alpha.1 candidate (not in that image)
+- `fz-accept`: the spoken sound test is removed and the Open Anything question moved behind `--full`, so a default run asks nothing.
+
 ### Not released yet (0.2.0-alpha.1 "Chaffee", source changes after alpha.1)
 The changes planned as 0.1.0-alpha.2 are part of this candidate; no 0.1.0-alpha.2 was released. Proposed scope: `docs/releases/SUPPORT-MATRIX-0.2.md`.
 - The image names itself from the product version: `os-release` is rewritten through `release_identity.py` with the codename of `release/codenames.json` (the released 0.1.0-alpha.1 image still called itself `0.1.0-dev`), and the build manifest and menu tools take the codename the same way.
