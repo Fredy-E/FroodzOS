@@ -6,7 +6,14 @@ namespaces and never mean a product release. Dates are record dates, not release
 
 ## [Unreleased] - 0.1.0-dev "Maverick"
 
-Status: **development, not a qualified alpha. No qualified release exists; development pre-releases (`v0.1.0-dev*-maverick`) are published on GitHub and are marked as pre-releases.**
+Status: **first alpha `v0.1.0-alpha.1` released 2026-12-02 as a GitHub pre-release, for one laptop and a declared scope. Earlier development pre-releases (`v0.1.0-dev*-maverick`) stay published.**
+
+### Released (2026-12-02, 0.1.0-alpha.1 — FroodzOS 0.1 Maverick, ARM64 Alpha)
+- First alpha (build `maverick-public-alpha-20261201.1`, root r37). Declared scope and limits: `docs/releases/SUPPORT-MATRIX-0.1.md`.
+- Changes since dev.16: KDE Wallet is switched off (`/etc/xdg/kwalletrc`, `--password-store=basic` for Helium), so browser passwords are not protected by encryption; version strings. Same 764 packages; kernel and boot images unchanged.
+- Laptop test (owner, 2026-12-02, two boots): stage 1 29 passed, 1 failed (HDMI shows no picture, outside the scope); stage 2 18 passed, 0 failed.
+- `make-build-manifest.py` takes `--version`.
+- Released by owner decision without policy gate 1 (the Hermes-track source review) and with two Helium rights points open.
 
 ### Released (2026-12-01, 0.1.0-dev.16)
 - Pre-release `v0.1.0-dev.16-maverick` (build `maverick-public-dev-20261201.1`): **a smaller image** (root 1.25 GB instead of 1.70 GB) and the `fz-accept` fix found by the two native dev.15 boots (owner, 2026-12-01).

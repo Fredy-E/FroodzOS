@@ -15,6 +15,7 @@ ap.add_argument('--id', required=True)
 ap.add_argument('--facts', required=True)
 ap.add_argument('--artifact', action='append', default=[], help='label=path')
 ap.add_argument('--out', required=True)
+ap.add_argument('--version', default='0.1.0-dev', help='product version recorded in the manifest, for example 0.1.0-alpha.1')
 a = ap.parse_args()
 facts = json.load(open(a.facts, encoding='utf-8'))
 arts = []
@@ -29,7 +30,7 @@ for spec in a.artifact:
 man = {
     'build_id': a.id,
     'schema': 'froodzos-build-manifest/1',
-    'product': {'version': '0.1.0-dev', 'codename': 'Maverick'},
+    'product': {'version': a.version, 'codename': 'Maverick'},
     'source': facts['source'],
     'inputs': facts['inputs'],
     'toolchain': facts['toolchain'],

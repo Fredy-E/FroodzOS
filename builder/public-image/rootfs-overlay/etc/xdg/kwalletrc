@@ -1,0 +1,5 @@
+# FroodzOS: no KDE Wallet. The live image has no login password to unlock a wallet, so every first use of a program that stores
+# a password asked to create one (the browser did it at each start). Programs fall back to their own storage.
+[Wallet]
+Enabled=false
+First Use=false

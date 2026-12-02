@@ -1,6 +1,7 @@
 # FroodzOS release identity and qualification
 
-**Current product target: `0.1.0-dev`, Maverick. No qualified OS binary release is established.**
+**First alpha: `v0.1.0-alpha.1`, FroodzOS 0.1 Maverick — ARM64 Alpha, for the Lenovo 83N3 and a declared scope only
+([release notes](RELEASE-NOTES-0.1.0-alpha.1-maverick.md), [scope](SUPPORT-MATRIX-0.1.md)).**
 
 - [Exact owner-selected naming authority](CODENAMES.md): all 25 selected pairings; unchanged original document.
 - [Current evidence and blockers](CURRENT.md): observed versus accepted versus open.
