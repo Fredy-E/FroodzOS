@@ -48,3 +48,8 @@ The reboot-restore (stage 2) was not run in that boot, so persistence across a r
 
 ## Second native run (dev.15, 2026-12-01): the tool repeated stage 1
 Both boots of entry `r34 RECORD` ran stage 1 and stage 2 never started: the state file left by dev.14 (written as root) could not be read by the desktop user, so the tool saw no earlier stage. The state is now also kept in `~/.fz-accept-state.json` and read through `sudo` as a fallback (dev.16). To run stage 2 on an older image: `sudo chmod 644 /run/fz-persist/accept/state.json` and then `fz-accept --stage2`. By default the tool now asks only the sound question; `--full` asks the desktop, touchpad, brightness and external-display questions as well. The first boot of the pair failed only the voice test (left and right swapped), the second passed it, with an identical amplifier order recorded in both reports.
+
+## Alpha run (0.1.0-alpha.1, 2026-12-02)
+Stage 1 ran with `--full`: 29 checks passed and one failed, the external-display question (HDMI shows no picture). External displays are
+outside the declared scope, yet the tool counts the answer as a failure and prints the verdict FAIL; the next version should record
+out-of-scope questions without failing. Stage 2 passed (18 checks).

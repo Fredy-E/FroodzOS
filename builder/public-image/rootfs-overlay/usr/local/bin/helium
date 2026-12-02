@@ -1,4 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # FroodzOS launcher for Helium (Chromium based, installed unmodified in /opt/helium). Uses Wayland when the session is Wayland.
-exec /opt/helium/helium --ozone-platform-hint=auto "$@"
+# --password-store=basic: Chromium otherwise finds KDE Wallet and asks to create a wallet at every first start (the live image has no
+# login password to unlock one). Saved passwords then sit in the browser profile instead of a wallet.
+exec /opt/helium/helium --ozone-platform-hint=auto --password-store=basic "$@"

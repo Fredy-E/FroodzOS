@@ -220,3 +220,14 @@ No Flatpak application, runtime or remote is in the image. `fz-app install flatp
 | Helium duplicate | dev.15 and older roots held a second, identical copy of Helium in `/opt/helium/helium-0.21.2.1-arm64_linux`. | Removed; licence texts and SOURCE note unchanged. |
 
 Sections 1 to 16 apply otherwise unchanged; open points: those of sections 2, 3, 5, 6, 7, 8 and 9.
+
+## 18. Addendum for the 0.1.0-alpha.1 build (2026-12-02): first alpha
+
+| Point | Finding | Decision |
+|---|---|---|
+| Package set | The same 764 packages and versions as dev.16; no new third-party binary. | Sections 1 to 17 apply. |
+| Changed files | `etc/xdg/kwalletrc` (new) and `usr/local/bin/helium` (adds `--password-store=basic`), both project files (GPL-2.0-or-later). | The Helium binaries stay unmodified; only the project's launcher passes an option. |
+| Helium open points | Trademark and artwork terms not reviewed separately; the signing key is not otherwise certified. | Still open. The owner released the alpha with both open (2026-12-02). |
+| Policy gate 1 | The staged source review written for the Hermes track was not run. | The owner released the alpha without it (2026-12-02); Hermes is not part of 0.1. |
+
+Sections 1 to 17 apply otherwise unchanged; open points: those of sections 2, 3, 5, 6, 7, 8 and 9.
