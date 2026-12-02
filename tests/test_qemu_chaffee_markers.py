@@ -33,6 +33,46 @@ DRYBINDS=6
 """
 
 
+def entry_block(options, getty="inactive", graphics="active", persist="inactive", home="", sound="0"):
+    return ("===ENTRY===\nBOOT_IMAGE=/EFI/Linux/x.efi archisobasedir=froodzos %s\nGETTY_%s_END\nGRAPHICS_%s_END\n"
+            "PERSIST_%s_END\nHOMEMNT_%s_END\nSOUNDSKIP_%s_END\n" % (options, getty, graphics, persist, home, sound))
+
+
+SOUND_FAILED = "===UNITS===\nenabled\n● fz-sound-setup.service loaded failed failed FroodzOS: stage the audio firmware\n"
+
+
+class EntryMarkers(unittest.TestCase):
+    def passed(self, block, units="===UNITS===\nenabled\n", disk=True):
+        m = MOD.evaluate_entry_markers(block, units, disk)
+        return {k: m[k] for k in MOD.ENTRY_MARKER_KEYS}
+
+    def test_keep_files_entry(self):
+        block = entry_block("fz_sound=1 fz_persist=1", persist="active", home="ext4", sound="1")
+        m = MOD.evaluate_entry_markers(block, SOUND_FAILED, True)
+        self.assertTrue(all(m.values()), m)
+
+    def test_keep_files_entry_without_the_mount_fails(self):
+        self.assertFalse(self.passed(entry_block("fz_persist=1", persist="active"))["entry_persistence_ok"])
+
+    def test_recovery_entry_keeps_nothing(self):
+        good = entry_block("kestrel_graphics=0", getty="active", graphics="inactive")
+        self.assertTrue(all(self.passed(good).values()))
+        self.assertFalse(self.passed(entry_block("kestrel_graphics=0"))["entry_console_ok"])
+        self.assertFalse(self.passed(entry_block("kestrel_graphics=0", "active", "inactive", "active", "ext4"))["entry_persistence_ok"])
+
+    def test_only_the_sound_refusal_is_an_expected_failure(self):
+        for options, units, sound in (("fz_sound=1", SOUND_FAILED, "0"), ("quiet", SOUND_FAILED, "1"),
+                                      ("fz_sound=1", SOUND_FAILED + "● other.service loaded failed failed x\n", "1")):
+            with self.subTest(options=options, sound=sound):
+                m = MOD.evaluate_entry_markers(entry_block(options, sound=sound), units, False)
+                self.assertFalse(m["entry_failed_units_ok"])
+                self.assertFalse(m["entry_only_expected_failure"])
+
+    def test_echoed_command_line_is_not_output(self):
+        echoed = MOD.ENTRY_CMD.decode()
+        self.assertFalse(any(self.passed(echoed).values()))
+
+
 class ChaffeeMarkers(unittest.TestCase):
     def test_good_transcript_passes_every_marker(self):
         m = MOD.evaluate_chaffee_markers(GOOD)

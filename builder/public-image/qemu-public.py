@@ -379,6 +379,36 @@ def evaluate_chaffee_markers(seg_text):
     }
 
 
+# Which menu entry really booted. Typed right after ===ID===: a sudo later in the list can swallow commands typed ahead.
+ENTRY_CMD = (b'echo ===ENTRY===; cat /proc/cmdline; echo GETTY_$(systemctl is-active getty@tty1.service)_END; '
+             b'echo GRAPHICS_$(systemctl is-active kestrel-graphics.service)_END; echo PERSIST_$(systemctl is-active fz-persist.service)_END; '
+             b'echo HOMEMNT_$(findmnt -rn -o FSTYPE /home/live | head -n 1)_END; '
+             b'echo SOUNDSKIP_$(grep -c "this is not an 83N3" /run/fz-sound-setup.log 2>/dev/null)_END; pgrep -a agetty; echo ===ENTRYEND===\n')
+
+ENTRY_MARKER_KEYS = ('entry_command_line_seen', 'entry_console_ok', 'entry_persistence_ok', 'entry_failed_units_ok')
+
+
+def evaluate_entry_markers(entry_text, units_text, persist_disk):
+    """Markers for a run of a chosen menu entry: the booted command line decides what must be true. Pure text parsing."""
+    line = re.search(r'(?m)^.*\barchisobasedir=.*$', entry_text)
+    words = line.group(0).split() if line else []
+    state = {}
+    for key in ('GETTY', 'GRAPHICS', 'PERSIST', 'HOMEMNT', 'SOUNDSKIP'):
+        hit = re.search(r'(?m)^%s_([a-z0-9-]*)_END' % key, entry_text)
+        state[key] = hit.group(1) if hit else None
+    seen = bool(words) and all(state[k] is not None for k in ('GETTY', 'GRAPHICS', 'PERSIST', 'HOMEMNT'))
+    console = seen and ('kestrel_graphics=0' not in words or (state['GETTY'] == 'active' and state['GRAPHICS'] == 'inactive'))
+    if 'fz_persist=1' in words and persist_disk:
+        persistence = seen and state['PERSIST'] == 'active' and state['HOMEMNT'] == 'ext4'
+    else:  # nothing may be kept: no home mount from the persistence disk, even when one is plugged in
+        persistence = seen and state['HOMEMNT'] == '' and ('fz_persist=1' in words or state['PERSIST'] != 'active')
+    failed = set(re.findall(r'(?m)^\W*([\w@.\\-]+\.(?:service|mount|socket|timer))\s+loaded\s+failed', units_text))
+    # fz_sound=1 on a machine that is not the 83N3 (the emulator): the sound setup refuses and its unit fails, on purpose
+    expected = bool(failed) and failed == {'fz-sound-setup.service'} and 'fz_sound=1' in words and state['SOUNDSKIP'] == '1'
+    return {'entry_command_line_seen': seen, 'entry_console_ok': console, 'entry_persistence_ok': persistence,
+            'entry_failed_units_ok': seen and (not failed or expected), 'entry_only_expected_failure': expected}
+
+
 def main():
     tag = os.environ.get('FZ_TAG', 'public-image-qemu-1')
     log_path = C / 'output' / (tag + '.log')
@@ -407,7 +437,9 @@ def main():
     WD = os.environ.get('FZ_WAYDROID') == '1'
     WINE = os.environ.get('FZ_WINE') == '1'
     CHAFFEE = os.environ.get('FZ_CHAFFEE') == '1'
-    if CHAFFEE:
+    ENTRY = bool(os.environ.get('FZ_ENTRY'))
+    PERSIST_DISK = CHAFFEE or os.environ.get('FZ_PERSIST_DISK') == '1'  # the disk alone: only the booted entry's own options use it
+    if PERSIST_DISK:
         pimg = B / 'qemu-persist-test.img'
         pimg.unlink(missing_ok=True)
         with pimg.open('wb') as f:
@@ -432,7 +464,7 @@ def main():
         with rec_disk.open('wb') as f:
             f.truncate(64 * 1024 * 1024)
         subprocess.run(['mkfs.vfat', '-F', '32', '-n', 'FZREC_TEST', str(rec_disk)], check=True, capture_output=True)
-    cmd = build_qemu_command(TEST, NVME, WD, REC, monitor, CHAFFEE)
+    cmd = build_qemu_command(TEST, NVME, WD, REC, monitor, PERSIST_DISK)
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
     start = time.monotonic(); out = b''; reason = 'deadline'; mu_at = None; typed = False; end_at = None; login_at = None
     nonce = 'qemu%06d' % (int(start) % 1000000)
@@ -440,6 +472,7 @@ def main():
     CMDS = [b'live\n', b'live\n',
             b'echo ===JOBS===; systemctl list-jobs --no-pager 2>&1 | head -20; systemctl is-system-running; echo ===JOBSEND===\n',
             b'echo ===ID===; grep -E "^(PRETTY_NAME|BUILD_ID|ID)=" /etc/os-release; uname -r; pacman -Q linux-froodzos-arm64; pacman -Q | wc -l\n',
+            *([ENTRY_CMD] if os.environ.get('FZ_ENTRY') else []),
             b'echo ===PRUNED===; ls /usr/lib/firmware/updates 2>&1 | head -2; sudo -n ls -A /etc/pacman.d/gnupg/private-keys-v1.d | wc -l; ls /usr/lib/firmware | wc -l; ls /usr/lib/firmware/ath12k 2>&1 | head -3\n',
             b'echo ===PHASE1===; pacman -Q firefox 2>&1 | head -1; ls /usr/share/pixmaps | grep -c archlinux; grep -E "^(NAME|VERSION_ID|BUILD_ID)=" /usr/lib/os-release; pacman -Q ark okular gwenview vlc kate 2>&1 | wc -l; command -v 7zz unrar bsdtar; echo ===PHASE1END===\n',
             b'echo ===R3===; ls /opt/helium/helium /usr/local/bin/helium; ls /opt/zen 2>&1 | head -1; ls /opt/helium | wc -l; pacman -Q libreoffice-fresh elisa haruna mpv zen 2>&1 | grep -c "was not found"; pacman -Q chromium 2>&1 | head -1; pacman -Q falkon 2>&1 | head -1; ls /usr/lib/vlc/plugins/codec/libavcodec_plugin.so /usr/local/bin/fz-mount-image /etc/sysctl.d/90-froodzos-userns.conf; command -v udisksctl; grep -c chromium /etc/xdg/mimeapps.list; systemctl is-enabled fz-smartlog; ls /run/fz-smartlog | head -4; echo WALLET_$(grep -c "^exec .*--password-store=basic" /usr/local/bin/helium)_$(grep -c "^Enabled=false" /etc/xdg/kwalletrc); echo ===R3END===\n',
@@ -450,8 +483,6 @@ def main():
             *([b'echo ===WD===; sudo -n fz-waydroid check 2>&1 | tail -n 22; sudo -n lsmod | grep -c binder_linux; sudo -n fz-waydroid init 2>&1 | tail -n 3; echo ===WDEND===\n'] if WD else []),
             *([WINE_CMD] if WINE else []),
             *([CHAFFEE_CMD] if CHAFFEE else []),
-            # which menu entry really booted: its command line, console login, desktop unit and persistence unit
-            *([b'echo ===ENTRY===; cat /proc/cmdline; echo GETTY_$(systemctl is-active getty@tty1.service)_END; echo GRAPHICS_$(systemctl is-active kestrel-graphics.service)_END; echo PERSIST_$(systemctl is-active fz-persist.service)_END; pgrep -a agetty; echo ===ENTRYEND===\n'] if os.environ.get('FZ_ENTRY') else []),
             b'echo ===MOUNTS===;findmnt -no SOURCE,FSTYPE / ; ls /run/archiso/bootmnt | head -8; echo ===END===\n']
     rec_cmds = [b'live\n', b'live\n',
                 b'echo FZREC_MARKER_' + nonce.encode() + b'\n',
@@ -546,6 +577,8 @@ def main():
         markers['wine_runs_arm64_pe'] = 'WINERC=7' in wn and 'hello from Windows ARM64 under Wine' in wn
     if CHAFFEE:
         markers.update(evaluate_chaffee_markers(seg('===CHAFFEE===', '===CHAFFEEEND===')))
+    if ENTRY:
+        markers.update(evaluate_entry_markers(seg('===ENTRY===', '===ENTRYEND==='), seg('===UNITS===', '===SELFTEST==='), PERSIST_DISK))
     if WD:
         wd = seg('===WD===', '===WDEND===')
         markers['waydroid_binder_loads'] = 'binder filesystem: available' in wd
@@ -565,7 +598,8 @@ def main():
         if REC == 'power':
             passed = passed and powercut_markers_pass(powercut)
     else:
-        passed = (markers['multi_user'] or markers['system_running']) and all(markers[k] for k in ('logged_in_and_ran', 'identity_public_build', 'kernel_package_renamed', 'selftest_pass', 'no_firefox', 'no_arch_logo', 'handlers_installed', 'r3_chromium_no_falkon', 'r3_files', 'r3_no_wallet', 'smartlog_running')) and not markers['panic'] and (not NVME or all(markers[k] for k in ('nvme_all_read_only', 'nvme_write_refused', 'nvme_hidden_from_udisks'))) and (not WD or all(markers[k] for k in ('waydroid_binder_loads', 'waydroid_tools_present', 'waydroid_init_needs_persist'))) and (not WINE or all(markers[k] for k in ('wine_installed', 'webapps_listed', 'wine_not_in_binfmt', 'wine_routes_arm64_native', 'x64_runs_via_fex', 'wine_runs_arm64_pe'))) and (not CHAFFEE or all(markers[k] for k in CHAFFEE_MARKER_KEYS))
+        healthy = markers['multi_user'] or markers['system_running'] or markers.get('entry_only_expected_failure', False)
+        passed = healthy and (not ENTRY or all(markers[k] for k in ENTRY_MARKER_KEYS)) and all(markers[k] for k in ('logged_in_and_ran', 'identity_public_build', 'kernel_package_renamed', 'selftest_pass', 'no_firefox', 'no_arch_logo', 'handlers_installed', 'r3_chromium_no_falkon', 'r3_files', 'r3_no_wallet', 'smartlog_running')) and not markers['panic'] and (not NVME or all(markers[k] for k in ('nvme_all_read_only', 'nvme_write_refused', 'nvme_hidden_from_udisks'))) and (not WD or all(markers[k] for k in ('waydroid_binder_loads', 'waydroid_tools_present', 'waydroid_init_needs_persist'))) and (not WINE or all(markers[k] for k in ('wine_installed', 'webapps_listed', 'wine_not_in_binfmt', 'wine_routes_arm64_native', 'x64_runs_via_fex', 'wine_runs_arm64_pe'))) and (not CHAFFEE or all(markers[k] for k in CHAFFEE_MARKER_KEYS))
     tail = clean[clean.rfind('===ID==='):] if '===ID===' in clean else clean[-3500:]
     summary = {'tag': tag, 'seconds': round(time.monotonic() - start, 1), 'stop_reason': reason, 'markers': markers, 'passed': passed,
                'image_sha256': img_sha, 'hardware_validated': False, 'recorder_mode': REC or None,
