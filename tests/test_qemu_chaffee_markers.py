@@ -33,6 +33,77 @@ DRYBINDS=6
 """
 
 
+def entry_block(options, getty="inactive", graphics="active", persist="inactive", home="", sound="0"):
+    return ("===ENTRY===\nBOOT_IMAGE=/EFI/Linux/x.efi archisobasedir=froodzos %s\nGETTY_%s_END\nGRAPHICS_%s_END\n"
+            "PERSIST_%s_END\nHOMEMNT_%s_END\nSOUNDSKIP_%s_END\n" % (options, getty, graphics, persist, home, sound))
+
+
+SOUND_FAILED = "===UNITS===\nenabled\n● fz-sound-setup.service loaded failed failed FroodzOS: stage the audio firmware\n"
+
+
+def booted(block):
+    """The words the booted command line of a block holds: what the chosen menu entry would have asked for."""
+    return [w for line in block.splitlines() if "archisobasedir=" in line for w in line.split()]
+
+
+MENU = """set default=0
+menuentry 'one' {
+    linux /EFI/Linux/a.efi archisobasedir=froodzos $platform_cmdline fz_touchpad=1
+}
+menuentry 'two' {
+    linux /EFI/Linux/b.efi archisobasedir=froodzos $platform_cmdline fz_touchpad=1 fz_sound=1
+}
+menuentry 'Firmware boot menu' {
+    exit
+}
+"""
+
+
+class EntryMarkers(unittest.TestCase):
+    def passed(self, block, units="===UNITS===\nenabled\n", disk=True):
+        m = MOD.evaluate_entry_markers(block, units, disk, booted(block))
+        return {k: m[k] for k in MOD.ENTRY_MARKER_KEYS}
+
+    def test_keep_files_entry(self):
+        block = entry_block("fz_sound=1 fz_persist=1", persist="active", home="ext4", sound="1")
+        m = MOD.evaluate_entry_markers(block, SOUND_FAILED, True, booted(block))
+        self.assertTrue(all(m.values()), m)
+
+    def test_keep_files_entry_without_the_mount_or_the_disk_fails(self):
+        self.assertFalse(self.passed(entry_block("fz_persist=1", persist="active"))["entry_persistence_ok"])
+        self.assertFalse(self.passed(entry_block("fz_persist=1", persist="active"), disk=False)["entry_persistence_ok"])
+
+    def test_chosen_entry_is_read_from_the_menu_and_compared(self):
+        want = MOD.chosen_entry_words(MENU, 0)
+        self.assertEqual(want, ["BOOT_IMAGE=/EFI/Linux/a.efi", "archisobasedir=froodzos", "fz_touchpad=1"])
+        self.assertEqual(MOD.chosen_entry_words(MENU, 2), [])
+        for line, ok in (("BOOT_IMAGE=/EFI/Linux/a.efi archisobasedir=froodzos arm64.nopauth fz_touchpad=1", True),
+                         ("BOOT_IMAGE=/EFI/Linux/b.efi archisobasedir=froodzos fz_touchpad=1", False),
+                         ("BOOT_IMAGE=/EFI/Linux/a.efi archisobasedir=froodzos fz_touchpad=1 fz_sound=1", False),
+                         ("BOOT_IMAGE=/EFI/Linux/a.efi archisobasedir=froodzos", False)):
+            with self.subTest(line=line):
+                self.assertEqual(MOD.evaluate_entry_markers(line + "\n", "", False, want)["entry_is_the_chosen_one"], ok)
+
+    def test_recovery_entry_keeps_nothing(self):
+        good = entry_block("kestrel_graphics=0", getty="active", graphics="inactive")
+        self.assertTrue(all(self.passed(good).values()))
+        self.assertFalse(self.passed(entry_block("kestrel_graphics=0"))["entry_console_ok"])
+        self.assertFalse(self.passed(entry_block("kestrel_graphics=0", "active", "inactive", "active", "ext4"))["entry_persistence_ok"])
+
+    def test_only_the_sound_refusal_is_an_expected_failure(self):
+        for options, units, sound in (("fz_sound=1", SOUND_FAILED, "0"), ("quiet", SOUND_FAILED, "1"),
+                                      ("fz_sound=1", SOUND_FAILED + "● other.service loaded failed failed x\n", "1")):
+            with self.subTest(options=options, sound=sound):
+                block = entry_block(options, sound=sound)
+                m = MOD.evaluate_entry_markers(block, units, False, booted(block))
+                self.assertFalse(m["entry_failed_units_ok"])
+                self.assertFalse(m["entry_only_expected_failure"])
+
+    def test_echoed_command_line_is_not_output(self):
+        echoed = MOD.ENTRY_CMD.decode()
+        self.assertFalse(any(self.passed(echoed).values()))
+
+
 class ChaffeeMarkers(unittest.TestCase):
     def test_good_transcript_passes_every_marker(self):
         m = MOD.evaluate_chaffee_markers(GOOD)

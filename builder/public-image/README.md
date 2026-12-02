@@ -15,7 +15,8 @@ Order of use:
    build**: a silent truncation is possible if the filter stops early (it happened once during development).
 3. `build-public-uki.py` rebuilds the unified kernel images with a firmware-free initramfs (only the `.initrd` section changes;
    `uki-inspect.py` and `uki-initrd-list.py` show what a UKI contains).
-4. `make-menu-public.py` derives the GRUB menu; `make-usb-image.sh` builds the GRUB EFI binary from the Arch Linux ARM `grub`
+4. `make-menu-release.py` is the reproducible release-menu generator (`--version`); `make-menu-public.py` is the older
+   private-menu-derived script (kept). `make-usb-image.sh` builds the GRUB EFI binary from the Arch Linux ARM `grub`
    package and assembles the raw GPT/FAT32 image (no root needed except for the loop mount).
 5. `qemu-public.py` boots a copy of the image in QEMU (only `grub.cfg` is replaced in the copy) and checks identity, pruning
    and the touchpad driver self-test. This is an emulator test, not a hardware test.

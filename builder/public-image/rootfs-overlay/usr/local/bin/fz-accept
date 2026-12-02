@@ -5,14 +5,16 @@
 Run it twice with the same boot menu entry (it detects the stage by itself):
   1st run (stage 1): automatic checks (boot health, persistence, network, power, devices, Open Anything, Windows layer),
                      installs an Arch package (and optionally a Flatpak) with fz-app, asks a few questions that only a human
-                     can answer (touchpad, sound, brightness, desktop, external display) and writes the report.
+                     can answer (touchpad, sound, brightness, desktop, and the external display when the build supports it)
+                     and writes the report.
                      Then shut down normally and boot the same entry again.
   2nd run (stage 2): checks that the apps and the home marker survived the reboot, that Wi-Fi came back by itself and that
                      the system is as healthy as before, and writes the final report.
 Reports go to the current boot's Logs folder on the stick (read them from Windows) and to the persistent partition.
 
   fz-accept [--no-prompts] [--no-flatpak] [--flatpak-app ID] [--app NAME] [--stage1|--stage2] [--full] [--report-dir DIR]
-  By default only the sound question is asked (the rest was confirmed on earlier boots); --full asks all five.
+  By default only the sound question is asked (the rest was confirmed on earlier boots); --full asks all five, except the
+  external-display question when its driver is blacklisted on the kernel command line.
 
 Exit code 0: nothing failed (skipped and informational lines do not fail). 1: at least one check failed.
 It never changes a setting of the machine; it installs only through fz-app and writes only below the paths named above.
@@ -32,6 +34,8 @@ import zipfile
 
 PERSIST = os.environ.get("FZ_PERSIST_MNT", "/run/fz-persist")
 BOOTMNT = os.environ.get("FZ_ACCEPT_BOOTMNT", "/run/archiso/bootmnt")
+CMDLINE = os.environ.get("FZ_ACCEPT_CMDLINE", "/proc/cmdline")
+SDW_DEVICES = os.environ.get("FZ_ACCEPT_SDW", "/sys/bus/soundwire/devices")
 ALLOWED_FAILED = {"iio-sensor-proxy.service"}  # known and harmless on this laptop (no sensors hub)
 PASS, FAIL, SKIP, INFO = "pass", "fail", "skip", "info"
 FLATPAK_CAP_S = 1500  # one Flatpak install may run this long in the background before the report calls it a failure
@@ -84,6 +88,16 @@ def boot_id():
 
 
 # ---------------------------------------------------------------- pure helpers (unit tested)
+
+def parse_module_blacklist(cmdline):
+    """`/proc/cmdline` -> set of module names from every module_blacklist= token."""
+    names = set()
+    for token in cmdline.split():
+        key, sep, value = token.partition("=")
+        if key == "module_blacklist" and sep:
+            names.update(name.strip() for name in value.split(",") if name.strip())
+    return names
+
 
 def parse_failed_units(text):
     """`systemctl --failed --no-legend --plain` -> set of unit names."""
@@ -286,7 +300,20 @@ def check_devices():
     rc, sdw = sh("ls /sys/bus/soundwire/devices 2>/dev/null | tr '\\n' ' '", 10)
     rc, ctl = sh("amixer -c 0 scontrols 2>/dev/null | grep -i -E 'spkr' | head -n 4", 10)
     add("speaker-order", "Speaker amplifier order this boot (for the left/right investigation)", INFO,
-        "sdw devices: %s | controls: %s | kernel: %s" % (sdw.strip() or "none", ctl.replace("\n", "; ") or "none", order.replace("\n", " ; ") or "none"))
+        "%s | sdw devices: %s | controls: %s | kernel: %s" % (speaker_state(), sdw.strip() or "none",
+                                                              ctl.replace("\n", "; ") or "none", order.replace("\n", " ; ") or "none"))
+
+
+def speaker_state():
+    """The two speaker amplifiers on SoundWire (status and device number) and the bus clashes logged so far."""
+    amps = []
+    for d in sorted(glob.glob(os.path.join(SDW_DEVICES, "sdw:*:0217:0204:*"))):
+        amps.append("%s %s dev=%s" % (os.path.basename(d), read(os.path.join(d, "status"), "?"),
+                                      read(os.path.join(d, "device_number"), "?")))
+    # read the log first: piped straight into grep, a refused sudo would count as "0 clashes"
+    rc, out = sh("log=$(sudo -n dmesg 2>/dev/null) || exit 3; printf '%s\\n' \"$log\" | grep -c 'SWR bus clsh'", 20)
+    clashes = out.strip() if rc in (0, 1) and out.strip().isdigit() else "unknown (kernel log not readable)"
+    return "amps: %s | bus clashes logged: %s" % ("; ".join(amps) or "none", clashes)
 
 
 def check_open_anything():
@@ -402,11 +429,15 @@ QUESTIONS = [
 ]
 
 
-CONFIRMED_NATIVELY = ("desktop", "touchpad", "brightness", "external")  # owner-confirmed (or out of 0.1 scope): only asked with --full
+CONFIRMED_NATIVELY = ("desktop", "touchpad", "brightness", "external")  # owner-confirmed (or out of 0.1 scope): only asked with --full; external is skipped when its driver is blacklisted
 
 
 def ask(prompts, full=False):
+    external_off = "dispcc_x1e80100" in parse_module_blacklist(read(CMDLINE))
     for qid, text in QUESTIONS:
+        if qid == "external" and external_off:
+            add("human-" + qid, text, SKIP, "not supported in this build: the display driver is switched off")
+            continue
         if not prompts or not sys.stdin.isatty():
             add("human-" + qid, text, SKIP, "not asked")
             continue
@@ -425,9 +456,14 @@ def ask(prompts, full=False):
             note = input("  what did you see or hear? (one line, Enter to skip): ").strip()
             if qid == "sound":
                 print("  If the voice was on the wrong side, run  fz-swap-lr  afterwards and repeat the voice test; the report keeps this boot's speaker order.")
-            add("human-" + qid, text, FAIL, "answered no" + (": " + note if note else ""))
+            if qid == "external":
+                add("human-" + qid, text, INFO, "answered no (outside the supported scope, does not count)" + (": " + note if note else ""))
+            else:
+                add("human-" + qid, text, FAIL, "answered no" + (": " + note if note else ""))
         else:
             add("human-" + qid, text, SKIP, "skipped")
+        if qid == "sound":  # a bus clash can appear during playback, so look again after the voices
+            add("speaker-after-test", "Speaker amplifiers right after the voice test", INFO, speaker_state())
 
 
 # ---------------------------------------------------------------- reports and state
@@ -529,7 +565,7 @@ def main(argv=None):
     ap.add_argument("--app", default="htop", help="Arch package used for the install-reboot-restore proof")
     ap.add_argument("--stage1", action="store_true")
     ap.add_argument("--stage2", action="store_true")
-    ap.add_argument("--full", action="store_true", help="also ask the questions already confirmed on earlier boots (desktop, touchpad, brightness, external display)")
+    ap.add_argument("--full", action="store_true", help="also ask the questions already confirmed on earlier boots (desktop, touchpad, brightness, external display, unless its driver is blacklisted)")
     ap.add_argument("--report-dir", default="")
     args = ap.parse_args(argv)
     started = time.time()

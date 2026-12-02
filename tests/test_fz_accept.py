@@ -97,6 +97,14 @@ class Parsers(unittest.TestCase):
                 Path(d, ".fz-accept-state.json").write_text("not json")
                 self.assertEqual(MOD.load_state(), {})
 
+    def test_module_blacklist_parsing(self):
+        self.assertEqual(MOD.parse_module_blacklist("quiet module_blacklist=foo,dispcc_x1e80100 splash"),
+                         {"foo", "dispcc_x1e80100"})
+        self.assertEqual(MOD.parse_module_blacklist("quiet splash"), set())
+        self.assertEqual(MOD.parse_module_blacklist("module_blacklist=a module_blacklist=dispcc_x1e80100,b"),
+                         {"a", "dispcc_x1e80100", "b"})
+        self.assertEqual(MOD.parse_module_blacklist("not_module_blacklist=dispcc_x1e80100"), set())
+
     def test_default_run_asks_only_the_sound_question(self):
         from unittest import mock
         MOD.RESULTS.clear()
@@ -112,6 +120,97 @@ class Parsers(unittest.TestCase):
         self.assertEqual(statuses["human-sound"], "pass")
         self.assertEqual(statuses["human-touchpad"], "skip")
         MOD.RESULTS.clear()
+
+    def test_blacklisted_display_driver_skips_external_even_with_full(self):
+        from unittest import mock
+        MOD.RESULTS.clear()
+        self.addCleanup(MOD.RESULTS.clear)
+        asked = []
+        fake_stdin = mock.Mock()
+        fake_stdin.isatty.return_value = True
+        with tempfile.TemporaryDirectory() as d:
+            cmdline = Path(d, "cmdline")
+            cmdline.write_text("BOOT_IMAGE=froodzos module_blacklist=foo,dispcc_x1e80100 bar\n")
+            with mock.patch.object(MOD, "CMDLINE", str(cmdline)), \
+                    mock.patch("builtins.input", lambda prompt="": asked.append(prompt) or "y"), \
+                    mock.patch.object(MOD.sys, "stdin", fake_stdin), mock.patch.object(MOD, "sh", lambda *a, **k: (0, "")):
+                MOD.ask(True, True)
+        self.assertEqual(len(asked), 4)
+        self.assertFalse([p for p in asked if "External display" in p])
+        external = [r for r in MOD.RESULTS if r["id"] == "human-external"][0]
+        self.assertEqual(external["status"], "skip")
+        self.assertEqual(external["detail"], "not supported in this build: the display driver is switched off")
+        self.assertEqual(MOD.verdict(MOD.RESULTS)[0], "PASS")
+
+    def test_external_answer_no_is_information_with_note(self):
+        from unittest import mock
+        MOD.RESULTS.clear()
+        self.addCleanup(MOD.RESULTS.clear)
+        fake_stdin = mock.Mock()
+        fake_stdin.isatty.return_value = True
+        def answer(prompt=""):
+            if prompt.startswith("  what did you see"):
+                return "HDMI stayed black"
+            return "n" if "External display" in prompt else "y"
+        with tempfile.TemporaryDirectory() as d:
+            cmdline = Path(d, "cmdline")
+            cmdline.write_text("quiet splash\n")
+            with mock.patch.object(MOD, "CMDLINE", str(cmdline)), \
+                    mock.patch("builtins.input", answer), \
+                    mock.patch.object(MOD.sys, "stdin", fake_stdin), mock.patch.object(MOD, "sh", lambda *a, **k: (0, "")):
+                MOD.ask(True, True)
+        external = [r for r in MOD.RESULTS if r["id"] == "human-external"][0]
+        self.assertEqual(external["status"], "info")
+        self.assertEqual(external["detail"], "answered no (outside the supported scope, does not count): HDMI stayed black")
+        self.assertEqual(MOD.verdict(MOD.RESULTS)[0], "PASS")
+
+    def test_sound_answer_no_still_fails(self):
+        from unittest import mock
+        MOD.RESULTS.clear()
+        self.addCleanup(MOD.RESULTS.clear)
+        fake_stdin = mock.Mock()
+        fake_stdin.isatty.return_value = True
+        def answer(prompt=""):
+            if prompt.startswith("  what did you see"):
+                return "silent"
+            return "n" if "Sound:" in prompt else "y"
+        with tempfile.TemporaryDirectory() as d:
+            cmdline = Path(d, "cmdline")
+            cmdline.write_text("quiet splash\n")
+            with mock.patch.object(MOD, "CMDLINE", str(cmdline)), \
+                    mock.patch("builtins.input", answer), \
+                    mock.patch.object(MOD.sys, "stdin", fake_stdin), mock.patch.object(MOD, "sh", lambda *a, **k: (0, "")):
+                MOD.ask(True, True)
+        sound = [r for r in MOD.RESULTS if r["id"] == "human-sound"][0]
+        self.assertEqual(sound["status"], "fail")
+        self.assertEqual(sound["detail"], "answered no: silent")
+        self.assertEqual(MOD.verdict(MOD.RESULTS)[0], "FAIL")
+
+    @unittest.skipIf(os.name == "nt", "sysfs device names contain colons, which Windows file names cannot")
+    def test_speaker_state_reads_both_amplifiers_and_counts_bus_clashes(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            for name, number in (("sdw:1:0:0217:0204:00:1", "2"), ("sdw:1:0:0217:0204:00:0", "1"), ("sdw:3:0:0217:010d:00:3", "1")):
+                dev = Path(d, name)
+                dev.mkdir()
+                Path(dev, "status").write_text("Attached")
+                Path(dev, "device_number").write_text(number)
+            with mock.patch.object(MOD, "SDW_DEVICES", d), mock.patch.object(MOD, "sh", lambda *a, **k: (1, "0")):
+                text = MOD.speaker_state()
+        self.assertEqual(text, "amps: sdw:1:0:0217:0204:00:0 Attached dev=1; sdw:1:0:0217:0204:00:1 Attached dev=2 | bus clashes logged: 0")
+
+    @unittest.skipIf(os.name == "nt", "needs a POSIX shell")
+    def test_unreadable_kernel_log_is_not_reported_as_zero_clashes(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            sudo = Path(d, "sudo")
+            for script, want in (("exit 1", "unknown (kernel log not readable)"), ("echo quiet", "0"),
+                                 ("printf 'SWR bus clsh\\nx\\nSWR bus clsh\\n'", "2")):
+                sudo.write_text("#!/bin/sh\n%s\n" % script)
+                sudo.chmod(0o755)
+                with self.subTest(script=script), mock.patch.dict(os.environ, {"PATH": d + os.pathsep + os.environ["PATH"]}), \
+                        mock.patch.object(MOD, "SDW_DEVICES", d):
+                    self.assertEqual(MOD.speaker_state(), "amps: none | bus clashes logged: " + want)
 
     def test_verdict_only_fails_on_a_failure(self):
         r = [{"status": "pass"}, {"status": "skip"}, {"status": "info"}]
