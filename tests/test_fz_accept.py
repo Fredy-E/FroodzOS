@@ -277,23 +277,26 @@ class Parsers(unittest.TestCase):
                          {"a", "dispcc_x1e80100", "b"})
         self.assertEqual(MOD.parse_module_blacklist("not_module_blacklist=dispcc_x1e80100"), set())
 
-    def test_default_run_asks_sound_and_the_open_anything_click(self):
+    def test_default_run_asks_nothing_and_no_mode_has_a_sound_test(self):
         from unittest import mock
-        MOD.RESULTS.clear()
-        asked = []
+        self.addCleanup(MOD.RESULTS.clear)
         fake_stdin = mock.Mock()
         fake_stdin.isatty.return_value = True
-        with mock.patch("builtins.input", lambda prompt="": asked.append(prompt) or "y"), \
-                mock.patch.object(MOD.sys, "stdin", fake_stdin), mock.patch.object(MOD, "sh", lambda *a, **k: (0, "")):
-            MOD.ask(True, False)
-        self.assertEqual(len(asked), 2)
-        self.assertIn("Front Left", asked[0])
-        self.assertIn("Open with Open Anything", asked[1])
-        statuses = {r["id"]: r["status"] for r in MOD.RESULTS}
-        self.assertEqual(statuses["human-sound"], "pass")
-        self.assertEqual(statuses["human-open-anything"], "pass")
-        self.assertEqual(statuses["human-touchpad"], "skip")
-        MOD.RESULTS.clear()
+        for full in (False, True):
+            MOD.RESULTS.clear()
+            asked, commands = [], []
+            with self.subTest(full=full), mock.patch("builtins.input", lambda prompt="": asked.append(prompt) or "y"), \
+                    mock.patch.object(MOD.sys, "stdin", fake_stdin), \
+                    mock.patch.object(MOD, "sh", lambda cmd, *a, **k: commands.append(cmd) or (0, "")):
+                MOD.ask(True, full)
+                self.assertFalse([p for p in asked if "Front Left" in p or "Sound:" in p])
+                self.assertFalse([c for c in commands if "speaker-test" in str(c)])
+                self.assertNotIn("human-sound", {r["id"] for r in MOD.RESULTS})
+                if full:
+                    self.assertTrue([p for p in asked if "Open with Open Anything" in p])
+                else:
+                    self.assertEqual(asked, [])
+                    self.assertEqual({r["status"] for r in MOD.RESULTS}, {"skip"})
 
     def test_blacklisted_display_driver_skips_external_even_with_full(self):
         from unittest import mock
@@ -309,7 +312,7 @@ class Parsers(unittest.TestCase):
                     mock.patch("builtins.input", lambda prompt="": asked.append(prompt) or "y"), \
                     mock.patch.object(MOD.sys, "stdin", fake_stdin), mock.patch.object(MOD, "sh", lambda *a, **k: (0, "")):
                 MOD.ask(True, True)
-        self.assertEqual(len(asked), 5)
+        self.assertEqual(len(asked), 4)
         self.assertFalse([p for p in asked if "External display" in p])
         self.assertTrue([p for p in asked if "Open Anything:" in p])
         external = [r for r in MOD.RESULTS if r["id"] == "human-external"][0]
@@ -339,7 +342,7 @@ class Parsers(unittest.TestCase):
         self.assertEqual(external["detail"], "answered no (outside the supported scope, does not count): HDMI stayed black")
         self.assertEqual(MOD.verdict(MOD.RESULTS)[0], "PASS")
 
-    def test_sound_answer_no_still_fails(self):
+    def test_answer_no_inside_the_scope_still_fails(self):
         from unittest import mock
         MOD.RESULTS.clear()
         self.addCleanup(MOD.RESULTS.clear)
@@ -347,8 +350,8 @@ class Parsers(unittest.TestCase):
         fake_stdin.isatty.return_value = True
         def answer(prompt=""):
             if prompt.startswith("  what did you see"):
-                return "silent"
-            return "n" if "Sound:" in prompt else "y"
+                return "no pointer"
+            return "n" if "Touchpad:" in prompt else "y"
         with tempfile.TemporaryDirectory() as d:
             cmdline = Path(d, "cmdline")
             cmdline.write_text("quiet splash\n")
@@ -356,9 +359,9 @@ class Parsers(unittest.TestCase):
                     mock.patch("builtins.input", answer), \
                     mock.patch.object(MOD.sys, "stdin", fake_stdin), mock.patch.object(MOD, "sh", lambda *a, **k: (0, "")):
                 MOD.ask(True, True)
-        sound = [r for r in MOD.RESULTS if r["id"] == "human-sound"][0]
-        self.assertEqual(sound["status"], "fail")
-        self.assertEqual(sound["detail"], "answered no: silent")
+        touchpad = [r for r in MOD.RESULTS if r["id"] == "human-touchpad"][0]
+        self.assertEqual(touchpad["status"], "fail")
+        self.assertEqual(touchpad["detail"], "answered no: no pointer")
         self.assertEqual(MOD.verdict(MOD.RESULTS)[0], "FAIL")
 
     @unittest.skipIf(os.name == "nt", "sysfs device names contain colons, which Windows file names cannot")
@@ -426,7 +429,7 @@ class Smoke(unittest.TestCase):
             self.assertIn(body["verdict"], ("PASS", "FAIL"))
             ids = {x["id"] for x in body["results"]}
             for want in ("identity", "system", "persist", "open-anything", "open-anything-menu", "appimage-install",
-                         "wine", "human-touchpad", "human-sound", "human-open-anything", "prev-shutdown", "speaker-order"):
+                         "wine", "human-touchpad", "human-open-anything", "prev-shutdown", "speaker-order"):
                 self.assertIn(want, ids)
             human = [x for x in body["results"] if x["id"].startswith("human-")]
             self.assertTrue(human and all(x["status"] == "skip" for x in human))
