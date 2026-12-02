@@ -199,6 +199,19 @@ class Parsers(unittest.TestCase):
                 text = MOD.speaker_state()
         self.assertEqual(text, "amps: sdw:1:0:0217:0204:00:0 Attached dev=1; sdw:1:0:0217:0204:00:1 Attached dev=2 | bus clashes logged: 0")
 
+    @unittest.skipIf(os.name == "nt", "needs a POSIX shell")
+    def test_unreadable_kernel_log_is_not_reported_as_zero_clashes(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            sudo = Path(d, "sudo")
+            for script, want in (("exit 1", "unknown (kernel log not readable)"), ("echo quiet", "0"),
+                                 ("printf 'SWR bus clsh\\nx\\nSWR bus clsh\\n'", "2")):
+                sudo.write_text("#!/bin/sh\n%s\n" % script)
+                sudo.chmod(0o755)
+                with self.subTest(script=script), mock.patch.dict(os.environ, {"PATH": d + os.pathsep + os.environ["PATH"]}), \
+                        mock.patch.object(MOD, "SDW_DEVICES", d):
+                    self.assertEqual(MOD.speaker_state(), "amps: none | bus clashes logged: " + want)
+
     def test_verdict_only_fails_on_a_failure(self):
         r = [{"status": "pass"}, {"status": "skip"}, {"status": "info"}]
         self.assertEqual(MOD.verdict(r)[0], "PASS")

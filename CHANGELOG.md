@@ -11,7 +11,7 @@ Status: **first alpha `v0.1.0-alpha.1` released 2026-12-02 as a GitHub pre-relea
 ### Not released yet (0.1.0-alpha.2, source changes after alpha.1)
 - `fz-accept`: the external-display question is skipped when the display driver is switched off, and an "n" answer is recorded as information instead of a failure. The report also records both speaker amplifiers' status, device number and logged bus clashes (for the open left/right swap).
 - Release menu from `make-menu-release.py`: adds "keep files, with sound (needs FROODZ_PERSIST)" and "recovery - text console, nothing saved"; shorter titles.
-- `qemu-public.py`: `FZ_ENTRY` boots another menu entry and checks it from its own command line (text console, persistence, failed units); `FZ_PERSIST_DISK=1` attaches the persistence disk without adding `fz_persist=1`.
+- `qemu-public.py`: `FZ_ENTRY` boots another menu entry, checks that this entry is the one that booted (boot image and options) and what its command line asks for (text console, persistence, failed units); `FZ_PERSIST_DISK=1` attaches the persistence disk without adding `fz_persist=1`.
 - On a machine that is not the 83N3, entries with sound setup leave one failed unit (`fz-sound-setup.service`): the setup refuses to run there, on purpose.
 
 ### Released (2026-12-02, 0.1.0-alpha.1 — FroodzOS 0.1 Maverick, ARM64 Alpha)

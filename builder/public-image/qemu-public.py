@@ -385,11 +385,20 @@ ENTRY_CMD = (b'echo ===ENTRY===; cat /proc/cmdline; echo GETTY_$(systemctl is-ac
              b'echo HOMEMNT_$(findmnt -rn -o FSTYPE /home/live | head -n 1)_END; '
              b'echo SOUNDSKIP_$(grep -c "this is not an 83N3" /run/fz-sound-setup.log 2>/dev/null)_END; pgrep -a agetty; echo ===ENTRYEND===\n')
 
-ENTRY_MARKER_KEYS = ('entry_command_line_seen', 'entry_console_ok', 'entry_persistence_ok', 'entry_failed_units_ok')
+ENTRY_MARKER_KEYS = ('entry_is_the_chosen_one', 'entry_command_line_seen', 'entry_console_ok', 'entry_persistence_ok',
+                     'entry_failed_units_ok')
 
 
-def evaluate_entry_markers(entry_text, units_text, persist_disk):
-    """Markers for a run of a chosen menu entry: the booted command line decides what must be true. Pure text parsing."""
+def chosen_entry_words(cfg, index):
+    """BOOT_IMAGE and options of the linux line of menu entry `index` (0-based); GRUB variables are left out."""
+    blocks = re.split(r'(?m)^menuentry ', cfg)[1:]
+    line = re.search(r'(?m)^\s*linux\s+(\S+)\s+(.*)$', blocks[index]) if index < len(blocks) else None
+    return ['BOOT_IMAGE=' + line.group(1)] + [w for w in line.group(2).split() if not w.startswith('$')] if line else []
+
+
+def evaluate_entry_markers(entry_text, units_text, persist_disk, chosen):
+    """Markers for a run of a chosen menu entry: the booted command line must be that entry's and decides what else must
+    be true. Pure text parsing."""
     line = re.search(r'(?m)^.*\barchisobasedir=.*$', entry_text)
     words = line.group(0).split() if line else []
     state = {}
@@ -398,14 +407,16 @@ def evaluate_entry_markers(entry_text, units_text, persist_disk):
         state[key] = hit.group(1) if hit else None
     seen = bool(words) and all(state[k] is not None for k in ('GETTY', 'GRAPHICS', 'PERSIST', 'HOMEMNT'))
     console = seen and ('kestrel_graphics=0' not in words or (state['GETTY'] == 'active' and state['GRAPHICS'] == 'inactive'))
-    if 'fz_persist=1' in words and persist_disk:
-        persistence = seen and state['PERSIST'] == 'active' and state['HOMEMNT'] == 'ext4'
+    if 'fz_persist=1' in words:  # a keep-files entry is only proven with the disk plugged in and the home mounted from it
+        persistence = seen and persist_disk and state['PERSIST'] == 'active' and state['HOMEMNT'] == 'ext4'
     else:  # nothing may be kept: no home mount from the persistence disk, even when one is plugged in
-        persistence = seen and state['HOMEMNT'] == '' and ('fz_persist=1' in words or state['PERSIST'] != 'active')
-    failed = set(re.findall(r'(?m)^\W*([\w@.\\-]+\.(?:service|mount|socket|timer))\s+loaded\s+failed', units_text))
+        persistence = seen and state['HOMEMNT'] == '' and state['PERSIST'] != 'active'
+    failed = set(re.findall(r'(?m)^\W*(\S+\.[a-z]+)\s+(?:loaded|not-found|bad-setting|error|masked)\s+failed', units_text))
     # fz_sound=1 on a machine that is not the 83N3 (the emulator): the sound setup refuses and its unit fails, on purpose
     expected = bool(failed) and failed == {'fz-sound-setup.service'} and 'fz_sound=1' in words and state['SOUNDSKIP'] == '1'
-    return {'entry_command_line_seen': seen, 'entry_console_ok': console, 'entry_persistence_ok': persistence,
+    ours = lambda items: {w for w in items if w.startswith(('BOOT_IMAGE=', 'fz_', 'kestrel_'))}
+    return {'entry_is_the_chosen_one': bool(chosen) and set(chosen) <= set(words) and ours(words) == ours(chosen),
+            'entry_command_line_seen': seen, 'entry_console_ok': console, 'entry_persistence_ok': persistence,
             'entry_failed_units_ok': seen and (not failed or expected), 'entry_only_expected_failure': expected}
 
 
@@ -578,7 +589,8 @@ def main():
     if CHAFFEE:
         markers.update(evaluate_chaffee_markers(seg('===CHAFFEE===', '===CHAFFEEEND===')))
     if ENTRY:
-        markers.update(evaluate_entry_markers(seg('===ENTRY===', '===ENTRYEND==='), seg('===UNITS===', '===SELFTEST==='), PERSIST_DISK))
+        markers.update(evaluate_entry_markers(seg('===ENTRY===', '===ENTRYEND==='), seg('===UNITS===', '===SELFTEST==='), PERSIST_DISK,
+                                              chosen_entry_words(cfg, int(os.environ['FZ_ENTRY']))))
     if WD:
         wd = seg('===WD===', '===WDEND===')
         markers['waydroid_binder_loads'] = 'binder filesystem: available' in wd
@@ -598,7 +610,9 @@ def main():
         if REC == 'power':
             passed = passed and powercut_markers_pass(powercut)
     else:
-        healthy = markers['multi_user'] or markers['system_running'] or markers.get('entry_only_expected_failure', False)
+        # the one expected failure replaces "running" only when systemd says the start-up finished (degraded, not starting)
+        degraded = bool(re.search(r'(?m)^degraded\s*$', seg('===JOBS===', '===JOBSEND===')))
+        healthy = markers['multi_user'] or markers['system_running'] or (degraded and markers.get('entry_only_expected_failure', False))
         passed = healthy and (not ENTRY or all(markers[k] for k in ENTRY_MARKER_KEYS)) and all(markers[k] for k in ('logged_in_and_ran', 'identity_public_build', 'kernel_package_renamed', 'selftest_pass', 'no_firefox', 'no_arch_logo', 'handlers_installed', 'r3_chromium_no_falkon', 'r3_files', 'r3_no_wallet', 'smartlog_running')) and not markers['panic'] and (not NVME or all(markers[k] for k in ('nvme_all_read_only', 'nvme_write_refused', 'nvme_hidden_from_udisks'))) and (not WD or all(markers[k] for k in ('waydroid_binder_loads', 'waydroid_tools_present', 'waydroid_init_needs_persist'))) and (not WINE or all(markers[k] for k in ('wine_installed', 'webapps_listed', 'wine_not_in_binfmt', 'wine_routes_arm64_native', 'x64_runs_via_fex', 'wine_runs_arm64_pe'))) and (not CHAFFEE or all(markers[k] for k in CHAFFEE_MARKER_KEYS))
     tail = clean[clean.rfind('===ID==='):] if '===ID===' in clean else clean[-3500:]
     summary = {'tag': tag, 'seconds': round(time.monotonic() - start, 1), 'stop_reason': reason, 'markers': markers, 'passed': passed,

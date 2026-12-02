@@ -310,8 +310,10 @@ def speaker_state():
     for d in sorted(glob.glob(os.path.join(SDW_DEVICES, "sdw:*:0217:0204:*"))):
         amps.append("%s %s dev=%s" % (os.path.basename(d), read(os.path.join(d, "status"), "?"),
                                       read(os.path.join(d, "device_number"), "?")))
-    rc, clashes = sh("sudo -n dmesg 2>/dev/null | grep -c 'SWR bus clsh'", 20)
-    return "amps: %s | bus clashes logged: %s" % ("; ".join(amps) or "none", clashes.strip() or "?")
+    # read the log first: piped straight into grep, a refused sudo would count as "0 clashes"
+    rc, out = sh("log=$(sudo -n dmesg 2>/dev/null) || exit 3; printf '%s\\n' \"$log\" | grep -c 'SWR bus clsh'", 20)
+    clashes = out.strip() if rc in (0, 1) and out.strip().isdigit() else "unknown (kernel log not readable)"
+    return "amps: %s | bus clashes logged: %s" % ("; ".join(amps) or "none", clashes)
 
 
 def check_open_anything():
