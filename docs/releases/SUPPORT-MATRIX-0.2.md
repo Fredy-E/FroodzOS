@@ -1,11 +1,12 @@
-# Proposed support scope of the 0.2 Chaffee alpha (Lenovo 83N3 only)
+# Support scope of the 0.2 Chaffee alpha (Lenovo 83N3 only)
 
-**Proposed, not accepted.** `POLICY.md` asks every release to name its declared support scope and to qualify only that. This page is
-the proposal for `0.2.0-alpha.1`. No tag or release exists; the laptop test is recorded below and the owner decides about publishing.
+**Accepted by the owner on 2026-12-02** for `0.2.0-alpha.1` ([release notes](RELEASE-NOTES-0.2.0-alpha.1-chaffee.md)). `POLICY.md` asks
+every release to name its declared support scope and to qualify only that.
 
 ## What 0.2 adds to the 0.1 scope
-Everything in [SUPPORT-MATRIX-0.1.md](SUPPORT-MATRIX-0.1.md) "Supported" is carried over and must pass again on the 0.2 image. 0.2 is the
-"repeatable persistent live workspace" of [ROADMAP.md](ROADMAP.md):
+Everything in [SUPPORT-MATRIX-0.1.md](SUPPORT-MATRIX-0.1.md) "Supported" is carried over. Not all of it was repeated on the 0.2 image:
+the desktop, touchpad, brightness and left/right speaker checks rest on earlier images (see "Evidence"). 0.2 is the "repeatable
+persistent live workspace" of [ROADMAP.md](ROADMAP.md):
 
 | Area | Claim | Check in `fz-accept` |
 |---|---|---|
