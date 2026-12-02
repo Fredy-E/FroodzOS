@@ -231,3 +231,15 @@ Sections 1 to 16 apply otherwise unchanged; open points: those of sections 2, 3,
 | Policy gate 1 | The staged source review written for the Hermes track was not run. | The owner released the alpha without it (2026-12-02); Hermes is not part of 0.1. |
 
 Sections 1 to 17 apply otherwise unchanged; open points: those of sections 2, 3, 5, 6, 7, 8 and 9.
+
+## 19. Addendum for the 0.2.0-alpha.1 build (2026-12-02): second alpha
+
+| Point | Finding | Decision |
+|---|---|---|
+| Package set | The same 764 packages and versions as 0.1.0-alpha.1; no new third-party binary. | Sections 1 to 18 apply. |
+| Changed files | `usr/local/bin/fz-accept` and `fz-open` (project files, GPL-2.0-or-later), the version name in `os-release`, and the regenerated linker cache. The boot menu gains two entries; boot images and boot loader are unchanged. | Accepted. |
+| Test AppImage | While it runs, `fz-accept` copies the image's own `/usr/bin/true` (coreutils) under an `.AppImage` name into the user's home. Nothing new is distributed. | Accepted. |
+| Helium open points | Trademark and artwork terms not reviewed separately; the signing key is not otherwise certified. | Still open. The owner released 0.2.0-alpha.1 with both open (2026-12-02). |
+| Policy gate 1 | The staged source review written for the Hermes track was not run. | The owner released the alpha without it (2026-12-02); Hermes is not part of 0.2. |
+
+Open points: those of sections 2, 3, 5, 6, 7, 8 and 9.

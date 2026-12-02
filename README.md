@@ -4,9 +4,9 @@
 
 | | |
 |---|---|
-| Current version | **`0.1.0-alpha.1`, codename Maverick**: FroodzOS 0.1 Maverick — ARM64 Alpha, for one laptop and a [declared scope](docs/releases/SUPPORT-MATRIX-0.1.md) |
-| Next milestone | 0.2 Chaffee (not reached, see the [checklist](docs/releases/CHAFFEE-0.2-CHECKLIST.md)) |
-| Binaries | One signed **alpha image** for the 83N3 only, as a GitHub pre-release ([`v0.1.0-alpha.1`](https://github.com/Fredy-E/FroodzOS/releases/tag/v0.1.0-alpha.1); earlier development images stay on the [releases page](https://github.com/Fredy-E/FroodzOS/releases)). No vendor firmware, no installer |
+| Current version | **`0.2.0-alpha.1`, codename Chaffee**: FroodzOS 0.2 Chaffee — ARM64 Alpha, for one laptop and a [declared scope](docs/releases/SUPPORT-MATRIX-0.2.md) |
+| Next milestone | 0.3 Hellcat (not started, see the [roadmap](docs/releases/ROADMAP.md)) |
+| Binaries | One signed **alpha image** for the 83N3 only, as a GitHub pre-release ([`v0.2.0-alpha.1`](https://github.com/Fredy-E/FroodzOS/releases/tag/v0.2.0-alpha.1); earlier images stay on the [releases page](https://github.com/Fredy-E/FroodzOS/releases)). No vendor firmware, no installer |
 | Licence | Original FroodzOS code and tools: **GPL-2.0-or-later** (see [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md)); third-party material keeps its own licences |
 
 > **Early alpha.** A live desktop on one laptop is not general ARM64 compatibility, and not yet a finished operating system.
@@ -26,9 +26,9 @@ as natively as technically possible. It starts with a few formats and has no fix
 | **Open Anything** | One launcher and file-association layer that picks the right handler for any file, explains what it needs, and installs it on request. |
 | **Honest status** | Every format shows its realistic ceiling (native, compat, VM, limited, not feasible) and whether the published image can do it today. |
 
-This is the direction of the project, **not something it does fully today**: the current image (`0.1.0-alpha.1`) is a desktop with Wi-Fi, keyboard
+This is the direction of the project, **not something it does fully today**: the current image (`0.2.0-alpha.1`) is a desktop with Wi-Fi, keyboard
 and touchpad on one laptop, plus first file handlers (Ark, 7zip, Okular, Gwenview, VLC, Kate and archive/filesystem
-tools; see [docs/compat/HANDLERS-PHASE1.md](docs/compat/HANDLERS-PHASE1.md)), a first **Open Anything** launcher (`fz-open`, [docs/FZ-OPEN.md](docs/FZ-OPEN.md)) and persistent apps on a USB partition (`fz-app`, [docs/PERSISTENT-APPS.md](docs/PERSISTENT-APPS.md)), a one-command laptop acceptance test (`fz-accept`, [docs/releases/ACCEPTANCE.md](docs/releases/ACCEPTANCE.md); proposed 0.1 scope: [SUPPORT-MATRIX-0.1.md](docs/releases/SUPPORT-MATRIX-0.1.md); progress toward 0.2: [docs/releases/CHAFFEE-0.2-CHECKLIST.md](docs/releases/CHAFFEE-0.2-CHECKLIST.md)). Most of the catalogue is still *planned*, and none of the new handlers has been
+tools; see [docs/compat/HANDLERS-PHASE1.md](docs/compat/HANDLERS-PHASE1.md)), a first **Open Anything** launcher (`fz-open`, [docs/FZ-OPEN.md](docs/FZ-OPEN.md)) and persistent apps on a USB partition (`fz-app`, [docs/PERSISTENT-APPS.md](docs/PERSISTENT-APPS.md)), a one-command laptop acceptance test (`fz-accept`, [docs/releases/ACCEPTANCE.md](docs/releases/ACCEPTANCE.md); declared scope: [SUPPORT-MATRIX-0.2.md](docs/releases/SUPPORT-MATRIX-0.2.md); 0.2 criteria: [docs/releases/CHAFFEE-0.2-CHECKLIST.md](docs/releases/CHAFFEE-0.2-CHECKLIST.md)). Most of the catalogue is still *planned*, and none of the new handlers has been
 tested on real sample files on the laptop yet. Where technology (a different CPU
 instruction set) or law (a licence or DRM that forbids it) stands in the way — for example iOS apps — the plan says so instead of
 promising it. Plan, feasibility and phases: [docs/releases/UNIVERSAL-COMPATIBILITY.md](docs/releases/UNIVERSAL-COMPATIBILITY.md).
@@ -43,10 +43,10 @@ qualified. Failed and rejected revisions are kept on purpose; nothing is retroac
 ## Download (alpha image)
 
 A firmware-free **alpha image for the Lenovo IdeaPad Slim 3 15Q8X10 (83N3) only** is available as a signed GitHub pre-release:
-[`v0.1.0-alpha.1`](https://github.com/Fredy-E/FroodzOS/releases/tag/v0.1.0-alpha.1) (1.4 GB compressed raw USB image, SHA256SUMS and signature, package list, source offer).
-Read the [release notes](docs/releases/RELEASE-NOTES-0.1.0-alpha.1-maverick.md) first: Secure Boot must be off; there is no HDMI or
+[`v0.2.0-alpha.1`](https://github.com/Fredy-E/FroodzOS/releases/tag/v0.2.0-alpha.1) (1.4 GB compressed raw USB image, SHA256SUMS and signature, package list, source offer).
+Read the [release notes](docs/releases/RELEASE-NOTES-0.2.0-alpha.1-chaffee.md) first: Secure Boot must be off; there is no HDMI or
 USB-C display output, no GPU acceleration and no suspend; sound needs the laptop's own firmware, which the "with sound setup" entry
-reads from your Windows partition (the internal disk stays read-only); keeping files needs a second partition and `fz_persist=1`; left
+reads from your Windows partition (the internal disk stays read-only); keeping files needs a second partition and the "keep files, with sound" boot entry; left
 and right can come out reversed on some boots (`fz-swap-lr`); writing the image erases the target USB stick. Verification steps are in
 [docs/releases/SIGNING.md](docs/releases/SIGNING.md); rights and open points in [docs/releases/RIGHTS-REVIEW.md](docs/releases/RIGHTS-REVIEW.md).
 
@@ -54,16 +54,16 @@ and right can come out reversed on some boots (`fz-swap-lr`); writing the image 
 
 | Area | Evidence-backed status |
 |---|---|
-| Native USB boot | Verified on the 83N3 with the alpha's root file system and boot image: desktop, internal disk read-only, clean shutdown. |
+| Native USB boot | Verified on the 83N3 with the alpha's root file system and boot image (from the project's test menu): desktop, internal disk read-only, clean shutdown. |
 | Desktop and display | Plasma with software rendering on the built-in 1920x1200 panel. **No GPU acceleration; no HDMI or USB-C display output.** |
 | Input | Keyboard, external mouse and the built-in touchpad (kernel driver) work; gesture quality is unconfirmed. |
 | Networking | Built-in Wi-Fi works (WCN7850 / ath12k). USB Ethernet is unexercised. |
-| Persistence | Home, saved Wi-Fi networks and apps installed with `fz-app` survived a normal reboot (needs a `FROODZ_PERSIST` partition and `fz_persist=1`). |
+| Persistence | Home, saved Wi-Fi networks, apps installed with `fz-app` and an AppImage survived a normal reboot (needs a `FROODZ_PERSIST` partition and the "keep files, with sound" entry). |
 | Audio | Built-in speakers play after the sound set-up with the laptop's own firmware; left and right reversed on 1 of 5 recorded tests. |
-| Battery and thermal | Battery readable; 44 C at most in the alpha test. No fan-control validation. |
-| Camera, suspend | Not working or not accepted; outside the 0.1 scope. |
+| Battery and thermal | Battery readable; 44 C at most in the alpha tests. No fan-control validation. |
+| Camera, suspend | Not working or not accepted; outside the declared scope. |
 | Hermes workstation integration | Out of the 0.1 scope (owner decision 2026-11-10); parked, not deleted. |
-| Public binary image | Signed pre-releases for the 83N3 only, no vendor firmware ([`v0.1.0-alpha.1`](https://github.com/Fredy-E/FroodzOS/releases/tag/v0.1.0-alpha.1) is the latest); rights position and open points in [docs/releases/RIGHTS-REVIEW.md](docs/releases/RIGHTS-REVIEW.md). |
+| Public binary image | Signed pre-releases for the 83N3 only, no vendor firmware ([`v0.2.0-alpha.1`](https://github.com/Fredy-E/FroodzOS/releases/tag/v0.2.0-alpha.1) is the latest); rights position and open points in [docs/releases/RIGHTS-REVIEW.md](docs/releases/RIGHTS-REVIEW.md). |
 | Other boards / general ARM64 | A project goal, not established support. |
 
 Details and the evidence classes behind each row are in [docs/releases/CURRENT.md](docs/releases/CURRENT.md).

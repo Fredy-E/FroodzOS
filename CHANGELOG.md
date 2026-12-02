@@ -4,15 +4,15 @@ All notable changes to FroodzOS. The product versions follow the owner-selected 
 (see [docs/releases/](docs/releases/README.md)); component, fixture, board and build identifiers are separate
 namespaces and never mean a product release. Dates are record dates, not release promises.
 
-## [Unreleased] - 0.1.0-dev "Maverick"
+## [Unreleased]
 
-Status: **first alpha `v0.1.0-alpha.1` released 2026-12-02 as a GitHub pre-release, for one laptop and a declared scope. Earlier development pre-releases (`v0.1.0-dev*-maverick`) stay published.**
+Status: **second alpha `v0.2.0-alpha.1` Chaffee released 2026-12-02 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
-### After the 0.2.0-alpha.1 candidate (not in that image)
+### Not in a released image (source changes after 0.2.0-alpha.1)
 - `fz-accept`: the spoken sound test is removed and the Open Anything question moved behind `--full`, so a default run asks nothing.
 
-### Not released yet (0.2.0-alpha.1 "Chaffee", source changes after alpha.1)
-The changes planned as 0.1.0-alpha.2 are part of this candidate; no 0.1.0-alpha.2 was released. Proposed scope: `docs/releases/SUPPORT-MATRIX-0.2.md`.
+### Released (2026-12-02, 0.2.0-alpha.1 — FroodzOS 0.2 Chaffee, ARM64 Alpha)
+Second alpha (build `chaffee-public-alpha-20261202.1`, root r40, tagged source 61b5c5d). Declared scope and limits: `docs/releases/SUPPORT-MATRIX-0.2.md`. The changes planned as 0.1.0-alpha.2 are part of it; no 0.1.0-alpha.2 was released. Same 764 packages and boot images as 0.1.0-alpha.1. Laptop test (owner, three boots from the test menu): stage 1 29 passed, 1 failed (Open Anything question answered without using Dolphin), stage 2 21 passed, 0 failed, third boot Open Anything works. Released by owner decision without policy gate 1 and with two Helium rights points open.
 - The image names itself from the product version: `os-release` is rewritten through `release_identity.py` with the codename of `release/codenames.json` (the released 0.1.0-alpha.1 image still called itself `0.1.0-dev`), and the build manifest and menu tools take the codename the same way.
 - `fz-accept`: installs a test AppImage with `fz-app appimage` in the first boot and checks after the reboot that it is still there, still runs and has its menu entry, then removes it; checks that the "Open Anything" entries exist and asks whether clicking it showed something.
 - `fz-open`: without `kdialog` (the image has none) a refused or explained file now shows a desktop notification; before, a click showed nothing.

@@ -45,7 +45,9 @@ first one found is used.
 
 ## Enable it at boot
 
-Add `fz_persist=1` to the kernel command line of the stick. For the GRUB menu press
+From `0.2.0-alpha.1` on, boot the menu entry "keep files, with sound (needs
+FROODZ_PERSIST)": it already carries the option. On older images, or to add it to
+another entry, add `fz_persist=1` to the kernel command line: in the GRUB menu press
 `e` on the FroodzOS entry, append `fz_persist=1` to the line that starts with `linux`
 (or `linuxefi`) and boot with Ctrl-X. To keep it, edit that entry in the boot
 configuration on the boot partition. Without the option, or when the partition is
