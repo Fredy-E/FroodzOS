@@ -388,6 +388,11 @@ ENTRY_CMD = (b'echo ===ENTRY===; cat /proc/cmdline; echo GETTY_$(systemctl is-ac
 ENTRY_MARKER_KEYS = ('entry_is_the_chosen_one', 'entry_command_line_seen', 'entry_console_ok', 'entry_persistence_ok',
                      'entry_failed_units_ok')
 
+# The failed units, then how many systemd counted: without that line, or with fewer names than it, nothing is proven.
+UNITS_CMD = (b'echo ===UNITS===; systemctl is-enabled fz-touchpad; '
+             b'out=$(systemctl --failed --no-legend) && { printf "%s\\n" "$out" | head -8; '
+             b'echo FAILEDCOUNT_$(printf %s "$out" | grep -c .)_END; }\n')
+
 
 def chosen_entry_words(cfg, index):
     """BOOT_IMAGE and options of the linux line of menu entry `index` (0-based); GRUB variables are left out."""
@@ -412,15 +417,26 @@ def evaluate_entry_markers(entry_text, units_text, persist_disk, chosen):
     else:  # nothing may be kept: no home mount from the persistence disk, even when one is plugged in
         persistence = seen and state['HOMEMNT'] == '' and state['PERSIST'] != 'active'
     failed = set(re.findall(r'(?m)^\W*(\S+\.[a-z]+)\s+(?:loaded|not-found|bad-setting|error|masked)\s+failed', units_text))
+    count = re.search(r'(?m)^FAILEDCOUNT_(\d+)_END', units_text)
+    listed = count is not None and int(count.group(1)) == len(failed)  # the listing finished and names every counted unit
     # fz_sound=1 on a machine that is not the 83N3 (the emulator): the sound setup refuses and its unit fails, on purpose
-    expected = bool(failed) and failed == {'fz-sound-setup.service'} and 'fz_sound=1' in words and state['SOUNDSKIP'] == '1'
+    expected = listed and failed == {'fz-sound-setup.service'} and 'fz_sound=1' in words and state['SOUNDSKIP'] == '1'
     ours = lambda items: {w for w in items if w.startswith(('BOOT_IMAGE=', 'fz_', 'kestrel_'))}
     return {'entry_is_the_chosen_one': bool(chosen) and set(chosen) <= set(words) and ours(words) == ours(chosen),
             'entry_command_line_seen': seen, 'entry_console_ok': console, 'entry_persistence_ok': persistence,
-            'entry_failed_units_ok': seen and (not failed or expected), 'entry_only_expected_failure': expected}
+            'entry_failed_units_ok': seen and listed and (not failed or expected), 'entry_only_expected_failure': expected}
+
+
+def startup_healthy(markers, jobs_text):
+    """Good when the target was reached or systemd says running. "degraded" (finished, with a failed unit) counts only
+    when that failure is the expected one; a start-up still in progress never does."""
+    degraded = bool(re.search(r'(?m)^degraded\s*$', jobs_text))
+    return markers['multi_user'] or markers['system_running'] or (degraded and markers.get('entry_only_expected_failure', False))
 
 
 def main():
+    if REC and os.environ.get('FZ_ENTRY'):
+        sys.exit('FZ_ENTRY cannot be combined with FZ_RECORDER: a recorder run does not check which entry booted')
     tag = os.environ.get('FZ_TAG', 'public-image-qemu-1')
     log_path = C / 'output' / (tag + '.log')
     res_path = C / 'output' / (tag + '-result.json')
@@ -488,7 +504,7 @@ def main():
             b'echo ===PHASE1===; pacman -Q firefox 2>&1 | head -1; ls /usr/share/pixmaps | grep -c archlinux; grep -E "^(NAME|VERSION_ID|BUILD_ID)=" /usr/lib/os-release; pacman -Q ark okular gwenview vlc kate 2>&1 | wc -l; command -v 7zz unrar bsdtar; echo ===PHASE1END===\n',
             b'echo ===R3===; ls /opt/helium/helium /usr/local/bin/helium; ls /opt/zen 2>&1 | head -1; ls /opt/helium | wc -l; pacman -Q libreoffice-fresh elisa haruna mpv zen 2>&1 | grep -c "was not found"; pacman -Q chromium 2>&1 | head -1; pacman -Q falkon 2>&1 | head -1; ls /usr/lib/vlc/plugins/codec/libavcodec_plugin.so /usr/local/bin/fz-mount-image /etc/sysctl.d/90-froodzos-userns.conf; command -v udisksctl; grep -c chromium /etc/xdg/mimeapps.list; systemctl is-enabled fz-smartlog; ls /run/fz-smartlog | head -4; echo WALLET_$(grep -c "^exec .*--password-store=basic" /usr/local/bin/helium)_$(grep -c "^Enabled=false" /etc/xdg/kwalletrc); echo ===R3END===\n',
             b'echo ===DBCHECK===; pacman -Dk 2>&1 | tail -n 6; echo dbrc=$?\n',
-            b'echo ===UNITS===; systemctl is-enabled fz-touchpad; systemctl --failed --no-legend | head -8\n',
+            UNITS_CMD,
             b'echo ===SELFTEST===; sudo -n python3 /usr/local/sbin/fz-touchpad.py --selftest; echo rc=$?\n',
             *([b'echo ===NVME===; ls /dev/nvme0n1*; for d in /dev/nvme0n1*; do echo "$d RO=$(sudo -n blockdev --getro $d)"; done; sudo -n dd if=/dev/zero of=/dev/nvme0n1p1 bs=512 count=1 conv=notrunc >/dev/null 2>&1; echo DDRC=$?; udevadm info -q property -n /dev/nvme0n1p1 | grep UDISKS_; echo ===NVMEEND===\n'] if NVME else []),
             *([b'echo ===WD===; sudo -n fz-waydroid check 2>&1 | tail -n 22; sudo -n lsmod | grep -c binder_linux; sudo -n fz-waydroid init 2>&1 | tail -n 3; echo ===WDEND===\n'] if WD else []),
@@ -610,9 +626,7 @@ def main():
         if REC == 'power':
             passed = passed and powercut_markers_pass(powercut)
     else:
-        # the one expected failure replaces "running" only when systemd says the start-up finished (degraded, not starting)
-        degraded = bool(re.search(r'(?m)^degraded\s*$', seg('===JOBS===', '===JOBSEND===')))
-        healthy = markers['multi_user'] or markers['system_running'] or (degraded and markers.get('entry_only_expected_failure', False))
+        healthy = startup_healthy(markers, seg('===JOBS===', '===JOBSEND==='))
         passed = healthy and (not ENTRY or all(markers[k] for k in ENTRY_MARKER_KEYS)) and all(markers[k] for k in ('logged_in_and_ran', 'identity_public_build', 'kernel_package_renamed', 'selftest_pass', 'no_firefox', 'no_arch_logo', 'handlers_installed', 'r3_chromium_no_falkon', 'r3_files', 'r3_no_wallet', 'smartlog_running')) and not markers['panic'] and (not NVME or all(markers[k] for k in ('nvme_all_read_only', 'nvme_write_refused', 'nvme_hidden_from_udisks'))) and (not WD or all(markers[k] for k in ('waydroid_binder_loads', 'waydroid_tools_present', 'waydroid_init_needs_persist'))) and (not WINE or all(markers[k] for k in ('wine_installed', 'webapps_listed', 'wine_not_in_binfmt', 'wine_routes_arm64_native', 'x64_runs_via_fex', 'wine_runs_arm64_pe'))) and (not CHAFFEE or all(markers[k] for k in CHAFFEE_MARKER_KEYS))
     tail = clean[clean.rfind('===ID==='):] if '===ID===' in clean else clean[-3500:]
     summary = {'tag': tag, 'seconds': round(time.monotonic() - start, 1), 'stop_reason': reason, 'markers': markers, 'passed': passed,

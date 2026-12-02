@@ -2,9 +2,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Pure tests for the Chaffee (0.2) QEMU marker table and the persistence-disk command contract."""
 import importlib.util
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("qemu_public_chaffee", ROOT / "builder" / "public-image" / "qemu-public.py")
@@ -38,7 +43,13 @@ def entry_block(options, getty="inactive", graphics="active", persist="inactive"
             "PERSIST_%s_END\nHOMEMNT_%s_END\nSOUNDSKIP_%s_END\n" % (options, getty, graphics, persist, home, sound))
 
 
-SOUND_FAILED = "===UNITS===\nenabled\n● fz-sound-setup.service loaded failed failed FroodzOS: stage the audio firmware\n"
+def units(*names, count=None):
+    """The ===UNITS=== section as the guest prints it: the failed units, then how many systemd counted."""
+    lines = "".join("● %s loaded failed failed x\n" % name for name in names)
+    return "===UNITS===\nenabled\n%sFAILEDCOUNT_%d_END\n" % (lines, len(names) if count is None else count)
+
+
+SOUND_FAILED = units("fz-sound-setup.service")
 
 
 def booted(block):
@@ -60,8 +71,8 @@ menuentry 'Firmware boot menu' {
 
 
 class EntryMarkers(unittest.TestCase):
-    def passed(self, block, units="===UNITS===\nenabled\n", disk=True):
-        m = MOD.evaluate_entry_markers(block, units, disk, booted(block))
+    def passed(self, block, listing=units(), disk=True):
+        m = MOD.evaluate_entry_markers(block, listing, disk, booted(block))
         return {k: m[k] for k in MOD.ENTRY_MARKER_KEYS}
 
     def test_keep_files_entry(self):
@@ -72,6 +83,8 @@ class EntryMarkers(unittest.TestCase):
     def test_keep_files_entry_without_the_mount_or_the_disk_fails(self):
         self.assertFalse(self.passed(entry_block("fz_persist=1", persist="active"))["entry_persistence_ok"])
         self.assertFalse(self.passed(entry_block("fz_persist=1", persist="active"), disk=False)["entry_persistence_ok"])
+        mounted = entry_block("fz_persist=1", persist="active", home="ext4")  # looks right, but no disk was attached
+        self.assertFalse(self.passed(mounted, disk=False)["entry_persistence_ok"])
 
     def test_chosen_entry_is_read_from_the_menu_and_compared(self):
         want = MOD.chosen_entry_words(MENU, 0)
@@ -91,17 +104,60 @@ class EntryMarkers(unittest.TestCase):
         self.assertFalse(self.passed(entry_block("kestrel_graphics=0", "active", "inactive", "active", "ext4"))["entry_persistence_ok"])
 
     def test_only_the_sound_refusal_is_an_expected_failure(self):
-        for options, units, sound in (("fz_sound=1", SOUND_FAILED, "0"), ("quiet", SOUND_FAILED, "1"),
-                                      ("fz_sound=1", SOUND_FAILED + "● other.service loaded failed failed x\n", "1")):
+        for options, listing, sound in (("fz_sound=1", SOUND_FAILED, "0"), ("quiet", SOUND_FAILED, "1"),
+                                        ("fz_sound=1", units("fz-sound-setup.service", "other.service"), "1")):
             with self.subTest(options=options, sound=sound):
                 block = entry_block(options, sound=sound)
-                m = MOD.evaluate_entry_markers(block, units, False, booted(block))
+                m = MOD.evaluate_entry_markers(block, listing, False, booted(block))
                 self.assertFalse(m["entry_failed_units_ok"])
                 self.assertFalse(m["entry_only_expected_failure"])
+
+    def test_a_missing_or_cut_off_unit_listing_proves_nothing(self):
+        block = entry_block("quiet")
+        self.assertTrue(self.passed(block)["entry_failed_units_ok"])
+        for listing in ("", "===UNITS===\nenabled\n", units(count=3)):
+            with self.subTest(listing=listing):
+                self.assertFalse(self.passed(block, listing)["entry_failed_units_ok"])
+        sound = entry_block("fz_sound=1", sound="1")
+        cut = units("fz-sound-setup.service", count=2)  # systemd counted one unit more than the listing names
+        m = MOD.evaluate_entry_markers(sound, cut, False, booted(sound))
+        self.assertFalse(m["entry_failed_units_ok"])
+        self.assertFalse(m["entry_only_expected_failure"])
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "needs a POSIX bash")
+    def test_units_command_prints_what_systemd_counted(self):
+        fake = 'systemctl() { case "$1" in is-enabled) echo enabled;; *) printf %s "$FAKE"; return "$RC";; esac; }\n'
+        two = "● a.service loaded failed failed x\n● b.mount not-found failed failed y\n"
+        for listing, rc, last in (("", "0", "FAILEDCOUNT_0_END"), (two, "0", "FAILEDCOUNT_2_END"), ("", "1", "enabled")):
+            with self.subTest(rc=rc, last=last):
+                out = subprocess.run(["bash", "-c", fake + MOD.UNITS_CMD.decode()], env=dict(os.environ, FAKE=listing, RC=rc),
+                                     capture_output=True, encoding="utf-8").stdout
+                self.assertEqual(out.split("\n")[-2], last, out)  # an unreachable systemd leaves no count line
+                self.assertEqual(self.passed(entry_block("quiet"), out)["entry_failed_units_ok"], last == "FAILEDCOUNT_0_END")
 
     def test_echoed_command_line_is_not_output(self):
         echoed = MOD.ENTRY_CMD.decode()
         self.assertFalse(any(self.passed(echoed).values()))
+        self.assertFalse(self.passed(entry_block("quiet"), MOD.UNITS_CMD.decode())["entry_failed_units_ok"])
+
+
+class StartupAndRecorder(unittest.TestCase):
+    def test_degraded_counts_only_when_finished_with_the_expected_failure(self):
+        none = {"multi_user": False, "system_running": False}
+        expected = dict(none, entry_only_expected_failure=True)
+        self.assertTrue(MOD.startup_healthy(expected, "No jobs running.\ndegraded\n"))
+        self.assertFalse(MOD.startup_healthy(expected, "JOB UNIT TYPE STATE\nstarting\n"))
+        self.assertFalse(MOD.startup_healthy(none, "degraded\n"))
+        self.assertTrue(MOD.startup_healthy(dict(none, system_running=True), ""))
+        self.assertTrue(MOD.startup_healthy(dict(none, multi_user=True), ""))
+
+    def test_a_recorder_run_refuses_another_menu_entry(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(MOD, "C", Path(tmp)), \
+                mock.patch.object(MOD, "IMG", Path(tmp) / "no.img"), mock.patch.object(MOD, "REC", "full"), \
+                mock.patch.dict(os.environ, {"FZ_ENTRY": "2"}):
+            with self.assertRaises(SystemExit) as stop:
+                MOD.main()
+        self.assertIn("FZ_ENTRY", str(stop.exception.code))
 
 
 class ChaffeeMarkers(unittest.TestCase):

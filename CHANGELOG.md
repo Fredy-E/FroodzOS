@@ -13,6 +13,7 @@ Status: **first alpha `v0.1.0-alpha.1` released 2026-12-02 as a GitHub pre-relea
 - Release menu from `make-menu-release.py`: adds "keep files, with sound (needs FROODZ_PERSIST)" and "recovery - text console, nothing saved"; shorter titles.
 - `qemu-public.py`: `FZ_ENTRY` boots another menu entry, checks that this entry is the one that booted (boot image and options) and what its command line asks for (text console, persistence, failed units); `FZ_PERSIST_DISK=1` attaches the persistence disk without adding `fz_persist=1`.
 - On a machine that is not the 83N3, entries with sound setup leave one failed unit (`fz-sound-setup.service`): the setup refuses to run there, on purpose.
+- `qemu-public.py`: a missing or cut-off failed-unit listing no longer passes the entry check (the guest also prints how many units systemd counted), and `FZ_ENTRY` is refused together with `FZ_RECORDER`, which does not check the booted entry.
 
 ### Released (2026-12-02, 0.1.0-alpha.1 — FroodzOS 0.1 Maverick, ARM64 Alpha)
 - First alpha (build `maverick-public-alpha-20261201.1`, root r37). Declared scope and limits: `docs/releases/SUPPORT-MATRIX-0.1.md`.
