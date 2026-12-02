@@ -394,6 +394,10 @@ def main():
     if os.environ.get('FZ_EXTRA_CMDLINE'):
         serial_opts += ' ' + os.environ['FZ_EXTRA_CMDLINE']
     cfg = cfg.replace('set timeout=10', 'set timeout=1').replace(' kestrel_efilog=0', ' kestrel_efilog=0' + serial_opts)
+    if os.environ.get('FZ_ENTRY'):  # boot another menu entry than the first one (0-based)
+        if 'set default=0' not in cfg:
+            sys.exit('FZ_ENTRY needs a menu with "set default=0"')
+        cfg = cfg.replace('set default=0', 'set default=%d' % int(os.environ['FZ_ENTRY']))
     tcfg = B / 'grub.cfg.qemu'
     tcfg.write_text(cfg, encoding='utf-8', newline='\n')
     shutil.copyfile(IMG, TEST)
@@ -446,7 +450,9 @@ def main():
             *([b'echo ===WD===; sudo -n fz-waydroid check 2>&1 | tail -n 22; sudo -n lsmod | grep -c binder_linux; sudo -n fz-waydroid init 2>&1 | tail -n 3; echo ===WDEND===\n'] if WD else []),
             *([WINE_CMD] if WINE else []),
             *([CHAFFEE_CMD] if CHAFFEE else []),
-            b'echo ===MOUNTS===; findmnt -no SOURCE,FSTYPE / ; ls /run/archiso/bootmnt | head -8; echo ===END===\n']
+            # which menu entry really booted: its command line, console login, desktop unit and persistence unit
+            *([b'echo ===ENTRY===; cat /proc/cmdline; echo GETTY_$(systemctl is-active getty@tty1.service)_END; echo GRAPHICS_$(systemctl is-active kestrel-graphics.service)_END; echo PERSIST_$(systemctl is-active fz-persist.service)_END; pgrep -a agetty; echo ===ENTRYEND===\n'] if os.environ.get('FZ_ENTRY') else []),
+            b'echo ===MOUNTS===;findmnt -no SOURCE,FSTYPE / ; ls /run/archiso/bootmnt | head -8; echo ===END===\n']
     rec_cmds = [b'live\n', b'live\n',
                 b'echo FZREC_MARKER_' + nonce.encode() + b'\n',
                 b'false\n',

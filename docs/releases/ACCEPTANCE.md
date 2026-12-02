@@ -51,5 +51,12 @@ Both boots of entry `r34 RECORD` ran stage 1 and stage 2 never started: the stat
 
 ## Alpha run (0.1.0-alpha.1, 2026-12-02)
 Stage 1 ran with `--full`: 29 checks passed and one failed, the external-display question (HDMI shows no picture). External displays are
-outside the declared scope, yet the tool counts the answer as a failure and prints the verdict FAIL; the next version should record
-out-of-scope questions without failing. Stage 2 passed (18 checks).
+outside the declared scope, yet the tool counted the answer as a failure and printed the verdict FAIL. Stage 2 passed (18 checks).
+
+From `0.1.0-alpha.2` the external-display question never fails a run: it is not asked when the kernel command line switches the display
+driver off (`module_blacklist=dispcc_x1e80100`, as in every entry of the release menu), and an "n" answer is otherwise recorded as
+information.
+
+For the open left/right swap, the report also records each speaker amplifier's SoundWire status and device number and the number of
+bus clashes logged, once with the device checks and again right after the voice test. One swapped boot logged a bus clash that the
+good boots did not; one sample does not show a cause.

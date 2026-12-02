@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Generate the downloadable FroodzOS image's GRUB menu.
+
+Deterministic: the same --version always produces the same bytes (LF-only, ASCII).
+"""
+import argparse
+import pathlib
+
+MAIN_UKI = 'froodzos-maverick-dspN2.efi'
+FALLBACK_UKI = 'froodzos-maverick-tp.efi'
+DESKTOP_CMDLINE = (
+    'kestrel_log=1 rd.log=console rd.log=file archisobasedir=froodzos archisolabel=KESTREL_A64 '
+    'copytoram=n cow_spacesize=2G $platform_cmdline console=tty1 loglevel=4 panic=0 '
+    'module_blacklist=dispcc_x1e80100 kestrel_textboot=1 kestrel_console=tty1 kestrel_graphics=1 '
+    'systemd.unit=multi-user.target systemd.show_status=1 kestrel_efilog=0 '
+    'kestrel_graphics_unbounded=1 sysctl.kernel.apparmor_restrict_unprivileged_userns=0 fz_touchpad=1'
+)
+RECOVERY_CMDLINE = DESKTOP_CMDLINE.replace('kestrel_graphics=1', 'kestrel_graphics=0').replace(
+    ' kestrel_graphics_unbounded=1', '')
+HEADER = """\
+set timeout=10
+set default=0
+if [ -n "$fz_chosen" ]; then
+    set timeout=-1
+fi
+insmod all_video
+insmod gfxterm
+insmod font
+if [ -z "$fz_mode" ]; then
+    set fz_mode='1024x768,800x600,auto'
+fi
+if loadfont /boot/grub/fonts/ascii.pf2; then
+    set gfxterm_font='Unifont Regular 16'
+else
+    loadfont /boot/grub/fonts/unicode.pf2
+fi
+set gfxmode=$fz_mode
+set gfxpayload=keep
+if terminal_output gfxterm; then
+    set menu_color_normal=white/black
+    set menu_color_highlight=black/light-gray
+else
+    terminal_output console
+fi
+
+if [ -z "$fz_platform_done" ]; then
+    set platform_cmdline='clk_ignore_unused pd_ignore_unused efi-pstore.pstore_disable=1'
+    smbios --type 4 --get-string 5 --set proc_version
+    if regexp 'Snapdragon.*' "$proc_version"; then
+        if [ "$lockdown" != 'y' ]; then
+            cutmem 0x8800000000 0x8fffffffff
+        fi
+        set platform_cmdline="$platform_cmdline arm64.nopauth"
+    fi
+    set fz_platform_done=1
+fi"""
+
+
+def entry(title, uki, cmdline):
+    return '\n'.join([
+        "menuentry '%s' {" % title,
+        '    terminal_output console',
+        '    set gfxpayload=keep',
+        '    linux /EFI/Linux/%s %s' % (uki, cmdline),
+        '    boot',
+        '}',
+    ])
+
+
+def menu(version):
+    comment = ('# FroodzOS %s menu: Maverick desktop; sound setup; keep files + sound; fallback touchpad; '
+               'recovery text console; firmware menu.' % version)
+    entries = [
+        entry('FroodzOS %s Maverick' % version, MAIN_UKI, DESKTOP_CMDLINE),
+        entry('FroodzOS - with sound setup', MAIN_UKI, DESKTOP_CMDLINE + ' fz_sound=1'),
+        entry('FroodzOS - keep files, with sound (needs FROODZ_PERSIST)', MAIN_UKI,
+              DESKTOP_CMDLINE + ' fz_sound=1 fz_persist=1'),
+        entry('FroodzOS - fallback touchpad driver', FALLBACK_UKI, DESKTOP_CMDLINE),
+        entry('recovery - text console, nothing saved', MAIN_UKI, RECOVERY_CMDLINE),
+        "menuentry 'Firmware boot menu' {\n    exit\n}",
+    ]
+    return '\n'.join([comment, HEADER, ''] + ['%s\n' % e for e in entries])
+
+
+def check_version(value):
+    if not value:
+        return 'version must not be empty'
+    if any(ch in value for ch in "'\"") or any(ch.isspace() for ch in value):
+        return 'version must not contain quotes or spaces'
+    if not value.isascii() or any(ord(ch) < 0x21 or ord(ch) > 0x7e for ch in value):
+        return 'version must be printable ASCII without quotes or spaces'
+    return None
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Generate the FroodzOS downloadable-image GRUB menu.')
+    parser.add_argument('--version', required=True, help='release version, e.g. 0.1.0-alpha.2')
+    parser.add_argument('--out', required=True, help='output grub.cfg path')
+    args = parser.parse_args()
+    problem = check_version(args.version)
+    if problem:
+        parser.error(problem)
+    text = menu(args.version)
+    out = pathlib.Path(args.out)
+    out.write_bytes(text.encode('ascii'))
+    print('wrote', out)
+
+
+if __name__ == '__main__':
+    main()
