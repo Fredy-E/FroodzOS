@@ -1,7 +1,8 @@
 # FroodzOS release identity and qualification
 
-**Latest alpha: `v0.2.0-alpha.1`, FroodzOS 0.2 Chaffee — ARM64 Alpha, for the Lenovo 83N3 and a declared scope only
-([release notes](RELEASE-NOTES-0.2.0-alpha.1-chaffee.md), [scope](SUPPORT-MATRIX-0.2.md)).** First alpha: `v0.1.0-alpha.1` Maverick
+**Latest alpha: `v0.2.0-alpha.2`, FroodzOS 0.2 Chaffee — ARM64 Alpha, for the Lenovo 83N3 and a declared scope only
+([release notes](RELEASE-NOTES-0.2.0-alpha.2-chaffee.md), [scope](SUPPORT-MATRIX-0.2.md)).** It is a security update of `v0.2.0-alpha.1`
+([release notes](RELEASE-NOTES-0.2.0-alpha.1-chaffee.md)). First alpha: `v0.1.0-alpha.1` Maverick
 ([release notes](RELEASE-NOTES-0.1.0-alpha.1-maverick.md), [scope](SUPPORT-MATRIX-0.1.md)).
 
 - [Exact owner-selected naming authority](CODENAMES.md): all 25 selected pairings; unchanged original document.

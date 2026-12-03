@@ -1,7 +1,8 @@
 # Security policy
 
-FroodzOS is an experimental, unreleased development project. There are **no supported releases and no
-published binaries**; security fixes are made on the main branch of this source archive.
+FroodzOS is an experimental development project. Its published images are **alpha pre-releases for one
+laptop, with no support and no promised fix time**; security fixes are made on the main branch and reach
+users with the next pre-release. Use the newest one.
 
 ## Reporting a vulnerability
 

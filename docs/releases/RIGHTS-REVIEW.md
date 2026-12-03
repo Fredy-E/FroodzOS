@@ -243,3 +243,15 @@ Sections 1 to 17 apply otherwise unchanged; open points: those of sections 2, 3,
 | Policy gate 1 | The staged source review written for the Hermes track was not run. | The owner released the alpha without it (2026-12-02); Hermes is not part of 0.2. |
 
 Open points: those of sections 2, 3, 5, 6, 7, 8 and 9.
+
+## 20. Addendum for the 0.2.0-alpha.2 build (2026-12-03): security update
+
+| Point | Finding | Decision |
+|---|---|---|
+| Package set | The same 764 packages and versions as 0.2.0-alpha.1; no new third-party binary. | Sections 1 to 19 apply. |
+| Changed files | `usr/local/bin/fz-wine-run` and `fz-accept` (project files, GPL-2.0-or-later), the version name in `os-release`, and two regenerated linker caches. Boot images, boot loader and boot menu layout are unchanged. | Accepted. |
+| Test programs | 7-Zip and two small project-built Windows programs were used for testing only. They are not in the image or in any release file. | Accepted. |
+| Helium open points | Trademark and artwork terms not reviewed separately; the signing key is not otherwise certified. | Still open. The owner released 0.2.0-alpha.2 with both open (2026-12-03). |
+| Policy gate 1 | The staged source review written for the Hermes track was not run. | The owner released the alpha without it (2026-12-03); Hermes is not part of 0.2. |
+
+Open points: those of sections 2, 3, 5, 6, 7, 8 and 9.

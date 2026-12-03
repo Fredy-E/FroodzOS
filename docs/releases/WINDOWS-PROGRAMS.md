@@ -1,6 +1,6 @@
 # Windows programs, Microsoft 365 and Teams on FroodzOS (Lenovo 83N3)
 
-Status: research done 2026-11-29, shipped as **experimental** in `0.1.0-dev.12` (not booted on the laptop yet). Nothing from Microsoft is part of the image.
+Status: research done 2026-11-29, shipped as **experimental** in `0.1.0-dev.12`; first run on the laptop with `0.2.0-alpha.2` on 2026-12-03 (two test programs and 7-Zip for ARM64). Nothing from Microsoft is part of the image.
 Worker findings below are from web research and are marked *confirmed* only where a primary source or our own log shows it.
 
 ## What "native" can mean here
@@ -24,7 +24,7 @@ Our own laptop log (every boot): `kvm [1]: HYP mode not available`, `gunyah-hyp@
 Research (unverified for this exact model): the only known way into EL2 is Microsoft Secure Launch through the community tools `slbounce` plus a `tcblaunch.exe` read from the laptop's own Windows partition, then an `-el2` device tree. It has worked on sibling X1E/X1P laptops, not yet shown on the 83N3, and it needs Secure Boot off and a USB-stick-only boot chain. It is therefore an **experiment, not a feature**: nothing here changes firmware, BCD or the internal disk.
 
 ## Safety rules of `fz-wine-run`
-**The released images up to `0.2.0-alpha.1` do not follow all of these rules yet** (they apply to the source after it). There, a Windows program can read the persistent home on a keep-files boot and reach the desktop's D-Bus session bus, so run only programs you trust.
+**These rules apply from `0.2.0-alpha.2` on. Released images up to `0.2.0-alpha.1` do not follow all of them:** there, a Windows program can read the persistent home on a keep-files boot and reach the desktop's D-Bus session bus. Use `0.2.0-alpha.2` or newer.
 
 Never as root; never auto-run (a file in a Downloads folder is refused without confirmation; the file manager entry always asks); one Wine prefix per program under `~/.local/share/fz-wine/prefixes`, with the ready marker as the sibling `<prefix>.ready` (the old in-prefix `.fz-prefix-ok` is ignored); bubblewrap sandbox (`--unshare-all`; `/home`, `/tmp`, `/run`, `/mnt` and `/media` are replaced by empty tmpfs mounts, so the persistent home is hidden too; only the prefix, the private Wine home, the program location read-only, `/dev/dri`, `/dev/shm`, `/tmp/.X11-unix`, the Wayland and PulseAudio sockets, `XAUTHORITY` and, when networking is shared, the real `/etc/resolv.conf` are bound back; a program lying directly in the home folder, in `/tmp` or in a folder above the home folder is bound as the file alone, with a warning; the log folder is never bound); prefix setup (`wine wineboot -i`) runs inside the same sandbox and every Wine command waits for `wineserver -w`, so registry changes are saved before the sandbox ends; no `binfmt_misc` rule for PE files; Mono/Gecko are never shipped (Wine offers to download them only with `--install-addons`); every run leaves a log in `~/.local/state/fz-wine/logs` and one line in `runs.jsonl`.
 

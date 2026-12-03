@@ -3,6 +3,9 @@
 **Accepted by the owner on 2026-12-02** for `0.2.0-alpha.1` ([release notes](RELEASE-NOTES-0.2.0-alpha.1-chaffee.md)). `POLICY.md` asks
 every release to name its declared support scope and to qualify only that.
 
+`0.2.0-alpha.2` (2026-12-03, a security update of the Windows launcher) keeps this scope unchanged; its
+[release notes](RELEASE-NOTES-0.2.0-alpha.2-chaffee.md) say what was and was not repeated on it.
+
 ## What 0.2 adds to the 0.1 scope
 Everything in [SUPPORT-MATRIX-0.1.md](SUPPORT-MATRIX-0.1.md) "Supported" is carried over. Not all of it was repeated on the 0.2 image:
 the desktop, touchpad, brightness and left/right speaker checks rest on earlier images (see "Evidence"). 0.2 is the "repeatable
