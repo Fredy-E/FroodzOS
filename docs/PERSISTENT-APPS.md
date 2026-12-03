@@ -110,6 +110,10 @@ files and the package cache. Use it only on media you control, and change passwo
 if the stick is lost. The record files themselves contain package and application
 names only.
 
+**The partition is also trusted completely.** `fz-persist` takes a partition with this label from any attached drive and uses
+its home folder, so a drive prepared by someone else could run programs with administrator rights. Unplug drives you did not
+prepare yourself before booting with persistence. A fix is planned with the basic security work for 0.9 to 1.0.
+
 ## Size
 
 4 GB is the minimum for a usable partition, 8 GB is comfortable for the home plus
