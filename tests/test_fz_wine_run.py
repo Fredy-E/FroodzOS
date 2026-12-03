@@ -468,6 +468,42 @@ class SharedBase(Fixture):
         self.assertEqual(order, ["boot", ("sync", False)])
         self.assertTrue(os.path.exists(base + ".ready"))
 
+    def test_a_write_that_is_cut_off_keeps_the_old_file(self):
+        mod = load()
+        folder = Path(self.tmp.name) / "markers"
+        folder.mkdir()
+        marker = folder / "program.ready"
+        marker.write_text("image aaaaaaaaaaaa\n")
+        with mock.patch.object(mod.os, "fsync", side_effect=OSError("cut off")):
+            with self.assertRaises(OSError):
+                mod.write_synced(str(marker), b"image bbbbbbbbbbbb\n")
+        self.assertEqual(marker.read_text(), "image aaaaaaaaaaaa\n")
+        self.assertEqual(os.listdir(folder), ["program.ready"])
+        mod.write_synced(str(marker), b"image bbbbbbbbbbbb\n")
+        self.assertEqual(marker.read_text(), "image bbbbbbbbbbbb\n")
+        self.assertEqual(os.listdir(folder), ["program.ready"])
+
+    def test_two_new_programs_do_not_share_a_temporary_file(self):
+        mod = load()
+        key, shipped = self.ship_base()
+        top = Path(self.tmp.name) / "top"
+        prefixes = [Path(self.tmp.name) / "p1", Path(self.tmp.name) / "p2"]
+        for d in [top] + prefixes:
+            d.mkdir()
+        moves, real = [], os.replace
+
+        def replace(source, target):
+            moves.append((source, target))
+            real(source, target)
+
+        with mock.patch.object(mod.os, "replace", replace):
+            for prefix in prefixes:
+                mod.own_machine_guid(shipped, str(prefix), str(top))
+        sources = [s for s, t in moves if t.endswith("system.reg")]
+        self.assertEqual([os.path.dirname(s) for s in sources], [str(p) for p in prefixes])
+        self.assertEqual([os.listdir(p) for p in prefixes], [["system.reg"], ["system.reg"]])
+        self.assertEqual(os.listdir(top), ["machine-guid"])
+
     def test_without_overlay_support_the_prefix_is_a_full_one(self):
         self.bwrap_ok(refuse_overlay=True)
         r, boots, runs = self.start(self.exe)

@@ -238,22 +238,34 @@ def own_machine_guid(base, prefix, top):
             guid = str(uuid.UUID(f.read().strip()))
     except (OSError, ValueError):
         guid = str(uuid.uuid4())
-        with open(idfile, "w") as f:
-            f.write(guid + "\n")
+        write_synced(idfile, (guid + "\n").encode())
     with open(os.path.join(base, "system.reg"), "rb") as f:
         text, n = re.subn(rb'(?m)^("MachineGuid"=")[0-9a-fA-F-]{36}(")', rb"\g<1>" + guid.encode() + rb"\g<2>", f.read())
     if n:
-        part = os.path.join(top, "system.reg.part")
-        write_synced(part, text)
-        os.replace(part, os.path.join(prefix, "system.reg"))
+        write_synced(os.path.join(prefix, "system.reg"), text)
 
 
 def write_synced(path, data):
-    """Write a file so that a power cut cannot leave it empty."""
-    with open(path, "wb") as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
+    """Replace a file so that a power cut, or another program starting at the same moment, leaves either the old
+    content or the new one, never a part of it."""
+    part = "%s.part-%d" % (path, os.getpid())  # a name of its own for every process
+    try:
+        with open(part, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(part, path)
+    except BaseException:
+        try:
+            os.unlink(part)
+        except OSError:
+            pass
+        raise
+    folder = os.open(os.path.dirname(path), os.O_RDONLY)
+    try:
+        os.fsync(folder)  # the new name is on the disk too
+    finally:
+        os.close(folder)
 
 
 def follow_new_base(prefix, marker, key):
