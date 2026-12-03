@@ -9,6 +9,8 @@ Two boots of the SAME image with the SAME FROODZ_PERSIST disk (the disk is not a
 It proves the install -> power-off -> boot -> restore path of the persistence design under emulation. It does not prove
 anything about the laptop, the USB stick speed or Flatpak (needs hundreds of MB over the network).
 FZ_IMG, FZ_CFG, FZ_EXPECT_BUILD, FZ_TAG, FZ_SMP, FZ_CYCLE_APP (default htop) select the run.
+FZ_WINDOWS_DIR (a folder with the pinned Windows test installers) puts them on the test stick, so that fz-accept installs
+and re-checks them; the Windows markers are then required too. It needs FZ_PERSIST_MB of about 3072 (default 512).
 """
 import hashlib, json, os, re, select, shutil, subprocess, sys, time
 from pathlib import Path
@@ -93,6 +95,29 @@ def evaluate_cycle_markers(b1, b2, app='htop'):
 CYCLE_MARKER_KEYS = tuple(evaluate_cycle_markers('', '').keys())
 
 
+def evaluate_windows_markers(b1, b2):
+    """Only the ARM64 installer is required: emulating the x64 one too (FEX on TCG) takes very long."""
+    s1 = seg(b1, '===B1===', '===B1END===')
+    s2 = seg(b2, '===B2===', '===B2END===')
+    return {
+        'cycle_windows_installed': all(('[PASS] ' + t) in s1 for t in (
+            'Install the pinned 7-Zip arm64', 'The installed 7-Zip arm64 starts')),
+        'cycle_windows_survived': '[PASS] The installed 7-Zip arm64 still starts after the reboot' in s2,
+        'cycle_windows_removed': '[PASS] Removed the test Windows prefixes' in s2,
+    }
+
+
+def add_windows_files(image, directory):
+    """Copy the installers to where fz-accept looks for them on the stick."""
+    files = sorted(Path(directory).glob('*.exe'))
+    if not files:
+        raise SystemExit('FZ_WINDOWS_DIR has no .exe file: %s' % directory)
+    fs = str(image) + '@@1M'
+    subprocess.run(['mmd', '-i', fs, '-D', 's', '::/FroodzOS-addons', '::/FroodzOS-addons/windows-tests'], check=True)
+    for f in files:
+        subprocess.run(['mcopy', '-i', fs, '-o', str(f), '::/FroodzOS-addons/windows-tests/' + f.name], check=True)
+
+
 def qemu_cmd(online):
     cmd = ['qemu-system-aarch64', '-M', 'virt,gic-version=3', '-cpu', 'cortex-a53', '-accel', 'tcg', '-m', '3072',
            '-smp', os.environ.get('FZ_SMP', '2'), '-bios', str(FW), '-device', 'qemu-xhci',
@@ -158,21 +183,30 @@ def main():
     cfg = cfg.replace('set timeout=10', 'set timeout=1').replace(' kestrel_efilog=0', ' kestrel_efilog=0 console=ttyAMA0,115200 fz_persist=1')
     tcfg = B / 'grub.cfg.qemu-cycle'
     tcfg.write_text(cfg, encoding='utf-8', newline='\n')
+    windows = os.environ.get('FZ_WINDOWS_DIR', '')
     with PERSIST.open('wb') as f:
-        f.truncate(512 * 1024 * 1024)
+        f.truncate(int(os.environ.get('FZ_PERSIST_MB', '512')) * 1024 * 1024)
     subprocess.run(['mkfs.ext4', '-q', '-F', '-L', 'FROODZ_PERSIST', str(PERSIST)], check=True, capture_output=True)
     results = {}
     for label, cmds, end, online in (('b1', BOOT1, '===B1END===', True), ('b2', BOOT2, '===B2END===', False)):
         shutil.copyfile(IMG, TEST)  # a fresh root every boot: only the persistence disk carries state
         subprocess.run(['mcopy', '-i', str(TEST) + '@@1M', '-o', str(tcfg), '::/boot/grub/grub.cfg'], check=True)
+        if windows:
+            add_windows_files(TEST, windows)
         results[label] = run_boot(label, cmds, end, online, log_path)
         print(label, 'reason', results[label][1], 'seconds', results[label][2], flush=True)
     TEST.unlink(missing_ok=True)
     markers = evaluate_cycle_markers(results['b1'][0], results['b2'][0], APP)
+    required = list(CYCLE_MARKER_KEYS)
+    if windows:
+        extra = evaluate_windows_markers(results['b1'][0], results['b2'][0])
+        markers.update(extra)
+        required += list(extra)
     markers['panic'] = any('Kernel panic' in results[k][0] for k in results)
-    passed = all(markers[k] for k in CYCLE_MARKER_KEYS) and not markers['panic'] and results['b1'][1] == 'powered-off' and results['b2'][1] == 'powered-off'
+    passed = all(markers[k] for k in required) and not markers['panic'] and results['b1'][1] == 'powered-off' and results['b2'][1] == 'powered-off'
     summary = {'tag': tag, 'app': APP, 'seconds': {k: results[k][2] for k in results}, 'stop_reason': {k: results[k][1] for k in results},
-               'markers': markers, 'passed': passed, 'image_sha256': img_sha, 'hardware_validated': False,
+               'markers': markers, 'passed': passed, 'image_sha256': img_sha,
+               'ntsync_device': '[PASS] Windows synchronisation device' in results['b1'][0], 'hardware_validated': False,
                'scope': 'QEMU TCG virt, two boots of the real public image (grub.cfg test variant) with one persistent ext4 disk; boot 2 has no network card. No laptop behaviour is tested.'}
     res_path.write_text(json.dumps(summary, indent=2))
     print(json.dumps(summary, indent=2))

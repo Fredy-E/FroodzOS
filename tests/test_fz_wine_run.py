@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 OVERLAY = Path(__file__).resolve().parents[1] / "builder/public-image/rootfs-overlay"
 RUN = OVERLAY / "usr/local/bin/fz-wine-run"
@@ -378,6 +379,17 @@ class SharedBase(Fixture):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(boots, [])
         self.assertIn("--overlay-src %s " % base, runs[-1])
+
+    def test_new_windows_files_are_on_the_disk_before_they_count_as_ready(self):
+        mod = load()
+        base = str(self.top / "base" / "abc")
+        order = []
+        with mock.patch.object(mod, "boot_prefix", lambda *a: order.append("boot")), \
+                mock.patch.object(mod.os, "sync", lambda: order.append(("sync", os.path.exists(base + ".ready")))), \
+                mock.patch.object(mod.sys, "stderr"):
+            mod.make_base({}, base, str(self.home), {}, {}, os.devnull)
+        self.assertEqual(order, ["boot", ("sync", False)])
+        self.assertTrue(os.path.exists(base + ".ready"))
 
     def test_without_overlay_support_the_prefix_is_a_full_one(self):
         self.bwrap_ok(refuse_overlay=True)

@@ -315,6 +315,7 @@ def make_base(o, base, sandbox_home, env, penv, logpath):
         os.makedirs(base, mode=0o700)
         sys.stderr.write("fz-wine-run: setting up Windows for the first time; this happens once\n")
         boot_prefix(o, base, "bwrap", sandbox_home, [], env, penv, logpath)
+        os.sync()  # about 1 GB was just written: it must be on the disk before it counts as ready, and before a program starts
         open(base + ".ready", "w").close()
 
 
@@ -418,6 +419,7 @@ def main(argv):
             make_base(o, base, sandbox_home, env, penv, logpath)
         else:
             boot_prefix(o, prefix, sandbox, sandbox_home, appbind, env, penv, logpath)
+            os.sync()  # as for the shared base: a full prefix is on the disk before it counts as ready
         with open(marker, "w") as f:
             f.write("base %s\n" % key if base else "")
     lock = None
