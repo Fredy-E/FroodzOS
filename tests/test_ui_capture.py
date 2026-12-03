@@ -400,6 +400,39 @@ class LaptopLogFindings(unittest.TestCase):
         mod.maybe_event_shot({})
         self.assertEqual(calls, [])
 
+    def test_a_stop_ends_the_journal_backlog(self):
+        # the stick is mounted "sync": writing a backlog took longer than the unit's stop timeout
+        mod = load_module()
+        lines = "".join(json.dumps({"MESSAGE": "line %d" % n, "PRIORITY": "6"}) + os.linesep
+                        for n in range(50)).encode("ascii")
+        runs, written = [], []
+
+        def fake_run(cmd, stdout=None, **_kwargs):
+            runs.append(cmd)
+            stdout.write(lines)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        class Writer:
+            def write(self, record):
+                written.append(record)
+                if len(written) == 3:
+                    mod.STOP.set()
+
+        mod.subprocess.run, real = fake_run, mod.subprocess.run
+        self.addCleanup(setattr, mod.subprocess, "run", real)
+        with tempfile.TemporaryDirectory() as tmp:
+            mod.state_dir = lambda: tmp
+            cursor = os.path.join(tmp, "cursor")
+            self.assertEqual(mod._drain_file(Writer(), None, cursor, [], "user")[0], 3)
+            self.assertEqual(written[-1]["event"], "drain-stopped")
+            self.assertEqual(len(written), 4)
+            self.assertEqual(mod._drain_file(Writer(), None, cursor, [], "sddm"), (0, False))
+            self.assertEqual(len(runs), 1)
+
+    def test_seat_lookup_debug_noise_is_recognised(self):
+        mod = load_module()
+        self.assertIsNotNone(mod.QT_FRAME_NOISE.match('core pointer ambiguous for seat "seat0"'))
+
     def test_unit_treats_sigterm_as_success(self):
         text = SERVICE.read_text(encoding="utf-8")
         self.assertIn("SuccessExitStatus=143", text)
