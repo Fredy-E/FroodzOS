@@ -175,6 +175,45 @@ class Parsers(unittest.TestCase):
         self.assertEqual(MOD.desktop_exec_commands(text), ["/opt/My App/bin/run", "fz-open"])
         self.assertEqual(MOD.desktop_exec_commands(""), [])
 
+    def test_successful_open_count_ignores_broken_lines_and_acceptance_files(self):
+        text = "\n".join([
+            "not json",
+            json.dumps({"path": "/home/live/note.txt", "rc": 0}),
+            json.dumps({"path": "/tmp/fz-accept-abc/sample.zip", "rc": 0}),
+            json.dumps({"path": "/home/live/photo.jpg", "rc": 1}),
+            json.dumps({"rc": 0}),
+            json.dumps({"path": "/home/live/deb", "rc": 0}),
+            "{broken",
+        ])
+        self.assertEqual(MOD.successful_opens(text), 2)
+        self.assertEqual(MOD.successful_opens(""), 0)
+
+    def test_open_anything_log_evidence_answers_without_asking(self):
+        from unittest import mock
+        MOD.RESULTS.clear()
+        self.addCleanup(MOD.RESULTS.clear)
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d, "home")
+            (home / ".local/state/fz-open").mkdir(parents=True)
+            (home / ".local/state/fz-open/runs.jsonl").write_text(
+                '{"path": "/home/live/a.txt", "rc": 0}\nbroken\n{"path": "/home/live/b.zip", "rc": 0}\n',
+                encoding="utf-8")
+            cmdline = Path(d, "cmdline")
+            cmdline.write_text("quiet splash\n")
+            asked = []
+            fake_stdin = mock.Mock()
+            fake_stdin.isatty.return_value = True
+            with mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}), \
+                    mock.patch.object(MOD, "CMDLINE", str(cmdline)), \
+                    mock.patch.object(MOD.sys, "stdin", fake_stdin), \
+                    mock.patch("builtins.input", lambda prompt="": asked.append(prompt) or "y"), \
+                    mock.patch.object(MOD, "sh", lambda *a, **k: (0, "")):
+                MOD.ask(True, True)
+        result = [r for r in MOD.RESULTS if r["id"] == "human-open-anything"][0]
+        self.assertEqual(result["status"], "pass")
+        self.assertEqual(result["detail"], "confirmed from fz-open's log: 2 successful opens")
+        self.assertFalse([p for p in asked if "Open Anything" in p])
+
     def test_open_anything_question_takes_the_label_from_the_service_menu(self):
         from unittest import mock
         with tempfile.TemporaryDirectory() as d:
@@ -287,6 +326,7 @@ class Parsers(unittest.TestCase):
             asked, commands = [], []
             with self.subTest(full=full), mock.patch("builtins.input", lambda prompt="": asked.append(prompt) or "y"), \
                     mock.patch.object(MOD.sys, "stdin", fake_stdin), \
+                    mock.patch.object(MOD, "OPEN_RUNS", ""), \
                     mock.patch.object(MOD, "sh", lambda cmd, *a, **k: commands.append(cmd) or (0, "")):
                 MOD.ask(True, full)
                 self.assertFalse([p for p in asked if "Front Left" in p or "Sound:" in p])
@@ -310,7 +350,8 @@ class Parsers(unittest.TestCase):
             cmdline.write_text("BOOT_IMAGE=froodzos module_blacklist=foo,dispcc_x1e80100 bar\n")
             with mock.patch.object(MOD, "CMDLINE", str(cmdline)), \
                     mock.patch("builtins.input", lambda prompt="": asked.append(prompt) or "y"), \
-                    mock.patch.object(MOD.sys, "stdin", fake_stdin), mock.patch.object(MOD, "sh", lambda *a, **k: (0, "")):
+                    mock.patch.object(MOD.sys, "stdin", fake_stdin), mock.patch.object(MOD, "OPEN_RUNS", ""), \
+                    mock.patch.object(MOD, "sh", lambda *a, **k: (0, "")):
                 MOD.ask(True, True)
         self.assertEqual(len(asked), 4)
         self.assertFalse([p for p in asked if "External display" in p])
@@ -335,7 +376,8 @@ class Parsers(unittest.TestCase):
             cmdline.write_text("quiet splash\n")
             with mock.patch.object(MOD, "CMDLINE", str(cmdline)), \
                     mock.patch("builtins.input", answer), \
-                    mock.patch.object(MOD.sys, "stdin", fake_stdin), mock.patch.object(MOD, "sh", lambda *a, **k: (0, "")):
+                    mock.patch.object(MOD.sys, "stdin", fake_stdin), mock.patch.object(MOD, "OPEN_RUNS", ""), \
+                    mock.patch.object(MOD, "sh", lambda *a, **k: (0, "")):
                 MOD.ask(True, True)
         external = [r for r in MOD.RESULTS if r["id"] == "human-external"][0]
         self.assertEqual(external["status"], "info")
@@ -357,7 +399,8 @@ class Parsers(unittest.TestCase):
             cmdline.write_text("quiet splash\n")
             with mock.patch.object(MOD, "CMDLINE", str(cmdline)), \
                     mock.patch("builtins.input", answer), \
-                    mock.patch.object(MOD.sys, "stdin", fake_stdin), mock.patch.object(MOD, "sh", lambda *a, **k: (0, "")):
+                    mock.patch.object(MOD.sys, "stdin", fake_stdin), mock.patch.object(MOD, "OPEN_RUNS", ""), \
+                    mock.patch.object(MOD, "sh", lambda *a, **k: (0, "")):
                 MOD.ask(True, True)
         touchpad = [r for r in MOD.RESULTS if r["id"] == "human-touchpad"][0]
         self.assertEqual(touchpad["status"], "fail")
@@ -410,6 +453,145 @@ class ShellHelper(unittest.TestCase):
 
     def test_normal_output_and_exit_code(self):
         self.assertEqual(MOD.sh("echo hi; echo err >&2; exit 3"), (3, "hi\nerr"))
+
+
+@unittest.skipIf(sys.platform == "win32", "needs a POSIX shell for the fake fz-wine-run")
+class WindowsPrograms(unittest.TestCase):
+    def setUp(self):
+        MOD.RESULTS.clear()
+        self.addCleanup(MOD.RESULTS.clear)
+
+    def fake_wine_run(self, directory):
+        script = Path(directory, "fz-wine-run")
+        script.write_text(
+            "#!/bin/sh\n"
+            "if [ -n \"$FZ_TEST_MARKER\" ]; then echo called >> \"$FZ_TEST_MARKER\"; fi\n"
+            "if [ \"$1\" = \"--dry-run\" ]; then\n"
+            "  echo 'warning: the prefix follows' >&2\n"
+            "  printf '{\"prefix\": \"%s\"}\\n' \"$FZ_TEST_PREFIX\"\n"
+            "  exit 0\n"
+            "fi\n"
+            "last=\"\"\n"
+            "for arg in \"$@\"; do last=\"$arg\"; done\n"
+            "if [ \"$last\" = \"/S\" ]; then\n"
+            "  mkdir -p \"$FZ_TEST_PREFIX/drive_c/Program Files/7-Zip\"\n"
+            "  : > \"$FZ_TEST_PREFIX/drive_c/Program Files/7-Zip/7z.exe\"\n"
+            "fi\n"
+            "exit 0\n", encoding="utf-8")
+        script.chmod(0o755)
+
+    def env(self, home, bindir, prefix=""):
+        values = {"HOME": str(home), "USERPROFILE": str(home),
+                  "PATH": str(bindir) + os.pathsep + os.environ.get("PATH", "")}
+        if prefix:
+            values["FZ_TEST_PREFIX"] = prefix
+        return values
+
+    def test_installer_with_a_wrong_hash_is_never_run(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            home, bindir, folder = Path(d, "home"), Path(d, "bin"), Path(d, "windows")
+            for path in (home, bindir, folder):
+                path.mkdir()
+            source = folder / "7z2606-arm64.exe"
+            source.write_bytes(b"not the pinned installer")
+            marker = Path(d, "called")
+            self.fake_wine_run(bindir)
+            env = self.env(home, bindir, str(home / ".local/share/fz-wine/prefixes/7z2606-arm64"))
+            env["FZ_TEST_MARKER"] = str(marker)
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(MOD, "WINDOWS_INSTALLERS", (("arm64", source.name, "0" * 64),)):
+                found = MOD.stage1_windows(str(folder))
+        self.assertEqual(found, [])
+        self.assertFalse(marker.exists())
+        result = [r for r in MOD.RESULTS if r["id"] == "windows-install-arm64"][0]
+        self.assertEqual(result["status"], "fail")
+        self.assertIn("not run", result["detail"])
+
+    def test_successful_install_is_saved_in_state(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            home, bindir, folder = Path(d, "home"), Path(d, "bin"), Path(d, "windows")
+            for path in (home, bindir, folder):
+                path.mkdir()
+            source = folder / "7z2606-arm64.exe"
+            source.write_bytes(b"pinned installer")
+            digest = MOD.sha256_file(str(source))
+            prefix = str(home / ".local/share/fz-wine/prefixes/7z2606-arm64")
+            self.fake_wine_run(bindir)
+            with mock.patch.dict(os.environ, self.env(home, bindir, prefix)), \
+                    mock.patch.object(MOD, "WINDOWS_INSTALLERS", (("arm64", source.name, digest),)), \
+                    mock.patch.object(MOD, "PERSIST", str(Path(d, "persist"))):
+                found = MOD.stage1_windows(str(folder))
+                MOD.save_state(MOD.stage1_state("htop", None, windows=found))
+                saved = MOD.load_state()
+        exe = str(Path(prefix, "drive_c/Program Files/7-Zip/7z.exe"))
+        self.assertEqual(found, [{"arch": "arm64", "exe": exe, "prefix": prefix}])
+        self.assertEqual(saved["windows"], found)
+        statuses = {r["id"]: r["status"] for r in MOD.RESULTS}
+        self.assertEqual(statuses["windows-install-arm64"], "pass")
+        self.assertEqual(statuses["windows-run-arm64"], "pass")
+
+    def test_stage2_passes_and_cleans_only_the_test_prefix(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            home, bindir = Path(d, "home"), Path(d, "bin")
+            for path in (home, bindir):
+                path.mkdir()
+            fz = home / ".local/share/fz-wine"
+            prefix = fz / "prefixes/7z2606-arm64"
+            exe = prefix / "drive_c/Program Files/7-Zip/7z.exe"
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(b"MZ")
+            Path(str(prefix) + ".ready").write_text("")
+            Path(str(prefix) + ".lock").write_text("")
+            work = fz / "work/7z2606-arm64/work"
+            work.mkdir(parents=True)
+            (work / "stuck").write_text("x")
+            os.chmod(work, 0)
+            base = fz / "base"
+            base.mkdir()
+            (base / "keep").write_text("keep")
+            cache = home / ".cache/fz-accept-windows"
+            (cache / "arm64").mkdir(parents=True)
+            self.fake_wine_run(bindir)
+            state = {"windows": [{"arch": "arm64", "exe": str(exe), "prefix": str(prefix)}]}
+            with mock.patch.dict(os.environ, self.env(home, bindir, str(prefix))), \
+                    mock.patch.object(MOD, "PERSIST", str(Path(d, "persist"))):
+                MOD.stage2_windows(state)
+                self.assertFalse(prefix.exists())
+                self.assertFalse(Path(str(prefix) + ".ready").exists())
+                self.assertFalse(Path(str(prefix) + ".lock").exists())
+                self.assertFalse((fz / "work/7z2606-arm64").exists())
+                self.assertFalse(cache.exists())
+                self.assertEqual((base / "keep").read_text(), "keep")
+        statuses = {r["id"]: r["status"] for r in MOD.RESULTS}
+        self.assertEqual(statuses["windows-survived-arm64"], "pass")
+        self.assertEqual(statuses["windows-cleanup"], "pass")
+        self.assertIsNone(state["windows"])
+
+    def test_cleanup_refuses_a_prefix_outside_the_prefixes_folder(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            home, bindir = Path(d, "home"), Path(d, "bin")
+            for path in (home, bindir):
+                path.mkdir()
+            fz = home / ".local/share/fz-wine"
+            base = fz / "base"
+            base.mkdir(parents=True)
+            (base / "keep").write_text("keep")
+            exe = base / "7z.exe"
+            exe.write_bytes(b"MZ")
+            self.fake_wine_run(bindir)
+            state = {"windows": [{"arch": "x64", "exe": str(exe), "prefix": str(base)}]}
+            with mock.patch.dict(os.environ, self.env(home, bindir, str(base))), \
+                    mock.patch.object(MOD, "PERSIST", str(Path(d, "persist"))):
+                MOD.stage2_windows(state)
+                self.assertTrue((base / "keep").exists())
+        cleanup = [r for r in MOD.RESULTS if r["id"] == "windows-cleanup"][0]
+        self.assertEqual(cleanup["status"], "fail")
+        self.assertIn("outside", cleanup["detail"])
+        self.assertIsNone(state["windows"])
 
 
 @unittest.skipIf(sys.platform == "win32", "needs a POSIX host")
