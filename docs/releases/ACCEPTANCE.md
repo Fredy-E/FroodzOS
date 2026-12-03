@@ -3,11 +3,14 @@
 `fz-accept` is the single command that produces the laptop evidence the promotion gates ask for (`POLICY.md`, gates 2 and 3). The owner
 boots one menu entry, runs it, shuts down, boots the **same** entry again and runs it once more. Both runs write a report to the stick
 (`Logs/boot-<id>/accept-stage<N>-<time>.json` and `.txt`, readable from Windows) and to the persistent partition. Nothing is installed or
-changed except through `fz-app`, and no setting of the machine is touched.
+changed except through `fz-app` and, from source after `0.2.0-alpha.2`, the pinned Windows test programs described below; no setting
+of the machine is touched.
 
 ```
 fz-accept            # first boot: checks and installs (no questions); second boot: restore checks
 fz-accept --no-flatpak --no-prompts   # automatic checks only (used by the emulator test)
+fz-accept --no-windows                # leave out the Windows test programs
+fz-accept --windows-dir DIR           # take the test installers from DIR
 ```
 
 It also exists in the application menu as "FroodzOS acceptance test". Run it as the normal user (a plain `fz-accept` in Konsole); if it is started as root it hands over to the desktop user by itself.
@@ -26,10 +29,27 @@ It also exists in the application menu as "FroodzOS acceptance test". Run it as 
 | `fz-open` classifies a zip, a text file and a Windows program; Wine prints its version; the eight Microsoft 365 launchers exist | main goal | laptop |
 | with `--full` only, five questions a person can answer: desktop usable, touchpad buttons right, brightness keys, external display, the Open Anything click | 2 | laptop (answers are recorded as given; "skip" is never counted as a pass) |
 
+## Windows test programs and the Open Anything log (in source after `0.2.0-alpha.2`)
+
+The owner puts the official 7-Zip 26.06 installers `7z2606-arm64.exe` and `7z2606-x64.exe` (not shipped in the image or this repository)
+in `FroodzOS-addons/windows-tests/` on the stick; `--windows-dir` or `FZ_ACCEPT_WINDOWS_DIR` names another folder. Without a file the
+check is skipped; a file whose SHA-256 differs from the one pinned in `fz-accept` is **not run** and fails.
+
+| Stage | What is checked |
+|---|---|
+| 1 | each installer is copied to a private folder under `~/.cache`, installed with `fz-wine-run ... /S`, and the installed program starts in the installer's prefix |
+| 2 | the installed programs still start after the reboot; then only the test prefixes (`7z2606-*`) and the test cache are removed (the shared Windows base stays) |
+
+A new report line says whether `/dev/ntsync` exists (information only). The Open Anything click question counts as passed without being
+asked when `fz-open`'s own run log (`~/.local/state/fz-open/runs.jsonl`) already shows a Dolphin click.
+
+Run so far only in the builder copy of the system (both stages in one session, no reboot, not the laptop, not the emulator): 9 passes,
+no failure, one information line (no `/dev/ntsync` there).
+
 ## What it cannot show
 
 - Safe shutdown is proven by the second boot not asking for a file-system check and by the stick logs of the first boot ending cleanly; read both from `Logs/`.
-- Suspend and Wi-Fi after resume (suspend is disabled in this image), USB-C display (only recorded if the owner has a screen to plug in), GPU acceleration, a real Windows program, signing in to Microsoft 365: these stay in the release notes as untested until someone tests them.
+- Suspend and Wi-Fi after resume (suspend is disabled in this image), USB-C display (only recorded if the owner has a screen to plug in), GPU acceleration, a real Windows program beyond the pinned test installers, signing in to Microsoft 365: these stay in the release notes as untested until someone tests them.
 - Gate 6 (owner authorisation) and the signing and rights gates are not part of this tool.
 - Which of these a 0.1 alpha would claim, call experimental or leave out is proposed in [SUPPORT-MATRIX-0.1.md](SUPPORT-MATRIX-0.1.md).
 

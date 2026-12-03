@@ -21,12 +21,44 @@ Microsoft retired its native Teams for Linux in December 2022 and offers the Tea
 
 ## KVM / Windows VM (route 6)
 Our own laptop log (every boot): `kvm [1]: HYP mode not available`, `gunyah-hyp@80000000` reserved, `Broken CNTVOFF_EL2`. Linux starts at **EL1** under Qualcomm's Gunyah hypervisor, so `/dev/kvm` cannot exist today.
-Research (unverified for this exact model): the only known way into EL2 is Microsoft Secure Launch through the community tools `slbounce` plus a `tcblaunch.exe` read from the laptop's own Windows partition, then an `-el2` device tree. It has worked on sibling X1E/X1P laptops, not yet shown on the 83N3, and it needs Secure Boot off and a USB-stick-only boot chain. It is therefore an **experiment, not a feature**: nothing here changes firmware, BCD or the internal disk.
+Research (unverified for this exact model): the only known way into EL2 is Microsoft Secure Launch through the community tools `slbounce` plus a `tcblaunch.exe` read from the laptop's own Windows partition, then an `-el2` device tree. It has worked on sibling X1E/X1P laptops; we have not tried it on the 83N3, and it needs Secure Boot off and a USB-stick-only boot chain. It is therefore an **experiment, not a feature**: nothing here changes firmware, BCD or the internal disk. A Windows guest would also need tens of gigabytes of free space and may need its own Windows licence, and we know of no 3D acceleration for it.
+
+## Running Windows programs without Wine
+We found no usable way to run a Windows program directly on Linux for ARM64 (research 2026-12-03: the loaders without Wine that we found are x86-64 prototypes or unverified). A Windows program needs Windows' own interfaces, so the choices are Wine, a real Windows in a virtual machine (above), or restarting into the Windows already on the laptop.
+
+Wine is not an emulator for ARM64 programs: their code runs directly on the processor.
+
+## Speed (measured 2026-12-03)
+Same laptop processor (Snapdragon X1-26-100), but Wine measured in a build-machine copy of the `0.2.0-alpha.2` system under WSL2, **not** the laptop booted from the stick. 7-Zip benchmark, one thread, higher is better:
+
+| Test | Real Windows, ARM64 program | Wine, the same ARM64 program | Wine + FEX, x64 program |
+|---|---|---|---|
+| CRC32 (processor only, buffers to 1 MB) | 7591 | 7553 | not measured |
+| SHA-256 (processor only, buffers to 1 MB) | 2054 | 2051 | not measured |
+| LZMA compression (memory heavy, 4 MB dictionary) | 6053 to 6211 | 4168 to 4603 | 3480 |
+
+So processor-bound work runs at full speed and memory-heavy work was about a quarter to a third slower; why is not established. Screen drawing is done by the processor (no GPU driver yet), which this table does not measure.
 
 ## Safety rules of `fz-wine-run`
 **These rules apply from `0.2.0-alpha.2` on. Released images up to `0.2.0-alpha.1` do not follow all of them:** there, a Windows program can read the persistent home on a keep-files boot and reach the desktop's D-Bus session bus. Use `0.2.0-alpha.2` or newer.
 
-Never as root; never auto-run (a file in a Downloads folder is refused without confirmation; the file manager entry always asks); one Wine prefix per program under `~/.local/share/fz-wine/prefixes`, with the ready marker as the sibling `<prefix>.ready` (the old in-prefix `.fz-prefix-ok` is ignored); bubblewrap sandbox (`--unshare-all`; `/home`, `/tmp`, `/run`, `/mnt` and `/media` are replaced by empty tmpfs mounts, so the persistent home is hidden too; only the prefix, the private Wine home, the program location read-only, `/dev/dri`, `/dev/shm`, `/tmp/.X11-unix`, the Wayland and PulseAudio sockets, `XAUTHORITY` and, when networking is shared, the real `/etc/resolv.conf` are bound back; a program lying directly in the home folder, in `/tmp` or in a folder above the home folder is bound as the file alone, with a warning; the log folder is never bound); prefix setup (`wine wineboot -i`) runs inside the same sandbox and every Wine command waits for `wineserver -w`, so registry changes are saved before the sandbox ends; no `binfmt_misc` rule for PE files; Mono/Gecko are never shipped (Wine offers to download them only with `--install-addons`); every run leaves a log in `~/.local/state/fz-wine/logs` and one line in `runs.jsonl`.
+Never as root; never auto-run (a file in a Downloads folder is refused without confirmation; the file manager entry always asks); one Wine prefix per program under `~/.local/share/fz-wine/prefixes` (installed programs share their installer's; see "Start-up" for what is shared between prefixes from source after `0.2.0-alpha.2`), with the ready marker as the sibling `<prefix>.ready` (the old in-prefix `.fz-prefix-ok` is ignored); bubblewrap sandbox (`--unshare-all`; `/home`, `/tmp`, `/run`, `/mnt` and `/media` are replaced by empty tmpfs mounts, so the persistent home is hidden too; only the prefix, the private Wine home, the program location read-only, `/dev/dri`, `/dev/shm`, `/tmp/.X11-unix`, the Wayland and PulseAudio sockets, `XAUTHORITY` and, when networking is shared, the real `/etc/resolv.conf` are bound back; a program lying directly in the home folder, in `/tmp` or in a folder above the home folder is bound as the file alone, with a warning; the log folder is never bound); prefix setup (`wine wineboot -i`) runs inside the same sandbox and every Wine command waits for `wineserver -w`, so registry changes are saved before the sandbox ends; no `binfmt_misc` rule for PE files; Mono/Gecko are never shipped (Wine offers to download them only with `--install-addons`); every run leaves a log in `~/.local/state/fz-wine/logs` and one line in `runs.jsonl`.
+
+## Start-up (in source after `0.2.0-alpha.2`, not in a released image yet)
+In the sandbox a new program no longer gets a full copy of the Windows files. One shared base is made once per Wine build under `~/.local/share/fz-wine/base`, mounted read-only beneath each program's prefix, and the prefix keeps only that program's changes (overlayfs through bubblewrap). Where the home folder cannot carry an overlay (a boot without kept files), a full prefix is made as before. Prefixes made by earlier releases keep working unchanged.
+
+- A program installed into a prefix (it lies in that prefix's `drive_c`) now runs in that prefix, so it keeps what its installer wrote to the registry.
+- A program with a shared base can run **once at a time**, together with anything installed with it: a second start is refused with a message.
+- Wine's server now leaves with its last program (it lingered three seconds), and the sandbox passes `/dev/ntsync` (the kernel's Windows synchronisation objects) to Wine. The speed effect of the latter is not measured.
+
+Measured in the builder copy described above (the shared base on a disk home):
+
+| | `0.2.0-alpha.2` launcher | New launcher |
+|---|---|---|
+| First Windows program ever (cold cache, one run each) | 66 s | 53 s (the shared base is made then) |
+| A further new program | about 23 s and 943 MB | 2.3 s and about 10 MB (that run also installed 7-Zip) |
+| Starting a program that is set up | 4.3 s | 0.6 to 0.9 s |
+| An installed program | a new prefix of its own (about 23 s) | 0.6 s, in the installer's prefix |
 
 ## Build recipe (reproducible)
 Run in the aarch64 builder (the script is `builder/public-image/build-wine.sh`):

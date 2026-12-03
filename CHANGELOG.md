@@ -8,6 +8,17 @@ namespaces and never mean a product release. Dates are record dates, not release
 
 Status: **`v0.2.0-alpha.2` Chaffee, a security update of the second alpha, released 2026-12-03 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.2.0-alpha.1`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
+### Windows programs (towards 0.3 Hellcat; in source, not in a released image yet)
+- Programs start much faster: in the sandbox, one shared base per Wine build holds the Windows files and each program's
+  prefix keeps only its own changes. Measured in the builder (not on the laptop): a further new program 2.3 s and about
+  10 MB, before about 23 s and 943 MB; starting a set-up program 0.6 to 0.9 s, before 4.3 s.
+- A program installed into a prefix now runs in that prefix and keeps what its installer wrote to the registry.
+- A program with a shared base can run once at a time; a second start is refused with a message.
+- The sandbox passes `/dev/ntsync` to Wine (speed effect not measured).
+- `fz-accept` now installs and runs pinned Windows test programs, checks them again after the restart and removes them,
+  and passes the Open Anything check from its run log.
+- Documents: measured Windows-program speed and what "without Wine" can and cannot mean (`docs/releases/WINDOWS-PROGRAMS.md`).
+
 ### Documents (after 0.2.0-alpha.2)
 - Security timing decided by the owner: basic security at 0.9 to 1.0, advanced security at 1.5 and later (`docs/releases/ROADMAP.md`).
 - Warning added: **"keep files" (`fz_persist=1`) trusts any attached partition labelled `FROODZ_PERSIST`**; every image with

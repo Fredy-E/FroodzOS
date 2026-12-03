@@ -4,23 +4,29 @@
 
 Run it twice with the same boot menu entry (it detects the stage by itself):
   1st run (stage 1): automatic checks (boot health, persistence, network, power, devices, Open Anything, Windows layer),
-                     installs an Arch package (and optionally a Flatpak) and a tiny test AppImage with fz-app, and writes
-                     the report. With --full it also asks the questions only a human can answer.
+                     installs an Arch package (and optionally a Flatpak), a tiny test AppImage with fz-app and, in a
+                     persistent session, the pinned 7-Zip Windows programs with fz-wine-run, and writes the report.
+                     With --full it also asks the questions only a human can answer.
                      Then shut down normally and boot the same entry again.
-  2nd run (stage 2): checks that the apps, the test AppImage and the home marker survived the reboot, that Wi-Fi came back
-                     by itself and that the system is as healthy as before, and writes the final report.
+  2nd run (stage 2): checks that the apps, the test AppImage, the installed Windows programs and the home marker survived
+                     the reboot, that Wi-Fi came back by itself and that the system is as healthy as before, and writes the
+                     final report. It also removes the Windows test prefixes and their download cache.
 Reports go to the current boot's Logs folder on the stick (read them from Windows) and to the persistent partition.
 
-  fz-accept [--no-prompts] [--no-flatpak] [--flatpak-app ID] [--app NAME] [--stage1|--stage2] [--full] [--report-dir DIR]
+  fz-accept [--no-prompts] [--no-flatpak] [--no-windows] [--windows-dir DIR] [--flatpak-app ID] [--app NAME]
+            [--stage1|--stage2] [--full] [--report-dir DIR]
   By default no question is asked: what the questions cover was confirmed on earlier boots. --full asks all five, except the
-  external-display question when its driver is blacklisted on the kernel command line. There is no sound test.
+  external-display question when its driver is blacklisted on the kernel command line. There is no sound test. The Open
+  Anything question is answered from fz-open's own log when that log already shows a successful open.
 
 Exit code 0: nothing failed (skipped and informational lines do not fail). 1: at least one check failed.
-It never changes a setting of the machine; it installs only through fz-app and writes only below the paths named above.
+It never changes a setting of the machine; it installs only through fz-app and fz-wine-run and writes only below the
+paths named above.
 """
 import argparse
 import datetime
 import glob
+import hashlib
 import json
 import os
 import re
@@ -45,6 +51,15 @@ APPIMAGE_STEM = "fz-accept-test"
 APPIMAGE_SOURCE = "/usr/bin/true"
 SERVICE_MENU_DESKTOP = "/usr/share/kio/servicemenus/fz-open-anything.desktop"
 LAUNCHER_DESKTOP = "/usr/share/applications/fz-open-anything.desktop"
+OPEN_RUNS = "~/.local/state/fz-open/runs.jsonl"
+WINDOWS_INSTALLERS = (
+    ("arm64", "7z2606-arm64.exe", "036a00d478ef81f4b4b85fb37b0f934d558341f3f51aa7d36d2a26454740e625"),
+    ("x64", "7z2606-x64.exe", "9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec"),
+)
+WINDOWS_INSTALLED = "drive_c/Program Files/7-Zip/7z.exe"
+WINDOWS_CACHE = "~/.cache/fz-accept-windows"
+WINDOWS_PREFIXES = "~/.local/share/fz-wine/prefixes"
+WINDOWS_WORK = "~/.local/share/fz-wine/work"
 
 RESULTS = []
 
@@ -215,6 +230,49 @@ def desktop_action_name(text):
         elif in_action and line.startswith("Name="):
             return line.split("=", 1)[1].strip()
     return ""
+
+
+def sha256_file(path):
+    """SHA-256 of a file, read in blocks so a large installer does not sit in memory."""
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def wine_prefix(text):
+    """The prefix from `fz-wine-run --dry-run`: the JSON line, ignoring any stderr text mixed into the output."""
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and isinstance(data.get("prefix"), str) and data["prefix"]:
+            return data["prefix"]
+    return ""
+
+
+def successful_opens(text):
+    """Count rc=0 entries in fz-open's JSON-lines run log, ignoring missing fields and broken lines."""
+    count = 0
+    for line in (text or "").splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and entry.get("rc") == 0 and isinstance(entry.get("path"), str) \
+                and "fz-accept-" not in entry["path"]:
+            count += 1
+    return count
+
+
+def windows_dir(override=""):
+    """Where the pinned Windows test installers are: the option, the environment, else the boot medium."""
+    return override or os.environ.get("FZ_ACCEPT_WINDOWS_DIR") or os.path.join(BOOTMNT, "FroodzOS-addons", "windows-tests")
 
 
 def open_anything_question():
@@ -409,6 +467,9 @@ def check_open_anything_desktops():
 def check_windows_layer():
     rc, v = sh("/opt/wine/bin/wine --version", 120)
     add("wine", "Wine starts and prints its version", PASS if v.startswith("wine-") else FAIL, v[-120:])
+    ntsync = os.path.exists("/dev/ntsync")
+    add("ntsync", "Windows synchronisation device (/dev/ntsync)", PASS if ntsync else INFO,
+        "kernel Windows synchronisation device present" if ntsync else "no /dev/ntsync")
     rc, w = sh("fz-webapp --list | wc -l")
     add("webapps", "Microsoft 365 web-app launchers listed", PASS if w.strip() == "8" else FAIL, "%s launchers" % w.strip())
 
@@ -469,6 +530,61 @@ def stage1_appimage():
     add("appimage-copy", "The test AppImage copy is executable", PASS if copy_ok else FAIL, dest)
     add("appimage-menu", "The test AppImage menu entry exists", PASS if menu_ok else FAIL, desk)
     return {"file": dest, "desktop": desk} if rc == 0 else None
+
+
+def stage1_windows(directory, no_windows=False):
+    """Install the pinned 7-Zip test programs with fz-wine-run and remember the prefixes that start afterwards."""
+    if no_windows:
+        add("windows-install", "Install the test Windows programs with fz-wine-run", SKIP, "skipped (--no-windows)")
+        return None
+    installed = []
+    for arch, name, want in WINDOWS_INSTALLERS:
+        cid = "windows-install-" + arch
+        title = "Install the pinned 7-Zip %s with fz-wine-run" % arch
+        source = os.path.join(directory, name)
+        if not os.path.isfile(source):
+            add(cid, title, SKIP, "not found in the Windows-tests folder %s" % directory)
+            continue
+        try:
+            digest = sha256_file(source)
+        except OSError as exc:
+            add(cid, title, FAIL, "could not read %s: %s" % (source, exc))
+            continue
+        if digest.lower() != want.lower():
+            add(cid, title, FAIL, "SHA-256 %s does not match the pinned %s: not run" % (digest, want))
+            continue
+        cache = os.path.expanduser(os.path.join(WINDOWS_CACHE, arch))
+        copy = os.path.join(cache, name)
+        try:
+            os.makedirs(cache, mode=0o700, exist_ok=True)
+            os.chmod(os.path.dirname(cache), 0o700)
+            os.chmod(cache, 0o700)
+            shutil.copy2(source, copy)
+        except OSError as exc:
+            add(cid, title, FAIL, "could not copy the installer to %s: %s" % (copy, exc))
+            continue
+        started = time.monotonic()
+        rc, _ = sh("fz-wine-run --no-gui %s /S" % shlex.quote(copy), 900)
+        secs = int(time.monotonic() - started)
+        _, dry = sh("fz-wine-run --dry-run --no-gui %s" % shlex.quote(copy), 120)
+        prefix = wine_prefix(dry)
+        exe = os.path.join(prefix, WINDOWS_INSTALLED) if prefix else ""
+        ok = rc == 0 and bool(exe) and os.path.isfile(exe)
+        add(cid, title, PASS if ok else FAIL,
+            "%d s; installer exit %s; installed program %s" % (secs, rc, exe or "not found"))
+        if not ok:
+            continue
+        started = time.monotonic()
+        rc, _ = sh("fz-wine-run --no-gui %s i" % shlex.quote(exe), 900)
+        secs = int(time.monotonic() - started)
+        _, dry = sh("fz-wine-run --dry-run --no-gui %s" % shlex.quote(exe), 120)
+        same = bool(prefix) and wine_prefix(dry) == prefix
+        add("windows-run-" + arch, "The installed 7-Zip %s starts with fz-wine-run" % arch,
+            PASS if rc == 0 and same else FAIL,
+            "%d s; exit %s; dry-run prefix %s" % (secs, rc, "same" if same else "different or missing"))
+        if rc == 0 and same:
+            installed.append({"arch": arch, "exe": exe, "prefix": prefix})
+    return installed
 
 
 def finish_flatpak(flat):
@@ -558,6 +674,89 @@ def stage2_appimage(state):
     state["appimage"] = None  # a repeated stage 2 skips instead of looking for the files it just removed
 
 
+def remove_path(path):
+    """Remove a file or tree; a wine work folder can be mode 000, so make the tree writable before rmtree."""
+    if not os.path.lexists(path):
+        return
+    if not os.path.isdir(path) or os.path.islink(path):
+        os.remove(path)
+        return
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+    for root, dirs, _files in os.walk(path):
+        for name in dirs:
+            child = os.path.join(root, name)
+            if os.path.islink(child):
+                continue
+            try:
+                os.chmod(child, 0o700)
+            except OSError:
+                pass
+    shutil.rmtree(path)
+
+
+def cleanup_windows(entries):
+    """Remove only test prefixes below ~/.local/share/fz-wine/prefixes, their work folders and the download cache."""
+    prefixes = os.path.normpath(os.path.expanduser(WINDOWS_PREFIXES))
+    work = os.path.expanduser(WINDOWS_WORK)
+    cache = os.path.expanduser(WINDOWS_CACHE)
+    problems = []
+    for entry in entries:
+        raw = str(entry.get("prefix") or "")
+        if not raw:
+            problems.append("a saved entry has no prefix: not removed")
+            continue
+        prefix = os.path.normpath(os.path.expanduser(raw))
+        base = os.path.basename(prefix)
+        if os.path.dirname(prefix) != prefixes:
+            problems.append("%s is outside %s: not removed" % (prefix, prefixes))
+            continue
+        if not base.startswith("7z2606-"):
+            problems.append("%s is not a test prefix: not removed" % prefix)
+            continue
+        for path in (prefix, prefix + ".ready", prefix + ".lock", os.path.join(work, base)):
+            try:
+                remove_path(path)
+            except OSError as exc:
+                problems.append("%s: %s" % (path, exc))
+    try:
+        remove_path(cache)
+    except OSError as exc:
+        problems.append("%s: %s" % (cache, exc))
+    return problems
+
+
+def stage2_windows(state, no_windows=False):
+    """Check the installed Windows programs after the reboot, then remove only the test prefixes and their cache."""
+    entries = [entry for entry in (state.get("windows") or []) if isinstance(entry, dict)]
+    if no_windows:
+        add("windows-survived", "The installed Windows programs still start after the reboot", SKIP,
+            "skipped (--no-windows)")
+    elif not entries:
+        add("windows-survived", "The installed Windows programs still start after the reboot", SKIP,
+            "stage 1 did not install a Windows test program, or stage 2 already removed it")
+    else:
+        for entry in entries:
+            arch = str(entry.get("arch") or "?")
+            exe = str(entry.get("exe") or "")
+            exists = bool(exe) and os.path.isfile(exe)
+            started = time.monotonic()
+            rc = 127
+            if exists:
+                rc, _ = sh("fz-wine-run --no-gui %s i" % shlex.quote(exe), 900)
+            secs = int(time.monotonic() - started)
+            add("windows-survived-" + arch, "The installed 7-Zip %s still starts after the reboot" % arch,
+                PASS if exists and rc == 0 else FAIL,
+                "%d s; exit %s%s" % (secs, rc, "" if exists else "; installed program missing"))
+    if entries or os.path.isdir(os.path.expanduser(WINDOWS_CACHE)):
+        problems = cleanup_windows(entries)
+        add("windows-cleanup", "Removed the test Windows prefixes and their download cache", PASS if not problems else FAIL,
+            "; ".join(problems) if problems else "removed %d test prefixes and the download cache" % len(entries))
+    state["windows"] = None
+
+
 # ---------------------------------------------------------------- human questions
 
 QUESTIONS = [
@@ -574,9 +773,13 @@ CONFIRMED_NATIVELY = ("desktop", "touchpad", "brightness", "external", "open-any
 
 def ask(prompts, full=False):
     external_off = "dispcc_x1e80100" in parse_module_blacklist(read(CMDLINE))
+    opens = successful_opens(read(os.path.expanduser(OPEN_RUNS)))
     for qid, text in QUESTIONS:
         if qid == "open-anything":
             text = open_anything_question()
+            if opens:
+                add("human-" + qid, text, PASS, "confirmed from fz-open's log: %d successful opens" % opens)
+                continue
         if qid == "external" and external_off:
             add("human-" + qid, text, SKIP, "not supported in this build: the display driver is switched off")
             continue
@@ -657,9 +860,9 @@ def write_reports(stage, dirs, started):
 HOME_STATE = "~/.fz-accept-state.json"  # a copy the normal user always owns: the persistent copy may be root-only from an older run
 
 
-def stage1_state(app, appimage, flatpak=None):
+def stage1_state(app, appimage, flatpak=None, windows=None):
     return {"stage1_done": True, "boot": boot_id(), "app": app, "flatpak": flatpak,
-            "appimage": appimage, "time": time.time()}
+            "appimage": appimage, "windows": windows, "time": time.time()}
 
 
 def _json_or_empty(text):
@@ -702,6 +905,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Run the FroodzOS acceptance test.")
     ap.add_argument("--no-prompts", action="store_true", help="do not ask the human questions (they are reported as skipped)")
     ap.add_argument("--no-flatpak", action="store_true", help="do not install a Flatpak app")
+    ap.add_argument("--no-windows", action="store_true", help="do not install the pinned Windows test programs")
+    ap.add_argument("--windows-dir", default="",
+                    help="folder with the pinned Windows test installers "
+                         "(default: $FZ_ACCEPT_WINDOWS_DIR or <bootmnt>/FroodzOS-addons/windows-tests)")
     ap.add_argument("--flatpak-app", default="org.gnome.Calculator")
     ap.add_argument("--app", default="htop", help="Arch package used for the install-reboot-restore proof")
     ap.add_argument("--stage1", action="store_true")
@@ -729,22 +936,26 @@ def main(argv=None):
         check_windows_layer()
         flat = None
         appimage = None
+        windows = None
         if persistent:
             flat = stage1_apps(args.app, None if args.no_flatpak else args.flatpak_app)
             appimage = stage1_appimage()
+            windows = stage1_windows(windows_dir(args.windows_dir), args.no_windows)
             home_marker_write(boot_id())
             # saved now, so that a stage 1 that is cut short (power, hang) can still be checked after the reboot
-            save_state(stage1_state(args.app, appimage))
+            save_state(stage1_state(args.app, appimage, windows=windows))
         else:
             add("app-install", "Install an Arch package with fz-app", SKIP, "not a persistent session (no FROODZ_PERSIST partition with fz_persist=1)")
             add("appimage-install", "Install a test AppImage with fz-app", SKIP, "not a persistent session (no FROODZ_PERSIST partition with fz_persist=1)")
+            add("windows-install", "Install the test Windows programs with fz-wine-run", SKIP,
+                "not a persistent session (no FROODZ_PERSIST partition with fz_persist=1)")
         ask(not args.no_prompts, args.full)
         fid = finish_flatpak(flat) if persistent else None
         rc, nm = sh("journalctl -b -u NetworkManager --no-pager --since '@%d' 2>/dev/null | grep -c -i 'disconnected'" % int(started))
         add("wifi-stayed", "Wi-Fi stayed connected during the test", PASS if nm.strip() in ("0", "") else FAIL, "%s disconnect events" % (nm.strip() or "0"))
         v, counts, written = write_reports(1, report_dirs(args.report_dir), started)
         if persistent:
-            save_state(stage1_state(args.app, appimage, fid))
+            save_state(stage1_state(args.app, appimage, fid, windows))
         print("\nStage 1 verdict: %s (%s)" % (v, ", ".join("%s %d" % (k, n) for k, n in counts.items())))
         print("Report: " + ", ".join(written))
         if persistent:
@@ -755,6 +966,7 @@ def main(argv=None):
     check_network(started)
     stage2_checks(state, state.get("app", args.app))
     stage2_appimage(state)
+    stage2_windows(state, args.no_windows)
     check_power_thermal()
     v, counts, written = write_reports(2, report_dirs(args.report_dir), started)
     state["stage2_done"] = True

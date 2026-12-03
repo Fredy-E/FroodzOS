@@ -320,6 +320,150 @@ class WineRun(Fixture):
         self.assertFalse(self.fakelog.exists() and "Tool" in self.fakelog.read_text())
 
 
+@unittest.skipIf(sys.platform == "win32", "the launcher needs a POSIX host (geteuid, bubblewrap paths)")
+class SharedBase(Fixture):
+    """One shared Windows base per Wine build, one overlay of changes per program. bwrap is a stand-in here."""
+
+    def setUp(self):
+        super().setUp()
+        root = Path(self.tmp.name)
+        (root / "bin").mkdir()
+        self.wine = make_fake_wine(root / "bin")
+        (root / "share/wine").mkdir(parents=True)
+        (root / "share/wine/wine.inf").write_text("[version]\nfake wine build\n")
+        self.bwrap_ok()
+        self.top = self.home / ".local/share/fz-wine"
+
+    def bwrap_ok(self, refuse_overlay=False):
+        fake = Path(self.tmp.name) / "path"
+        fake.mkdir(exist_ok=True)
+        refuse = 'case "$*" in *--overlay-src*) exit 1;; esac\n' if refuse_overlay else ""
+        (fake / "bwrap").write_text('#!/bin/sh\necho "bwrap $*" >> "$FZ_FAKE_LOG"\n' + refuse + "exit 0\n")
+        (fake / "bwrap").chmod(0o755)
+        self.env = dict(self.env, PATH=str(fake) + ":/usr/bin:/bin")
+
+    def program(self, name):
+        p = self.home / "apps" / name
+        p.write_bytes(b"MZ")
+        return p
+
+    def start(self, path, *opts):
+        self.fakelog.write_text("")
+        r = self.run_it(*opts, str(path))
+        calls = self.fakelog.read_text().splitlines()
+        boots = [l for l in calls if "wineboot -i" in l]
+        runs = [l for l in calls if l.endswith(os.path.realpath(path))]
+        return r, boots, runs
+
+    def prefix(self, path):
+        r = self.run_it("--dry-run", str(path))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_first_program_makes_the_base_and_later_ones_reuse_it(self):
+        r, boots, runs = self.start(self.exe)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        key = load().base_key(self.wine)
+        base = str(self.top / "base" / key)
+        self.assertEqual(len(boots), 1)
+        self.assertIn("--bind %s %s " % (base, base), boots[0])
+        self.assertIn("--setenv WINEPREFIX %s " % base, boots[0])
+        prefix = self.prefix(self.exe)["prefix"]
+        work = str(self.top / "work" / os.path.basename(prefix))
+        self.assertIn("--overlay-src %s --overlay %s %s %s " % (base, prefix, work, prefix), runs[-1])
+        self.assertNotIn("--bind %s %s " % (prefix, prefix), runs[-1])
+        self.assertEqual(Path(prefix + ".ready").read_text(), "base %s\n" % key)
+        self.assertTrue(os.path.exists(base + ".ready"))
+        r, boots, runs = self.start(self.program("second.exe"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(boots, [])
+        self.assertIn("--overlay-src %s " % base, runs[-1])
+
+    def test_without_overlay_support_the_prefix_is_a_full_one(self):
+        self.bwrap_ok(refuse_overlay=True)
+        r, boots, runs = self.start(self.exe)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        prefix = self.prefix(self.exe)["prefix"]
+        self.assertEqual(len(boots), 1)
+        self.assertIn("--bind %s %s " % (prefix, prefix), boots[0])
+        self.assertIn("--bind %s %s " % (prefix, prefix), runs[-1])
+        self.assertEqual(Path(prefix + ".ready").read_text(), "")
+
+    def test_a_full_prefix_from_before_stays_full(self):
+        prefix = self.prefix(self.exe)["prefix"]
+        os.makedirs(prefix)
+        open(prefix + ".ready", "w").close()
+        r, boots, runs = self.start(self.exe)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(boots, [])
+        self.assertNotIn("--overlay-src", runs[-1])
+
+    def test_second_start_of_a_running_overlay_program_is_refused(self):
+        self.assertEqual(self.start(self.exe)[0].returncode, 0)
+        prefix = self.prefix(self.exe)["prefix"]
+        import fcntl
+        with open(prefix + ".lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            r, boots, runs = self.start(self.exe)
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertIn("already running", r.stderr)
+        self.assertEqual(runs, [])
+        self.assertEqual(self.start(self.exe)[0].returncode, 0)
+
+    def test_missing_base_and_no_sandbox_are_refused(self):
+        self.assertEqual(self.start(self.exe)[0].returncode, 0)
+        r = self.run_it("--sandbox", "none", str(self.exe))
+        self.assertEqual(r.returncode, 4, r.stderr)
+        import shutil
+        shutil.rmtree(self.top / "base")
+        r = self.run_it(str(self.exe))
+        self.assertEqual(r.returncode, 5, r.stderr)
+        self.assertIn("set the program up again", r.stderr)
+
+    def test_installed_program_runs_in_its_installers_prefix(self):
+        self.assertEqual(self.start(self.exe)[0].returncode, 0)
+        prefix = self.prefix(self.exe)["prefix"]
+        app = Path(prefix) / "drive_c/Program Files/Tool"
+        app.mkdir(parents=True)
+        installed = app / "tool.exe"
+        installed.write_bytes(b"MZ")
+        d = self.prefix(installed)
+        self.assertEqual(d["prefix"], prefix)
+        folder = os.path.realpath(app)
+        self.assertEqual(opt_index(d["argv"], "--ro-bind", folder, folder), -1)
+        self.assertGreater(opt_index(d["argv"], "--overlay", prefix), -1)
+        r, boots, runs = self.start(installed)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(boots, [])
+        forced = json.loads(self.run_it("--dry-run", "--prefix", "own", str(installed)).stdout)["prefix"]
+        self.assertNotEqual(forced, prefix)
+
+    def test_installed_prefix_needs_a_ready_prefix_and_drive_c(self):
+        mod = load()
+        root = os.path.realpath(self.home) + "/.local/share/fz-wine/prefixes"
+        os.makedirs(root + "/a-1/drive_c")
+        self.assertIsNone(mod.installed_prefix(str(self.home), root + "/a-1/drive_c/x.exe"))
+        open(root + "/a-1.ready", "w").close()
+        self.assertEqual(mod.installed_prefix(str(self.home), root + "/a-1/drive_c/x.exe"), root + "/a-1")
+        self.assertIsNone(mod.installed_prefix(str(self.home), root + "/a-1/x.exe"))
+        self.assertIsNone(mod.installed_prefix(str(self.home), str(self.exe)))
+
+    def test_marker_accepts_only_a_base_key(self):
+        mod = load()
+        m = Path(self.tmp.name) / "m.ready"
+        self.assertIsNone(mod.marker_base(str(m)))
+        for text, expected in (("", ""), ("base 0123456789ab\n", "0123456789ab"), ("base ../../etc\n", ""),
+                               ("base 0123456789ab extra\n", "")):
+            m.write_text(text)
+            self.assertEqual(mod.marker_base(str(m)), expected, repr(text))
+
+    def test_sync_device_and_no_wineserver_linger(self):
+        mod = load()
+        a = mod.bwrap_argv({"network": False}, "/prefix", "/sandbox-home", [], {"XDG_RUNTIME_DIR": "/run/user/1000"}, ["true"])
+        self.assertGreater(opt_index(a, "--dev-bind-try", "/dev/ntsync", "/dev/ntsync"), opt_index(a, "--dev", "/dev"))
+        self.assertIn('"$ws" -p0; "$@"', mod.wineserver_wrap("ws", ["true"])[2])
+
+
 def fake_pe(path, machine):
     """Smallest file whose PE header names the given machine type."""
     head = bytearray(64)
