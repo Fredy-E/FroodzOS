@@ -476,6 +476,7 @@ class WindowsPrograms(unittest.TestCase):
             "if [ \"$last\" = \"/S\" ]; then\n"
             "  mkdir -p \"$FZ_TEST_PREFIX/drive_c/Program Files/7-Zip\"\n"
             "  : > \"$FZ_TEST_PREFIX/drive_c/Program Files/7-Zip/7z.exe\"\n"
+            "  exit ${FZ_TEST_INSTALL_RC:-0}\n"
             "fi\n"
             "exit 0\n", encoding="utf-8")
         script.chmod(0o755)
@@ -531,6 +532,31 @@ class WindowsPrograms(unittest.TestCase):
         statuses = {r["id"]: r["status"] for r in MOD.RESULTS}
         self.assertEqual(statuses["windows-install-arm64"], "pass")
         self.assertEqual(statuses["windows-run-arm64"], "pass")
+
+    def test_a_bad_installer_exit_status_still_checks_and_records_the_program(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            home, bindir, folder = Path(d, "home"), Path(d, "bin"), Path(d, "windows")
+            for path in (home, bindir, folder):
+                path.mkdir()
+            source = folder / "7z2606-arm64.exe"
+            source.write_bytes(b"pinned installer")
+            digest = MOD.sha256_file(str(source))
+            prefix = str(home / ".local/share/fz-wine/prefixes/7z2606-arm64")
+            logs = home / ".local/state/fz-wine/logs"
+            logs.mkdir(parents=True)
+            (logs / "run.log").write_text("first line\nwine: the last line\n")
+            self.fake_wine_run(bindir)
+            env = dict(self.env(home, bindir, prefix), FZ_TEST_INSTALL_RC="137")
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(MOD, "WINDOWS_INSTALLERS", (("arm64", source.name, digest),)):
+                found = MOD.stage1_windows(str(folder))
+        self.assertEqual([e["prefix"] for e in found], [prefix])
+        results = {r["id"]: r for r in MOD.RESULTS}
+        self.assertEqual(results["windows-install-arm64"]["status"], "fail")
+        self.assertIn("installer exit 137", results["windows-install-arm64"]["detail"])
+        self.assertIn("wine: the last line", results["windows-install-arm64"]["detail"])
+        self.assertEqual(results["windows-run-arm64"]["status"], "pass")
 
     def test_stage2_passes_and_cleans_only_the_test_prefix(self):
         from unittest import mock

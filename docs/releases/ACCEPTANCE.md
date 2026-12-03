@@ -40,6 +40,9 @@ check is skipped; a file whose SHA-256 differs from the one pinned in `fz-accept
 | 1 | each installer is copied to a private folder under `~/.cache`, installed with `fz-wine-run ... /S`, and the installed program starts in the installer's prefix |
 | 2 | the installed programs still start after the reboot; then only the test prefixes (`7z2606-*`) and the test cache are removed (the shared Windows base stays) |
 
+An installer that ends with a bad exit status fails its line even when the program was installed; the program is still tried and
+checked after the reboot, and the report carries the end of the Windows log.
+
 A new report line says whether `/dev/ntsync` exists (information only). The Open Anything click question counts as passed without being
 asked when `fz-open`'s own run log (`~/.local/state/fz-open/runs.jsonl`) already shows a Dolphin click.
 
@@ -57,6 +60,11 @@ no failure, one information line (no `/dev/ntsync` there).
 
 `builder/public-image/qemu-cycle.py` runs the real install, power-off, boot, offline restore sequence of the same image in QEMU and drives
 `fz-accept` through both stages (stage detection, report, restore checks). It proves the tool and the path, not the laptop.
+
+With `FZ_WINDOWS_DIR` (and `FZ_PERSIST_MB=3072`) the cycle also puts the test installers on the stick and requires the Windows lines
+(ARM64 only: emulating the x64 program as well takes very long). On 2026-12-03 one such run of a `0.3.0-dev.1` test image saw the
+7-Zip installer end with exit status 137 (killed) on its first-ever start, although its files were installed; two later first-ever
+starts in the emulator ended with 0. The cause is not known.
 
 ## First native run (dev.14, 2026-11-30) and what it taught
 The first laptop run (boot c5c671c4) passed every real-hardware check it could make (desktop, Wi-Fi without a drop, touchpad, brightness,

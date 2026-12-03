@@ -95,6 +95,18 @@ class CycleMarkers(unittest.TestCase):
     def test_empty_output_fails_everything(self):
         self.assertFalse(any(MOD.evaluate_cycle_markers("", "", "htop").values()))
 
+    def test_windows_markers_need_both_boots(self):
+        w1 = ("===B1===\n[PASS] Install the pinned 7-Zip arm64 with fz-wine-run: 600 s\n"
+              "[PASS] The installed 7-Zip arm64 starts with fz-wine-run: 9 s\n===B1END===\n")
+        w2 = ("===B2===\n[PASS] The installed 7-Zip arm64 still starts after the reboot: 9 s\n"
+              "[PASS] Removed the test Windows prefixes and their download cache: removed 1\n===B2END===\n")
+        self.assertTrue(all(MOD.evaluate_windows_markers(w1, w2).values()))
+        self.assertFalse(any(MOD.evaluate_windows_markers(B1, B2).values()))
+        broken = w1.replace("[PASS] The installed", "[FAIL] The installed")
+        self.assertFalse(MOD.evaluate_windows_markers(broken, w2)["cycle_windows_installed"])
+        broken = w2.replace("[PASS] The installed", "[FAIL] The installed")
+        self.assertFalse(MOD.evaluate_windows_markers(w1, broken)["cycle_windows_survived"])
+
     def test_boot_commands_wait_for_the_restore_unit_and_use_no_network_in_boot_two(self):
         joined2 = "\n".join(MOD.BOOT2)
         self.assertIn("fz-app-restore.service", joined2)

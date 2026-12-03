@@ -532,6 +532,15 @@ def stage1_appimage():
     return {"file": dest, "desktop": desk} if rc == 0 else None
 
 
+def last_wine_log(lines=4):
+    """The end of the newest fz-wine-run log, so that a failed Windows check explains itself in the report."""
+    logs = glob.glob(os.path.expanduser("~/.local/state/fz-wine/logs/*.log"))
+    if not logs:
+        return "no Windows log"
+    tail = read(max(logs, key=os.path.getmtime)).splitlines()[-lines:]
+    return "log: " + " | ".join(line[:200] for line in tail)
+
+
 def stage1_windows(directory, no_windows=False):
     """Install the pinned 7-Zip test programs with fz-wine-run and remember the prefixes that start afterwards."""
     if no_windows:
@@ -569,11 +578,15 @@ def stage1_windows(directory, no_windows=False):
         _, dry = sh("fz-wine-run --dry-run --no-gui %s" % shlex.quote(copy), 120)
         prefix = wine_prefix(dry)
         exe = os.path.join(prefix, WINDOWS_INSTALLED) if prefix else ""
-        ok = rc == 0 and bool(exe) and os.path.isfile(exe)
+        present = bool(exe) and os.path.isfile(exe)
+        ok = rc == 0 and present
         add(cid, title, PASS if ok else FAIL,
-            "%d s; installer exit %s; installed program %s" % (secs, rc, exe or "not found"))
-        if not ok:
+            "%d s; installer exit %s; installed program %s%s"
+            % (secs, rc, exe if present else "not found", "" if ok else "; " + last_wine_log()))
+        if not present:
             continue
+        # a bad exit status alone does not stop the checks: the report then says whether the program works anyway,
+        # and stage 2 removes the test prefix
         started = time.monotonic()
         rc, _ = sh("fz-wine-run --no-gui %s i" % shlex.quote(exe), 900)
         secs = int(time.monotonic() - started)
