@@ -1,19 +1,19 @@
 # Current FroodzOS development status
 
-Last updated 2026-12-02. Release history: [CHANGELOG.md](../../CHANGELOG.md). Declared scope: [SUPPORT-MATRIX-0.2.md](SUPPORT-MATRIX-0.2.md).
+Last updated 2026-12-03. Release history: [CHANGELOG.md](../../CHANGELOG.md). Declared scope: [SUPPORT-MATRIX-0.2.md](SUPPORT-MATRIX-0.2.md).
 How the laptop evidence is produced: [ACCEPTANCE.md](ACCEPTANCE.md).
 
 ## Identity
 
 | Field | Current value |
 |---|---|
-| Product | **FroodzOS `0.2.0-alpha.1`** (build `chaffee-public-alpha-20261202.1`, released 2026-12-02 as a GitHub pre-release) |
+| Product | **FroodzOS `0.2.0-alpha.2`** (build `chaffee-public-alpha-20261203.1`, released 2026-12-03 as a GitHub pre-release) |
 | Selected codename | **Chaffee** |
-| Milestone | **FroodzOS 0.2 Chaffee — ARM64 Alpha** (`v0.2.0-alpha.1`); before it `v0.1.0-alpha.1` Maverick |
-| Current state | Second alpha released for the declared scope; next is 0.3 Hellcat. |
+| Milestone | **FroodzOS 0.2 Chaffee — ARM64 Alpha** (`v0.2.0-alpha.2`); before it `v0.2.0-alpha.1` and `v0.1.0-alpha.1` Maverick |
+| Current state | Security update of the second alpha released for the same scope; next is 0.3 Hellcat. |
 | Initial experimental board | Lenovo IdeaPad Slim 3 15Q8X10 / 83N3, Snapdragon X1-26-100 |
 | Architecture | AArch64 / ARM64; no universal ARM64 support claim |
-| Alpha release | `v0.2.0-alpha.1`, declared scope only, released by owner decision without policy gate 1 |
+| Alpha release | `v0.2.0-alpha.2`, declared scope only, released by owner decision without policy gate 1 |
 
 `release/current.json` still holds development metadata; it is not an admission receipt and a release does not change it.
 
@@ -23,6 +23,13 @@ The owner chose the fastest route to a first 0.1: a **limited live alpha without
 workstation integration**. Dropping that scope is an explicit owner decision under the promotion policy
 (gate 3), not a silent bypass. The Hermes work is parked, not deleted; its record is in
 [the history note](../history/hermes-track-status-through-20261110.md).
+
+## Owner decisions for 0.2.0-alpha.2 (2026-12-03)
+
+1. The tag `v0.2.0-alpha.2` and the [release notes](RELEASE-NOTES-0.2.0-alpha.2-chaffee.md) are authorised (`POLICY.md`, gate 6), as a security update with the
+   unchanged scope of [SUPPORT-MATRIX-0.2.md](SUPPORT-MATRIX-0.2.md).
+2. The laptop evidence for this build is a short check of the Windows launcher only; the full acceptance test was not repeated.
+3. It is released without `POLICY.md` gate 1 and with the two Helium rights points open.
 
 ## Owner decisions for 0.2.0-alpha.1 (2026-12-02)
 
@@ -46,7 +53,7 @@ workstation integration**. Dropping that scope is an explicit owner decision und
 | Persistence | Native, 0.2.0-alpha.1: the home folder, an Arch package (`htop`), a Flatpak app (Calculator) and a test AppImage came back after a normal reboot through `fz-app` and `fz-app-restore.service`. Needs a `FROODZ_PERSIST` partition and `fz_persist=1` (menu entry "keep files, with sound"). Nix and Debian add-ons never ran on the laptop. |
 | Safe shutdown | Native: the next boot reports no dirty-volume or file-system message (`prev-shutdown`), on the dev.15, dev.16, 0.1.0-alpha.1 and 0.2.0-alpha.1 boots. |
 | Internal disk | Read-only at the device level; all five nodes read-only in every report. |
-| Windows layer, Microsoft 365 web apps | Experimental. Wine 11.16 (Hangover) starts and eight web-app launchers exist (native, `fz-accept`). Real Windows programs and the Microsoft sign-in were not tested natively. |
+| Windows layer, Microsoft 365 web apps | Experimental. Wine 11.16 (Hangover) starts and eight web-app launchers exist (native, `fz-accept`). On `0.2.0-alpha.2` (2026-12-03) two test programs and 7-Zip for ARM64 (install and window) ran on the laptop and a sandbox probe could reach neither the session bus nor the home folder. Other programs and the Microsoft sign-in were not tested natively. |
 | Waydroid | Experimental; owner-tested natively on earlier images; software rendering. |
 | Graphics acceleration, camera, external displays (HDMI, USB-C), suspend | Not working or not accepted; declared out of scope in the support matrix. HDMI tried on the candidate: no picture (display driver switched off). |
 | Native Hermes install/authentication | Out of the 0.3 scope (owner decision 2026-12-02); not scheduled. |
@@ -60,9 +67,9 @@ workstation integration**. Dropping that scope is an explicit owner decision und
    points open.
 
 ## Known limits and next work
-The intermittent left/right swap, no suspend, no GPU acceleration, no external display, and no in-place update. The release menu of
-0.2.0-alpha.1 was not booted on the laptop. Its `fz-accept` still has the old spoken sound test (removed in later source). Next
-milestone: 0.3 Hellcat ([ROADMAP.md](ROADMAP.md)).
+The intermittent left/right swap, no suspend, no GPU acceleration, no external display, and no in-place update. Neither the release menu of
+0.2.0-alpha.1 nor that of 0.2.0-alpha.2 was booted on the laptop, and the full acceptance test was not repeated on 0.2.0-alpha.2.
+Starting a Windows program is slower since 0.2.0-alpha.2. Next milestone: 0.3 Hellcat ([ROADMAP.md](ROADMAP.md)).
 
 No firmware, driver or security-setting action accompanies this page. Private captures, raw failure evidence and extracted vendor
 firmware are not published.

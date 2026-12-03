@@ -6,11 +6,12 @@ namespaces and never mean a product release. Dates are record dates, not release
 
 ## [Unreleased]
 
-Status: **second alpha `v0.2.0-alpha.1` Chaffee released 2026-12-02 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
+Status: **`v0.2.0-alpha.2` Chaffee, a security update of the second alpha, released 2026-12-03 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.2.0-alpha.1`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
-### Not in a released image (source changes after 0.2.0-alpha.1)
+### Released (2026-12-03, 0.2.0-alpha.2 — security update of the second alpha)
+Build `chaffee-public-alpha-20261203.1`, root r41, tagged source bb23f68. Same 764 packages and boot images as 0.2.0-alpha.1. Laptop check (owner, test menu) of the Windows launcher only: two test programs, sandbox probe, 7-Zip ARM64 install and window, all passed; the full acceptance test was not repeated. Released by owner decision without policy gate 1 and with two Helium rights points open.
 - `fz-accept`: the spoken sound test is removed and the Open Anything question moved behind `--full`, so a default run asks nothing.
-- `fz-wine-run` security fixes (**released images up to 0.2.0-alpha.1 are affected: run only Windows programs you trust there**): the sandbox now also hides `/run`, `/mnt` and `/media`, so a program can no longer read the persistent home or reach the desktop's D-Bus session bus; the log folder is no longer bound (a link planted there made the launcher write outside the sandbox); a program lying directly in the home folder is bound as the file alone instead of exposing the whole home.
+- `fz-wine-run` security fixes (**images up to 0.2.0-alpha.1 are affected: run only Windows programs you trust there**): the sandbox now also hides `/run`, `/mnt` and `/media`, so a program can no longer read the persistent home or reach the desktop's D-Bus session bus; the log folder is no longer bound (a link planted there made the launcher write outside the sandbox); a program lying directly in the home folder is bound as the file alone instead of exposing the whole home.
 - `fz-wine-run` installs: the prefix is created inside the same sandbox (marker `<prefix>.ready`) and every Wine run waits for `wineserver -w`, so installers use `Program Files` and registry changes are kept.
 
 ### Released (2026-12-02, 0.2.0-alpha.1 — FroodzOS 0.2 Chaffee, ARM64 Alpha)

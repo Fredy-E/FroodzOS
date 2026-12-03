@@ -8,7 +8,7 @@ No 4.1+ codename is assigned. Scope recommendations in `ROADMAP.md` are not
 owner-promised features or dates. `release/current.json` is development identity,
 not an admission receipt, build manifest or physical-delivery grant.
 
-- Product: `0.2.0-alpha.1`, Chaffee (pre-release); next is 0.3 Hellcat. Advancement follows demonstrated OS progress.
+- Product: `0.2.0-alpha.2`, Chaffee (pre-release); next is 0.3 Hellcat. Advancement follows demonstrated OS progress.
 - Component: Hermes setup `1.1.2`, workspace v2, packager v2/v3; these do not mean
   product Mustang, Abrams or Blackbird.
 - Fixture/review: R5/R2; these are evidence revisions, not OS versions.
@@ -17,7 +17,7 @@ not an admission receipt, build manifest or physical-delivery grant.
 - A patch retains its series codename: product `1.0.1` is Sherman, product
   `1.5.1` is Super Sherman. Never parse a component version as a product release.
 
-`v0.1.0-alpha.1` and `v0.2.0-alpha.1` exist as GitHub pre-releases; their displays
+`v0.1.0-alpha.1`, `v0.2.0-alpha.1` and `v0.2.0-alpha.2` exist as GitHub pre-releases; their displays
 are exactly **FroodzOS 0.1 Maverick — ARM64 Alpha** and
 **FroodzOS 0.2 Chaffee — ARM64 Alpha**. Work toward 0.3 Hellcat has begun; no 0.3
 image exists, and a development build is not silently promoted to an alpha tag. More tests, helper
