@@ -14,11 +14,13 @@ Build id: *TO FILL*.
 
 ## What changes since `0.2.0-alpha.2`
 - **Windows programs start much faster.** The image carries one shared set of Windows files; a program's folder keeps only its own
-  changes instead of a full copy of about 950 MB. Laptop times: *TO FILL* (first program ever, a further program, a start).
+  changes instead of a full copy of about 950 MB. Measured once on the laptop with a test build (7-Zip): first program ever
+  23 s, a further program 4 s, a start under 1 s, first start after a restart 1 to 21 s.
 - A program installed with an installer runs in the installer's folder and keeps what the installer wrote to the registry.
 - A program that shares the Windows files can run **once at a time**; a second start is refused with a message.
 - `fz-accept` installs and runs two pinned Windows test programs, checks them again after a restart, and removes them.
-- The USB log service gets more time to stop; the screen recorder starts no new capture once told to stop.
+- The USB log service gets more time to stop. The screen recorder (record mode) starts no new capture and leaves its
+  backlog once told to stop.
 
 ## Test results
 *TO FILL* after the release candidate was tested: laptop (both `fz-accept` stages, release menu from a freshly written image),

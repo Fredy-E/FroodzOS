@@ -53,6 +53,10 @@ Run on the laptop on 2026-12-03 with a `0.3.0-dev.1` test image (r43, base made 
 after a restart 23 passed, 0 failed; `/dev/ntsync` present; the Open Anything click was taken from the log. The first-ever 7-Zip ARM64
 install took 183 s.
 
+Second run the same day with r44 (base carried by the image): stage 1 34 passed, 0 failed; stage 2 after a restart 23 passed,
+0 failed. 7-Zip ARM64 first-ever install 23 s, x64 install 4 s, installed programs start in under 1 s; first start after the
+restart 21 s (ARM64) and 1 s (x64). One run each, from the test menu in record mode.
+
 ## What it cannot show
 
 - Safe shutdown is proven by the second boot not asking for a file-system check and by the stick logs of the first boot ending cleanly; read both from `Logs/`.

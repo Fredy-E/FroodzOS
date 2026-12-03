@@ -28,13 +28,14 @@ step of [ROADMAP.md](ROADMAP.md). The claim is deliberately narrow: **the pinned
 ## Evidence so far
 - Laptop, 2026-12-03, `0.3.0-dev.1` test image r43 from the test boot menu: stage 1 34 passed, 0 failed; after a restart stage 2 23
   passed, 0 failed, with both 7-Zip programs installed and still starting. The Open Anything click was confirmed from the log.
-- That image still made the shared Windows files on the stick (first program ever: 183 s). The change that puts them into the image
-  has **no laptop evidence yet**.
+- That image still made the shared Windows files on the stick (first program ever: 183 s).
+- Laptop, 2026-12-03, test image r44 with the shared Windows files in the image: stage 1 34 passed, 0 failed; stage 2 23 passed,
+  0 failed; first program ever 23 s. One run each; r44 is a test image, not a release candidate.
 
 ## Still open before a 0.3 alpha
 1. Laptop run of the release candidate (both `fz-accept` stages).
 2. Native boot of the **release image's own menu** from a freshly written image (never done for any release so far).
 3. The Microsoft 365 web sign-in trial (needs the owner's account).
-4. The record-mode screen-capture stop timeout: changed in source; the original fault was not reproduced in the last three laptop
-   boots, so the fix is unconfirmed.
+4. The record-mode screen-capture stop timeout: it happened again on the first r44 boot, so the first change did not fix it. The
+   recorder was still writing a journal backlog; it now leaves the backlog when told to stop. Not yet tried on the laptop.
 5. Release steps: owner authorisation (gate 6), signing, rights review, source offer.

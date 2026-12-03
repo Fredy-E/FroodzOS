@@ -24,9 +24,12 @@ Status: **`v0.2.0-alpha.2` Chaffee, a security update of the second alpha, relea
   first Windows program ever took 183 s while the shared Windows files were made on the stick.
 - The image now **carries the shared Windows base** (`/opt/wine-base`), generated at image build by the image's own
   launcher (`make-wine-base.sh`), so it is no longer written to the stick on first use. Each prefix gets its own Windows
-  `MachineGuid`. Laptop timing of this change is not measured yet.
+  `MachineGuid`. Laptop run of that test image (r44, 2026-12-03): both stages passed (34 and 23, no failure) and the first
+  Windows program took 23 s instead of 183 s.
 - The USB log service gets 45 s to stop (it had 3 s and failed once while a large write was still being flushed).
-- The screen recorder starts no new capture once it has been told to stop.
+- The screen recorder (record mode only) starts no new capture once it has been told to stop. On the r44 laptop run it was
+  still killed at its stop timeout: it was writing a backlog of journal records to the stick. It now leaves the backlog when
+  told to stop and no longer stores one very frequent debug message. This second change is not yet tried on the laptop.
 
 ### Documents (after 0.2.0-alpha.2)
 - Security timing decided by the owner: basic security at 0.9 to 1.0, advanced security at 1.5 and later (`docs/releases/ROADMAP.md`).
