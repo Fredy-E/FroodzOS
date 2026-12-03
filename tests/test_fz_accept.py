@@ -520,12 +520,17 @@ class WindowsPrograms(unittest.TestCase):
             digest = MOD.sha256_file(str(source))
             prefix = str(home / ".local/share/fz-wine/prefixes/7z2606-arm64")
             self.fake_wine_run(bindir)
+            Path(prefix).parent.mkdir(parents=True)
+            Path(prefix + ".ready").write_text("image 0123456789ab\n")
             with mock.patch.dict(os.environ, self.env(home, bindir, prefix)), \
                     mock.patch.object(MOD, "WINDOWS_INSTALLERS", (("arm64", source.name, digest),)), \
                     mock.patch.object(MOD, "PERSIST", str(Path(d, "persist"))):
                 found = MOD.stage1_windows(str(folder))
                 MOD.save_state(MOD.stage1_state("htop", None, windows=found))
                 saved = MOD.load_state()
+            detail = [r for r in MOD.RESULTS if r["id"] == "windows-install-arm64"][0]["detail"]
+            self.assertIn("shared Windows files: in the image", detail)
+            self.assertEqual(MOD.windows_base(""), "its own full copy")
         exe = str(Path(prefix, "drive_c/Program Files/7-Zip/7z.exe"))
         self.assertEqual(found, [{"arch": "arm64", "exe": exe, "prefix": prefix}])
         self.assertEqual(saved["windows"], found)

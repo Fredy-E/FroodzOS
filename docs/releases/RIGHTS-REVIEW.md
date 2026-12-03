@@ -255,3 +255,14 @@ Open points: those of sections 2, 3, 5, 6, 7, 8 and 9.
 | Policy gate 1 | The staged source review written for the Hermes track was not run. | The owner released the alpha without it (2026-12-03); Hermes is not part of 0.2. |
 
 Open points: those of sections 2, 3, 5, 6, 7, 8 and 9.
+
+## 21. Addendum for the 0.3.0-dev.1 test builds (2026-12-03): shared Windows files in the image
+
+Test builds only; nothing released.
+
+| Point | Finding | Decision |
+|---|---|---|
+| Package set | The same 764 packages and versions as 0.2.0-alpha.2; no new third-party binary. | Sections 1 to 20 apply. |
+| `/opt/wine-base` | A Windows folder that the image's own Wine makes at build time (`make-wine-base.sh`), 1754 files. All but 46 have the same content as a file in `/opt/wine`; the other 46 (3.4 MB) are what Wine writes during set-up (registry files, `.inf` files, assembly manifests, a few small stubs and a colour profile). No Wine Mono or Gecko (not downloaded: the set-up has no network). | Part of the Wine layer already covered in section 15 and `SOURCE-OFFER.md`; accepted. |
+| Build-machine data in it | The set-up runs with a neutral computer name and an empty home; the build refuses the result if it names the build machine or its folders. The one `MachineGuid` made there is replaced per user by the launcher. | Accepted. |
+| Changed files | `usr/local/bin/fz-wine-run`, `fz-accept`, `usr/local/sbin/fz-ui-capture`, one systemd drop-in (project files, GPL-2.0-or-later). | Accepted. |

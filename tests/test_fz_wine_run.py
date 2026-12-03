@@ -327,13 +327,90 @@ class SharedBase(Fixture):
 
     def setUp(self):
         super().setUp()
-        root = Path(self.tmp.name)
-        (root / "bin").mkdir()
+        root = Path(self.tmp.name) / "wineroot"  # its image base lies beside it, still inside the temporary folder
+        (root / "bin").mkdir(parents=True)
         self.wine = make_fake_wine(root / "bin")
         (root / "share/wine").mkdir(parents=True)
-        (root / "share/wine/wine.inf").write_text("[version]\nfake wine build\n")
+        self.inf = root / "share/wine/wine.inf"
+        self.inf.write_text("[version]\nfake wine build\n")
         self.bwrap_ok()
         self.top = self.home / ".local/share/fz-wine"
+
+    GUID = "00000000-1111-2222-3333-444444444444"
+
+    def ship_base(self, user=None):
+        """A base in the "image" for the current Wine, as make-wine-base.sh leaves it."""
+        import pwd
+        mod = load()
+        key = mod.base_key(self.wine)
+        d = Path(mod.image_dir(self.wine, key))
+        (d / "drive_c/users" / (user or pwd.getpwuid(os.getuid()).pw_name)).mkdir(parents=True)
+        (d / "system.reg").write_text('WINE REGISTRY Version 2\n"MachineGuid"="%s"\n"Other"="kept"\n' % self.GUID)
+        return key, str(d)
+
+    def guid_of(self, program):
+        text = Path(self.prefix(program)["prefix"], "system.reg").read_text()
+        self.assertIn('"Other"="kept"', text)
+        return re.search(r'"MachineGuid"="([0-9a-f-]{36})"', text).group(1)
+
+    def test_a_base_in_the_image_is_used_and_nothing_is_set_up(self):
+        key, shipped = self.ship_base()
+        r, boots, runs = self.start(self.exe)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(boots, [])
+        prefix = self.prefix(self.exe)["prefix"]
+        self.assertIn("--overlay-src %s --overlay %s " % (shipped, prefix), runs[-1])
+        self.assertEqual(Path(prefix + ".ready").read_text(), "image %s\n" % key)
+        self.assertFalse((self.top / "base" / key).exists())
+        second = self.program("second.exe")
+        r, boots, runs = self.start(second)
+        self.assertEqual((r.returncode, boots), (0, []), r.stderr)
+        self.assertIn("--overlay-src %s " % shipped, runs[-1])
+        # one MachineGuid per user, not the image's one for everybody
+        self.assertNotEqual(self.guid_of(self.exe), self.GUID)
+        self.assertEqual(self.guid_of(second), self.guid_of(self.exe))
+        self.assertIn(self.GUID, Path(shipped, "system.reg").read_text())
+
+    def test_an_image_base_made_for_another_user_is_not_used(self):
+        key, shipped = self.ship_base(user="somebody-else")
+        r, boots, runs = self.start(self.exe)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(boots), 1)
+        prefix = self.prefix(self.exe)["prefix"]
+        self.assertEqual(Path(prefix + ".ready").read_text(), "base %s\n" % key)
+        self.assertNotIn(shipped, runs[-1])
+
+    def test_after_a_wine_change_the_new_image_base_takes_over(self):
+        import shutil
+        key, shipped = self.ship_base()
+        self.assertEqual(self.start(self.exe)[0].returncode, 0)
+        shutil.rmtree(shipped)
+        r = self.run_it(str(self.exe))
+        self.assertEqual(r.returncode, 5, r.stderr)
+        self.assertIn("set the program up again", r.stderr)
+        self.inf.write_text("[version]\nnewer fake wine build\n")
+        newer_key, newer = self.ship_base()
+        self.assertNotEqual(newer_key, key)
+        stamp = Path(self.prefix(self.exe)["prefix"], ".update-timestamp")
+        self.assertFalse(stamp.exists())
+        r, boots, runs = self.start(self.exe)
+        self.assertEqual((r.returncode, boots), (0, []), r.stderr)
+        self.assertIn("--overlay-src %s " % newer, runs[-1])
+        # Wine is told to update the program's folder once: its old registry file hides the new base's
+        self.assertEqual(stamp.read_text(), "0\n")
+        self.assertEqual(Path(str(stamp.parent) + ".ready").read_text(), "image %s\n" % newer_key)
+        stamp.write_text("1700000000\n")  # as Wine leaves it after the update
+        self.assertEqual(self.start(self.exe)[0].returncode, 0)
+        self.assertEqual(stamp.read_text(), "1700000000\n")
+
+    def test_the_overlay_probe_uses_folders_of_its_own(self):
+        self.ship_base()
+        self.assertEqual(self.start(self.exe)[0].returncode, 0)
+        prefix = self.prefix(self.exe)["prefix"]
+        probes = [l for l in self.fakelog.read_text().splitlines() if l.startswith("bwrap ") and l.endswith(" true")]
+        self.assertEqual(len(probes), 1, probes)
+        self.assertNotIn(prefix, probes[0])
+        self.assertEqual(list(self.top.glob("probe-*")), [])
 
     def bwrap_ok(self, refuse_overlay=False):
         fake = Path(self.tmp.name) / "path"
@@ -464,8 +541,9 @@ class SharedBase(Fixture):
         mod = load()
         m = Path(self.tmp.name) / "m.ready"
         self.assertIsNone(mod.marker_base(str(m)))
-        for text, expected in (("", ""), ("base 0123456789ab\n", "0123456789ab"), ("base ../../etc\n", ""),
-                               ("base 0123456789ab extra\n", "")):
+        for text, expected in (("", ""), ("base 0123456789ab\n", ("base", "0123456789ab")),
+                               ("image 0123456789ab\n", ("image", "0123456789ab")), ("base ../../etc\n", ""),
+                               ("image ../../etc\n", ""), ("other 0123456789ab\n", ""), ("base 0123456789ab extra\n", "")):
             m.write_text(text)
             self.assertEqual(mod.marker_base(str(m)), expected, repr(text))
 

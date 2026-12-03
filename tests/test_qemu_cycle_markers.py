@@ -96,7 +96,8 @@ class CycleMarkers(unittest.TestCase):
         self.assertFalse(any(MOD.evaluate_cycle_markers("", "", "htop").values()))
 
     def test_windows_markers_need_both_boots(self):
-        w1 = ("===B1===\n[PASS] Install the pinned 7-Zip arm64 with fz-wine-run: 600 s\n"
+        w1 = ("===B1===\n[PASS] Install the pinned 7-Zip arm64 with fz-wine-run: 600 s; installer exit 0; "
+              "shared Windows files: in the image; installed program /x\n"
               "[PASS] The installed 7-Zip arm64 starts with fz-wine-run: 9 s\n===B1END===\n")
         w2 = ("===B2===\n[PASS] The installed 7-Zip arm64 still starts after the reboot: 9 s\n"
               "[PASS] Removed the test Windows prefixes and their download cache: removed 1\n===B2END===\n")
@@ -104,6 +105,8 @@ class CycleMarkers(unittest.TestCase):
         self.assertFalse(any(MOD.evaluate_windows_markers(B1, B2).values()))
         broken = w1.replace("[PASS] The installed", "[FAIL] The installed")
         self.assertFalse(MOD.evaluate_windows_markers(broken, w2)["cycle_windows_installed"])
+        broken = w1.replace("in the image", "made on this computer")
+        self.assertFalse(MOD.evaluate_windows_markers(broken, w2)["cycle_windows_image_base"])
         broken = w2.replace("[PASS] The installed", "[FAIL] The installed")
         self.assertFalse(MOD.evaluate_windows_markers(w1, broken)["cycle_windows_survived"])
 

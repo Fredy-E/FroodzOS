@@ -6,9 +6,11 @@ Usage: fz-wine-run [options] FILE [program arguments]
 Nothing is auto-run: the file manager entry asks first (--confirm). Never runs as root. Each program gets its own
 Wine prefix under ~/.local/share/fz-wine/prefixes, a log under ~/.local/state/fz-wine/logs and one line in runs.jsonl.
 A program that was installed into a prefix (it lies in that prefix's drive_c) runs in that same prefix.
-In the sandbox, a new prefix is an overlay: one shared base under ~/.local/share/fz-wine/base (made once per Wine build)
-and the program's own changes on top, so only the first program has to wait for Windows to be set up. Where the home
-folder cannot carry an overlay (a boot without kept files), each prefix is a full one as before.
+In the sandbox, a new prefix is an overlay: one shared base of Windows files and the program's own changes on top.
+The image carries that base next to Wine (/opt/wine-base, made when the image is built), so no program has to wait for
+Windows to be set up. A user the image's base was not made for gets one under ~/.local/share/fz-wine/base instead, made
+once per Wine build. Where the home folder cannot carry an overlay (a boot without kept files), each prefix is a full
+one as before.
 Hybrid routing: the program's CPU type is read from its PE header. ARM64 programs run natively on Wine; x64 and x86
 programs need the FEX emulator DLLs next to Wine (libarm64ecfex.dll, libwow64fex.dll); Office and Teams installers are
 pointed to the web apps (fz-webapp); .apk files go to Waydroid. --explain shows the chosen layer, --force overrides hints.
@@ -19,11 +21,14 @@ import fcntl
 import hashlib
 import json
 import os
+import pwd
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 
 WINE_DEFAULT = "/opt/wine/bin/wine"
 KINDS = {".exe": "exe", ".msi": "msi", ".lnk": "lnk", ".bat": "bat", ".cmd": "bat", ".apk": "apk"}
@@ -186,14 +191,15 @@ def base_key(wine):
 
 
 def marker_base(marker):
-    """None: the prefix is not set up. "": a full prefix. Otherwise the key of the shared base under it."""
+    """None: the prefix is not set up. "": a full prefix. Otherwise (where, key) of the shared base under it:
+    where is "image" (the base next to Wine in the system) or "base" (the one in the home folder)."""
     try:
         with open(marker) as f:
             words = f.read().split()
     except OSError:
         return None
-    if len(words) == 2 and words[0] == "base" and re.fullmatch(r"[0-9a-f]{12}", words[1]):
-        return words[1]
+    if len(words) == 2 and words[0] in ("base", "image") and re.fullmatch(r"[0-9a-f]{12}", words[1]):
+        return words[0], words[1]
     return ""
 
 
@@ -202,14 +208,74 @@ def shared_dirs(home, prefix, key):
     return os.path.join(top, "base", key), os.path.join(top, "work", os.path.basename(prefix))
 
 
-def overlay_works(lower, prefix, work):
-    """Try the overlay once; it is refused when the home folder itself is an overlay (a boot without kept files)."""
-    argv = ["bwrap", "--unshare-all", "--die-with-parent", "--ro-bind", "/", "/", "--overlay-src", lower,
-            "--overlay", prefix, work, prefix, "true"]
+def image_dir(wine, key):
+    """Where the image keeps the shared base of a Wine build: /opt/wine-base/<key> for /opt/wine/bin/wine."""
+    return os.path.join(os.path.dirname(os.path.dirname(wine)) + "-base", key)
+
+
+def image_base(wine, key):
+    """The image's base for this Wine build when this user can use it, otherwise None. An overlay can only copy up
+    files the mounting user owns, and the Windows user folder in the base is named after the user it was made for."""
+    if not key:
+        return None
+    path = image_dir(wine, key)
     try:
-        return subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+        if os.stat(path).st_uid != os.getuid():
+            return None
+        name = pwd.getpwuid(os.getuid()).pw_name
+    except (OSError, KeyError):
+        return None
+    ready = os.path.isfile(os.path.join(path, "system.reg")) and os.path.isdir(os.path.join(path, "drive_c/users", name))
+    return path if ready else None
+
+
+def own_machine_guid(base, prefix, top):
+    """The image's base carries one MachineGuid for every computer. Give this user's programs one of their own, as when
+    each computer set up its own base: a copy of the registry file with it goes into the new program's folder."""
+    idfile = os.path.join(top, "machine-guid")
+    try:
+        with open(idfile) as f:
+            guid = str(uuid.UUID(f.read().strip()))
+    except (OSError, ValueError):
+        guid = str(uuid.uuid4())
+        with open(idfile, "w") as f:
+            f.write(guid + "\n")
+    with open(os.path.join(base, "system.reg"), "rb") as f:
+        text, n = re.subn(rb'(?m)^("MachineGuid"=")[0-9a-fA-F-]{36}(")', rb"\g<1>" + guid.encode() + rb"\g<2>", f.read())
+    if n:
+        part = os.path.join(top, "system.reg.part")
+        write_synced(part, text)
+        os.replace(part, os.path.join(prefix, "system.reg"))
+
+
+def write_synced(path, data):
+    """Write a file so that a power cut cannot leave it empty."""
+    with open(path, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def follow_new_base(prefix, marker, key):
+    """The base under this program changed with Wine. The program's own registry file hides the new base's, so have
+    Wine update the program's folder on this start, as it does for any folder made by an older Wine."""
+    write_synced(os.path.join(prefix, ".update-timestamp"), b"0\n")
+    write_synced(marker, ("image %s\n" % key).encode())
+
+
+def overlay_works(lower, top):
+    """Try an overlay once, on throw-away folders of its own so that no program's folders are ever mounted twice.
+    It is refused when the home folder itself is an overlay (a boot without kept files)."""
+    with tempfile.TemporaryDirectory(prefix="probe-", dir=top) as t:
+        upper, work = os.path.join(t, "upper"), os.path.join(t, "work")
+        os.mkdir(upper)
+        os.mkdir(work)
+        argv = ["bwrap", "--unshare-all", "--die-with-parent", "--ro-bind", "/", "/", "--overlay-src", lower,
+                "--overlay", upper, work, upper, "true"]
+        try:
+            return subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
 
 
 def bwrap_argv(o, prefix, sandbox_home, appbind, env, inner, base=None, work=None):
@@ -391,8 +457,11 @@ def main(argv):
     if kind != "apk" and sandbox == "bwrap":
         run = wineserver_wrap(wineserver, run)
     marker = prefix + ".ready"
-    key = None if kind == "apk" else marker_base(marker)
-    base, work = shared_dirs(home, prefix, key) if key else (None, None)
+    made = None if kind == "apk" else marker_base(marker)
+    base, work = shared_dirs(home, prefix, made[1]) if made else (None, None)
+    if made and made[0] == "image":
+        # after a system update with another Wine the old base is gone: the program's own files go on top of the new one
+        base = image_base(o["wine"], made[1]) or image_base(o["wine"], base_key(o["wine"])) or image_dir(o["wine"], made[1])
     if base and sandbox != "bwrap":
         die(4, "this program was set up for the sandbox; run it without --sandbox none")
     if o["dry"]:
@@ -408,24 +477,33 @@ def main(argv):
     penv["HOME"] = home
     if kind != "apk" and not os.path.exists(marker):
         key = base_key(o["wine"]) if sandbox == "bwrap" and not os.listdir(prefix) else None
+        source = "base"
         if key:
             base, work = shared_dirs(home, prefix, key)
+            top = os.path.dirname(os.path.dirname(base))
             empty = os.path.join(os.path.dirname(base), "empty")
             for d in (empty, work):
                 os.makedirs(d, mode=0o700, exist_ok=True)
-            if not overlay_works(empty, prefix, work):
+            if not overlay_works(empty, top):
                 base = work = None
         if base:
-            make_base(o, base, sandbox_home, env, penv, logpath)
+            shipped = image_base(o["wine"], key)
+            if shipped:
+                base, source = shipped, "image"
+            else:
+                make_base(o, base, sandbox_home, env, penv, logpath)
         else:
             boot_prefix(o, prefix, sandbox, sandbox_home, appbind, env, penv, logpath)
             os.sync()  # as for the shared base: a full prefix is on the disk before it counts as ready
-        with open(marker, "w") as f:
-            f.write("base %s\n" % key if base else "")
+        write_synced(marker, ("%s %s\n" % (source, key) if base else "").encode())
+        if base and source == "image":
+            own_machine_guid(base, prefix, top)
     lock = None
     if base:
         lock = lock_overlay(o, prefix, path)
         os.makedirs(work, mode=0o700, exist_ok=True)
+        if made and made[0] == "image" and os.path.basename(base) != made[1]:
+            follow_new_base(prefix, marker, os.path.basename(base))
     full = run if sandbox == "none" else bwrap_argv(o, prefix, sandbox_home, appbind, env, run, base, work)
     t0 = time.time()
     with open(logpath, "ab") as lg:

@@ -102,6 +102,9 @@ def evaluate_windows_markers(b1, b2):
     return {
         'cycle_windows_installed': all(('[PASS] ' + t) in s1 for t in (
             'Install the pinned 7-Zip arm64', 'The installed 7-Zip arm64 starts')),
+        # nothing was set up in the guest: the program runs on the shared base the image carries
+        'cycle_windows_image_base': bool(re.search(
+            r'\[PASS\] Install the pinned 7-Zip arm64[^\n]*shared Windows files: in the image', s1)),
         'cycle_windows_survived': '[PASS] The installed 7-Zip arm64 still starts after the reboot' in s2,
         'cycle_windows_removed': '[PASS] Removed the test Windows prefixes' in s2,
     }

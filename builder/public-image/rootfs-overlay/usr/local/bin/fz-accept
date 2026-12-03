@@ -541,6 +541,14 @@ def last_wine_log(lines=4):
     return "log: " + " | ".join(line[:200] for line in tail)
 
 
+def windows_base(prefix):
+    """Where the Windows files under a test program come from, as fz-wine-run noted when it set the program up."""
+    words = read(prefix + ".ready").split() if prefix else []
+    if not words:
+        return "its own full copy"
+    return {"image": "in the image", "base": "made on this computer"}.get(words[0], "unknown")
+
+
 def stage1_windows(directory, no_windows=False):
     """Install the pinned 7-Zip test programs with fz-wine-run and remember the prefixes that start afterwards."""
     if no_windows:
@@ -581,8 +589,8 @@ def stage1_windows(directory, no_windows=False):
         present = bool(exe) and os.path.isfile(exe)
         ok = rc == 0 and present
         add(cid, title, PASS if ok else FAIL,
-            "%d s; installer exit %s; installed program %s%s"
-            % (secs, rc, exe if present else "not found", "" if ok else "; " + last_wine_log()))
+            "%d s; installer exit %s; shared Windows files: %s; installed program %s%s"
+            % (secs, rc, windows_base(prefix), exe if present else "not found", "" if ok else "; " + last_wine_log()))
         if not present:
             continue
         # a bad exit status alone does not stop the checks: the report then says whether the program works anyway,
