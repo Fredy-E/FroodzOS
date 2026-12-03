@@ -49,7 +49,7 @@ workstation integration**. Dropping that scope is an explicit owner decision und
 | Windows layer, Microsoft 365 web apps | Experimental. Wine 11.16 (Hangover) starts and eight web-app launchers exist (native, `fz-accept`). Real Windows programs and the Microsoft sign-in were not tested natively. |
 | Waydroid | Experimental; owner-tested natively on earlier images; software rendering. |
 | Graphics acceleration, camera, external displays (HDMI, USB-C), suspend | Not working or not accepted; declared out of scope in the support matrix. HDMI tried on the candidate: no picture (display driver switched off). |
-| Native Hermes install/authentication | Out of the 0.1 scope (parked). |
+| Native Hermes install/authentication | Out of the 0.3 scope (owner decision 2026-12-02); not scheduled. |
 | Rights for the public image | Reviewed for every release in [RIGHTS-REVIEW.md](RIGHTS-REVIEW.md): firmware-free image, packages from the Arch Linux ARM repositories unmodified plus the project-built kernel and Wine tree, source offer in [SOURCE-OFFER.md](SOURCE-OFFER.md). Open points are listed in that review (trademark and artwork terms of Helium, certification of the Helium signing key). |
 
 ## Owner decisions for 0.1.0-alpha.1 (2026-12-02)

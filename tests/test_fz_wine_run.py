@@ -34,6 +34,15 @@ def make_fake_wine(d):
     return str(d / "wine")
 
 
+def opt_index(argv, *pair):
+    """Index of an option and its arguments in a flat argv, or -1."""
+    pair = list(pair)
+    for i in range(len(argv) - len(pair) + 1):
+        if argv[i:i + len(pair)] == pair:
+            return i
+    return -1
+
+
 class Fixture(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -58,6 +67,11 @@ class Fixture(unittest.TestCase):
         r = self.run_it("--dry-run", "--sandbox", "none", *args, str(path or self.exe))
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
+
+    def bwrap_dry(self, *args, path=None, env=None):
+        r = self.run_it("--dry-run", "--sandbox", "bwrap", *args, str(path or self.exe), env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout), r.stderr
 
 
 @unittest.skipIf(sys.platform == "win32", "the launcher needs a POSIX host (geteuid, bubblewrap paths)")
@@ -114,10 +128,12 @@ class WineRun(Fixture):
         self.assertEqual(rec["exit"], 0)
         self.assertTrue(os.path.isfile(rec["log"]))
         self.assertEqual(stat.S_IMODE(os.stat(rec["prefix"]).st_mode), 0o700)
-        self.assertTrue(os.path.exists(os.path.join(rec["prefix"], ".fz-prefix-ok")))
+        self.assertTrue(os.path.exists(rec["prefix"] + ".ready"))
+        self.assertFalse(os.path.exists(os.path.join(rec["prefix"], ".fz-prefix-ok")))
         calls = self.fakelog.read_text()
         self.assertIn("wineboot -i", calls)
         self.assertIn("-x", calls)
+        self.assertIn("wineserver -w", calls)
         self.assertIn("wineserver -k", calls)
         env["FZ_FAKE_EXIT"] = "7"
         self.assertEqual(self.run_it("--sandbox", "none", str(self.exe), env=env).returncode, 7)
@@ -153,6 +169,142 @@ class WineRun(Fixture):
         r = subprocess.run([sys.executable, str(RUN), "--wine", self.wine, "--dry-run", str(self.exe)],
                            env=dict(self.env, PATH="/nonexistent"), capture_output=True, text=True)
         self.assertEqual(r.returncode, 6)
+
+    def test_bwrap_hides_private_directories_before_binds(self):
+        env = dict(self.env, XDG_RUNTIME_DIR="/run/user/4242", WAYLAND_DISPLAY="wayland-1")
+        d, _ = self.bwrap_dry(env=env)
+        a = d["argv"]
+        for hidden in ("/run", "/mnt", "/media"):
+            self.assertEqual(opt_index(a, "--tmpfs", hidden) >= 0, os.path.isdir(hidden), hidden)
+        behind = [("/run", ("--ro-bind-try", "/run/user/4242/wayland-1", "/run/user/4242/wayland-1")),
+                  ("/home", ("--bind", d["prefix"], d["prefix"])),
+                  ("/tmp", ("--ro-bind-try", "/tmp/.X11-unix", "/tmp/.X11-unix"))]
+        for hidden, bind in behind:
+            self.assertGreater(opt_index(a, *bind), opt_index(a, "--tmpfs", hidden), hidden)
+
+    def test_wayland_socket_follows_env(self):
+        env = dict(self.env, XDG_RUNTIME_DIR="/run/user/1000", WAYLAND_DISPLAY="wayland-7")
+        a, _ = self.bwrap_dry(env=env)
+        self.assertGreater(opt_index(a["argv"], "--ro-bind-try", "/run/user/1000/wayland-7",
+                                     "/run/user/1000/wayland-7"), -1)
+        env["WAYLAND_DISPLAY"] = "/run/wl/abs-0"
+        a, _ = self.bwrap_dry(env=env)
+        self.assertGreater(opt_index(a["argv"], "--ro-bind-try", "/run/wl/abs-0", "/run/wl/abs-0"), -1)
+        env.pop("WAYLAND_DISPLAY")
+        a, _ = self.bwrap_dry(env=env)
+        self.assertGreater(opt_index(a["argv"], "--ro-bind-try", "/run/user/1000/wayland-0",
+                                     "/run/user/1000/wayland-0"), -1)
+
+    def test_xauthority_is_passed_and_bound(self):
+        xauth = Path(self.tmp.name) / "Xauthority"
+        xauth.write_text("cookie")
+        env = dict(self.env, XAUTHORITY=str(xauth))
+        d, _ = self.bwrap_dry(env=env)
+        self.assertEqual(d["env"]["XAUTHORITY"], str(xauth))
+        self.assertGreater(opt_index(d["argv"], "--ro-bind", str(xauth), str(xauth)), -1)
+        env["XAUTHORITY"] = str(Path(self.tmp.name))
+        d, _ = self.bwrap_dry(env=env)
+        self.assertEqual(opt_index(d["argv"], "--ro-bind", str(Path(self.tmp.name)), str(Path(self.tmp.name))), -1)
+
+    def test_resolv_conf_real_path_is_bound_when_hidden(self):
+        mod = load()
+        real = "/run/systemd/resolve/stub-resolv.conf"
+        original = mod.os.path.realpath
+        mod.os.path.realpath = lambda p: real if p == "/etc/resolv.conf" else original(p)
+        try:
+            env = {"XDG_RUNTIME_DIR": "/run/user/1000"}
+            app = ["--ro-bind", "/app", "/app"]
+            a = mod.bwrap_argv({"network": True}, "/prefix", "/sandbox-home", app, env, ["true"])
+            self.assertGreater(opt_index(a, "--ro-bind-try", real, real), -1)
+            b = mod.bwrap_argv({"network": False}, "/prefix", "/sandbox-home", app, env, ["true"])
+            self.assertEqual(opt_index(b, "--ro-bind-try", real, real), -1)
+        finally:
+            mod.os.path.realpath = original
+
+    def test_program_in_home_is_bound_as_file_only(self):
+        p = self.home / "Tool.EXE"
+        p.write_bytes(b"MZ")
+        d, err = self.bwrap_dry(path=p)
+        real = os.path.realpath(p)
+        self.assertGreater(opt_index(d["argv"], "--ro-bind", real, real), -1)
+        self.assertEqual(opt_index(d["argv"], "--ro-bind", os.path.dirname(real), os.path.dirname(real)), -1)
+        self.assertEqual(len([l for l in err.splitlines() if "only the file itself" in l]), 1)
+
+    def test_program_in_ancestor_of_home_is_bound_as_file_only(self):
+        p = Path(self.tmp.name) / "Tool.EXE"
+        p.write_bytes(b"MZ")
+        d, err = self.bwrap_dry(path=p)
+        real = os.path.realpath(p)
+        self.assertGreater(opt_index(d["argv"], "--ro-bind", real, real), -1)
+        self.assertEqual(opt_index(d["argv"], "--ro-bind", os.path.dirname(real), os.path.dirname(real)), -1)
+        self.assertEqual(len([l for l in err.splitlines() if "only the file itself" in l]), 1)
+
+    def test_program_in_persistent_home_is_bound_as_file_only(self):
+        mod = load()
+        env = {"XDG_RUNTIME_DIR": "/run/user/1000"}
+        args, only = mod.program_bind("/run/fz-persist/home/alice/Tool.EXE", "/home/alice", env)
+        self.assertTrue(only)
+        self.assertEqual(args, ["--ro-bind", "/run/fz-persist/home/alice/Tool.EXE",
+                                "/run/fz-persist/home/alice/Tool.EXE"])
+        args, only = mod.program_bind("/run/fz-persist/home/alice/apps/Tool.EXE", "/home/alice", env)
+        self.assertFalse(only)
+        self.assertEqual(args, ["--ro-bind", "/run/fz-persist/home/alice/apps",
+                                "/run/fz-persist/home/alice/apps"])
+
+    def test_log_directory_is_not_bound(self):
+        d, _ = self.bwrap_dry()
+        logdir = str(self.home / ".local/state/fz-wine/logs")
+        self.assertNotIn(logdir, d["argv"])
+
+    def test_wineboot_runs_inside_bwrap(self):
+        fake = Path(self.tmp.name) / "bin"
+        fake.mkdir()
+        (fake / "bwrap").write_text('#!/bin/sh\necho "bwrap $*" >> "$FZ_FAKE_LOG"\nexit 0\n')
+        (fake / "bwrap").chmod(0o755)
+        env = dict(self.env, PATH=str(fake) + ":/usr/bin:/bin")
+        r = subprocess.run([sys.executable, str(RUN), "--wine", self.wine, str(self.exe)], env=env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = self.fakelog.read_text().splitlines()
+        boots = [l for l in lines if l.startswith("bwrap ") and "wineboot -i" in l]
+        self.assertEqual(len(boots), 1)
+        self.assertIn("--setenv WINEDLLOVERRIDES mscoree,mshtml=", boots[0])
+        self.assertIn('"$ws" -w', boots[0])
+        self.assertFalse(any(l.startswith(self.wine + " wineboot") for l in lines))
+        self.assertTrue(os.path.exists(self.dry()["prefix"] + ".ready"))
+
+    def test_wineserver_wrapper_preserves_exit_status(self):
+        mod = load()
+        argv = mod.wineserver_wrap(str(Path(self.tmp.name) / "wineserver"), ["/bin/sh", "-c", "exit 7"])
+        self.assertEqual(subprocess.run(argv, env=self.env).returncode, 7)
+        self.assertIn("wineserver -w", self.fakelog.read_text())
+
+    def test_wineserver_waits_without_sandbox(self):
+        r = self.run_it("--sandbox", "none", str(self.exe))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = self.fakelog.read_text().splitlines()
+        boot = next(i for i, l in enumerate(calls) if l.endswith("wine wineboot -i"))
+        wait1 = next(i for i, l in enumerate(calls) if l.endswith("wineserver -w"))
+        prog = next(i for i, l in enumerate(calls) if l.endswith("wine " + os.path.realpath(self.exe)))
+        wait2 = next(i for i, l in enumerate(calls) if i > prog and l.endswith("wineserver -w"))
+        kill = next(i for i, l in enumerate(calls) if l.endswith("wineserver -k"))
+        self.assertLess(boot, wait1)
+        self.assertLess(wait1, prog)
+        self.assertLess(prog, wait2)
+        self.assertLess(wait2, kill)
+
+    def test_ready_marker_is_sibling_and_old_marker_ignored(self):
+        r = self.run_it("--sandbox", "none", str(self.exe))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        prefix = self.dry()["prefix"]
+        self.assertTrue(os.path.exists(prefix + ".ready"))
+        self.assertFalse(os.path.exists(os.path.join(prefix, ".fz-prefix-ok")))
+        os.unlink(prefix + ".ready")
+        open(os.path.join(prefix, ".fz-prefix-ok"), "w").close()
+        self.fakelog.write_text("")
+        self.assertEqual(self.run_it("--sandbox", "none", str(self.exe)).returncode, 0)
+        self.assertIn("wineboot -i", self.fakelog.read_text())
+        self.assertTrue(os.path.exists(prefix + ".ready"))
 
     def test_root_refused(self):
         mod = load()

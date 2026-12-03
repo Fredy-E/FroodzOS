@@ -62,7 +62,7 @@ and right can come out reversed on some boots (`fz-swap-lr`); writing the image 
 | Audio | Built-in speakers play after the sound set-up with the laptop's own firmware; left and right reversed on 1 of 5 recorded tests. |
 | Battery and thermal | Battery readable; 44 C at most in the alpha tests. No fan-control validation. |
 | Camera, suspend | Not working or not accepted; outside the declared scope. |
-| Hermes workstation integration | Out of the 0.1 scope (owner decision 2026-11-10); parked, not deleted. |
+| Hermes workstation integration | Out of the 0.3 scope (owner decision 2026-12-02); not scheduled. |
 | Public binary image | Signed pre-releases for the 83N3 only, no vendor firmware ([`v0.2.0-alpha.1`](https://github.com/Fredy-E/FroodzOS/releases/tag/v0.2.0-alpha.1) is the latest); rights position and open points in [docs/releases/RIGHTS-REVIEW.md](docs/releases/RIGHTS-REVIEW.md). |
 | Other boards / general ARM64 | A project goal, not established support. |
 
@@ -79,7 +79,7 @@ the [roadmap](docs/releases/ROADMAP.md) and the [changelog](CHANGELOG.md).
 
 - [Main goal and compatibility plan](docs/releases/UNIVERSAL-COMPATIBILITY.md)
 - [Release status, evidence boundaries and blockers](docs/releases/CURRENT.md)
-- [Download the alpha image](https://github.com/Fredy-E/FroodzOS/releases/tag/v0.1.0-alpha.1) and its [release notes](docs/releases/RELEASE-NOTES-0.1.0-alpha.1-maverick.md)
+- [Download the alpha image](https://github.com/Fredy-E/FroodzOS/releases/tag/v0.2.0-alpha.1) and its [release notes](docs/releases/RELEASE-NOTES-0.2.0-alpha.1-chaffee.md)
 - [0.1 Maverick scope](docs/releases/0.1-maverick.md) and [promotion policy](docs/releases/POLICY.md)
 - [Changelog](CHANGELOG.md)
 - [Documentation index](docs/README.md)
