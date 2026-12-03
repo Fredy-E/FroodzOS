@@ -386,6 +386,20 @@ class LaptopLogFindings(unittest.TestCase):
             self.assertIsNotNone(mod.QT_FRAME_NOISE.match(msg), msg)
         self.assertIsNone(mod.QT_FRAME_NOISE.match("QXcbConnection: Could not connect to display"))
 
+    def test_no_window_dump_or_screenshot_is_started_once_a_stop_is_asked_for(self):
+        # record mode only: the unit was seen killed at its stop timeout; these calls hang when the compositor is gone
+        mod = load_module()
+        calls = []
+        mod.run_as_user = lambda *a, **k: calls.append("run")
+        mod.subprocess.Popen, real = (lambda *a, **k: calls.append("shot")), mod.subprocess.Popen
+        self.addCleanup(setattr, mod.subprocess, "Popen", real)
+        mod._qdbus = lambda: "qdbus6"
+        mod.have = lambda name: True
+        mod.STOP.set()
+        self.assertFalse(mod.do_kwin_dump(None, None, uid=1000, name="live", home="/home/live", wayland="wayland-0"))
+        mod.maybe_event_shot({})
+        self.assertEqual(calls, [])
+
     def test_unit_treats_sigterm_as_success(self):
         text = SERVICE.read_text(encoding="utf-8")
         self.assertIn("SuccessExitStatus=143", text)

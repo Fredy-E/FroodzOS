@@ -46,8 +46,12 @@ checked after the reboot, and the report carries the end of the Windows log.
 A new report line says whether `/dev/ntsync` exists (information only). The Open Anything click question counts as passed without being
 asked when `fz-open`'s own run log (`~/.local/state/fz-open/runs.jsonl`) already shows a Dolphin click.
 
-Run so far only in the builder copy of the system (both stages in one session, no reboot, not the laptop, not the emulator): 9 passes,
-no failure, one information line (no `/dev/ntsync` there).
+Each install line also says where the program's Windows files come from: `shared Windows files: in the image`, `made on this computer`,
+or `its own full copy` (see "Start-up" in [WINDOWS-PROGRAMS.md](WINDOWS-PROGRAMS.md)).
+
+Run on the laptop on 2026-12-03 with a `0.3.0-dev.1` test image (r43, base made on the computer): stage 1 34 passed, 0 failed; stage 2
+after a restart 23 passed, 0 failed; `/dev/ntsync` present; the Open Anything click was taken from the log. The first-ever 7-Zip ARM64
+install took 183 s.
 
 ## What it cannot show
 
@@ -62,7 +66,7 @@ no failure, one information line (no `/dev/ntsync` there).
 `fz-accept` through both stages (stage detection, report, restore checks). It proves the tool and the path, not the laptop.
 
 With `FZ_WINDOWS_DIR` (and `FZ_PERSIST_MB=3072`) the cycle also puts the test installers on the stick and requires the Windows lines
-(ARM64 only: emulating the x64 program as well takes very long). On 2026-12-03 one such run of a `0.3.0-dev.1` test image saw the
+(ARM64 only: emulating the x64 program as well takes very long), including that the install used the base carried by the image. On 2026-12-03 one such run of a `0.3.0-dev.1` test image saw the
 7-Zip installer end with exit status 137 (killed) on its first-ever start, although its files were installed; two later first-ever
 starts in the emulator ended with 0. The cause is not known.
 

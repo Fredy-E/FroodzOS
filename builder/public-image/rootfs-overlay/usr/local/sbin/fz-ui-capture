@@ -964,6 +964,8 @@ def ensure_window_script(uid, name, home, wayland):
         [bus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.loadScript", path, KWin_SCRIPT_NAME],
         [bus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.start"],
     ):
+        if STOP.is_set():
+            return False
         run_as_user(uid, name, home, wayland, argv, 10)
     return True
 
@@ -986,12 +988,14 @@ def do_kwin_dump(writer, redactor, uid=None, name=None, home=None, wayland=None,
     if name is None:
         _uid, name, home = _pw(uid)
     wayland = wayland or find_wayland(uid)
-    if not wayland:
+    # at shutdown the compositor is going away and these calls run into their time limits, together longer than the
+    # unit's stop timeout: once a stop is asked for, start none
+    if not wayland or STOP.is_set():
         return False
     if reload_script:
         ensure_window_script(uid, name, home, wayland)
     bus = _qdbus()
-    if bus:
+    if bus and not STOP.is_set():
         res = run_as_user(uid, name, home, wayland,
                           [bus, "org.kde.KWin", "/KWin", "supportInformation"], 8)
         if res is not None and res.returncode == 0:
@@ -999,7 +1003,7 @@ def do_kwin_dump(writer, redactor, uid=None, name=None, home=None, wayland=None,
         else:
             _emit_text(writer, "kwin", "support-information-error",
                        (res.stderr if res is not None else "qdbus6 unavailable"))
-    if have("kscreen-doctor"):
+    if have("kscreen-doctor") and not STOP.is_set():
         res = run_as_user(uid, name, home, wayland, ["kscreen-doctor", "-o"], 10)
         if res is not None and res.returncode == 0:
             _emit_text(writer, "kwin", "kscreen-outputs", res.stdout)
@@ -1072,7 +1076,7 @@ def _shot_lock():
 def maybe_event_shot(env):
     global _LAST_EVENT_TRIGGER
     now = time.monotonic()
-    if now - _LAST_EVENT_TRIGGER < EVENT_MIN_SEC:
+    if STOP.is_set() or now - _LAST_EVENT_TRIGGER < EVENT_MIN_SEC:
         return
     if counter_get("event-count") >= env_int(env, "FZ_UI_EVENT_MAX", EVENT_MAX):
         return

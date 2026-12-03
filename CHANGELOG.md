@@ -20,6 +20,13 @@ Status: **`v0.2.0-alpha.2` Chaffee, a security update of the second alpha, relea
   and passes the Open Anything check from its run log. After a bad installer exit status it still tries the program and
   puts the end of the Windows log into the report. The emulator cycle can run these checks (`FZ_WINDOWS_DIR`).
 - Documents: measured Windows-program speed and what "without Wine" can and cannot mean (`docs/releases/WINDOWS-PROGRAMS.md`).
+- Laptop run of a `0.3.0-dev.1` test image (r43, 2026-12-03): both acceptance stages passed (34 and 23, no failure), but the
+  first Windows program ever took 183 s while the shared Windows files were made on the stick.
+- The image now **carries the shared Windows base** (`/opt/wine-base`), generated at image build by the image's own
+  launcher (`make-wine-base.sh`), so it is no longer written to the stick on first use. Each prefix gets its own Windows
+  `MachineGuid`. Laptop timing of this change is not measured yet.
+- The USB log service gets 45 s to stop (it had 3 s and failed once while a large write was still being flushed).
+- The screen recorder starts no new capture once it has been told to stop.
 
 ### Documents (after 0.2.0-alpha.2)
 - Security timing decided by the owner: basic security at 0.9 to 1.0, advanced security at 1.5 and later (`docs/releases/ROADMAP.md`).

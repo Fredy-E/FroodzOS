@@ -9,6 +9,7 @@
 - [Current evidence and blockers](CURRENT.md): observed versus accepted versus open.
 - [Promotion and publication policy](POLICY.md): engineering gates, version namespaces and authorization.
 - [Recommended milestone scopes](ROADMAP.md): future engineering recommendations, not dates/promises.
+- 0.3 Hellcat drafts: [proposed scope](SUPPORT-MATRIX-0.3.md), [release notes](RELEASE-NOTES-0.3.0-alpha.1-hellcat.md). Not accepted, not released.
 - [Maverick alpha target](0.1-maverick.md): scope and unmet exit criteria, not shipped release notes.
 
 Machine records are `release/codenames.json`, `release/current.json` and

@@ -45,20 +45,28 @@ So processor-bound work runs at full speed and memory-heavy work was about a qua
 Never as root; never auto-run (a file in a Downloads folder is refused without confirmation; the file manager entry always asks); one Wine prefix per program under `~/.local/share/fz-wine/prefixes` (installed programs share their installer's; see "Start-up" for what is shared between prefixes from source after `0.2.0-alpha.2`), with the ready marker as the sibling `<prefix>.ready` (the old in-prefix `.fz-prefix-ok` is ignored); bubblewrap sandbox (`--unshare-all`; `/home`, `/tmp`, `/run`, `/mnt` and `/media` are replaced by empty tmpfs mounts, so the persistent home is hidden too; only the prefix, the private Wine home, the program location read-only, `/dev/dri`, `/dev/shm`, `/tmp/.X11-unix`, the Wayland and PulseAudio sockets, `XAUTHORITY` and, when networking is shared, the real `/etc/resolv.conf` are bound back; a program lying directly in the home folder, in `/tmp` or in a folder above the home folder is bound as the file alone, with a warning; the log folder is never bound); prefix setup (`wine wineboot -i`) runs inside the same sandbox and every Wine command waits for `wineserver -w`, so registry changes are saved before the sandbox ends; no `binfmt_misc` rule for PE files; Mono/Gecko are never shipped (Wine offers to download them only with `--install-addons`); every run leaves a log in `~/.local/state/fz-wine/logs` and one line in `runs.jsonl`.
 
 ## Start-up (in source after `0.2.0-alpha.2`, not in a released image yet)
-In the sandbox a new program no longer gets a full copy of the Windows files. One shared base is made once per Wine build under `~/.local/share/fz-wine/base`, mounted read-only beneath each program's prefix, and the prefix keeps only that program's changes (overlayfs through bubblewrap). Where the home folder cannot carry an overlay (a boot without kept files), a full prefix is made as before. New Windows files are flushed to the disk before they are marked ready, so a power cut cannot leave a half-written set that counts as set up (this makes the first start somewhat longer on a slow stick). Prefixes made by earlier releases keep working unchanged.
+In the sandbox a new program no longer gets a full copy of the Windows files. One shared base holds them, mounted read-only beneath each program's prefix, and the prefix keeps only that program's changes (overlayfs through bubblewrap). Where the base comes from:
+
+1. **The image carries it** (`/opt/wine-base/<key>`, one per Wine build). `build-root.sh` runs the image's own launcher once (`make-wine-base.sh`: its own process and network namespace without a network, a neutral computer name, an empty home), so no copy of the Windows files has to be written to the stick before the first program. The files belong to the live user's id, because an overlay in an unprivileged user namespace can copy up only files of the user who mounts it. Each prefix gets a Windows `MachineGuid` of its own, so computers do not share the one made at build time.
+2. **A base in the home folder** (`~/.local/share/fz-wine/base`) is still made for a user the image's base was not made for.
+3. **A full prefix**, as before, where the home folder cannot carry an overlay (a boot without kept files).
+
+New Windows files made on the computer are flushed to the disk before they are marked ready, so a power cut cannot leave a half-written set that counts as set up. Prefixes made by earlier releases keep working unchanged. After a system update that brings a newer Wine, a program set up on the image's base uses the new image's base, and the launcher has Wine update the program's folder on its next start (the folder's own registry file would otherwise hide the new one); if the image has no base, the launcher says to set the program up again. Tried only in the builder, with a changed copy of the same Wine: the installed program ran, its registry setting and `MachineGuid` were kept and the update run took 17 s, **but Wine rewrote the Windows files into the program's folder, which grew from 9 MB to 955 MB**. A program on a base made on the computer meets the same Wine update (not measured). Avoiding that copy belongs to the update work (0.6).
 
 - A program installed into a prefix (it lies in that prefix's `drive_c`) now runs in that prefix, so it keeps what its installer wrote to the registry.
 - A program with a shared base can run **once at a time**, together with anything installed with it: a second start is refused with a message.
 - Wine's server now leaves with its last program (it lingered three seconds), and the sandbox passes `/dev/ntsync` (the kernel's Windows synchronisation objects) to Wine. The speed effect of the latter is not measured.
 
-Measured in the builder copy described above (the shared base on a disk home):
+**On the laptop** (2026-12-03, `0.3.0-dev.1` test image r43, which still made the base on the computer): the first Windows program ever (7-Zip for ARM64, installing) took **183 s**; a further new x64 program 5 s; starting the installed program in the same boot under 1 s; its first start after a restart 17 s, then 2 s. Most of the 183 s is taken to be writing the 943 MB base to the stick (inferred; the parts were not timed separately). Putting the base into the image is the answer to that; its laptop time is **not measured yet**. The compressed system of that build (r44) is only 0.3 MB larger than `0.2.0-alpha.2`'s, which it was built from: nearly all of the base's files are identical to Wine's own and are stored once. In the emulator (not hardware evidence) the same first install took 90 s with the base in the image against 574 s without.
 
-| | `0.2.0-alpha.2` launcher | New launcher |
-|---|---|---|
-| First Windows program ever (cold cache, one run each) | 66 s | 53 s (the shared base is made then) |
-| A further new program | about 23 s and 943 MB | 2.3 s and about 10 MB (that run also installed 7-Zip) |
-| Starting a program that is set up | 4.3 s | 0.6 to 0.9 s |
-| An installed program | a new prefix of its own (about 23 s) | 0.6 s, in the installer's prefix |
+Measured in the builder copy described above, on a disk home, one run each:
+
+| | `0.2.0-alpha.2` launcher | Base made on the computer | Base in the image (r44) |
+|---|---|---|---|
+| First Windows program ever | 66 s (cold cache) | 53 s (cold cache; the base is made then) | 14 s (cache state not controlled) |
+| A further new program (installs 7-Zip) | about 23 s and 943 MB | 2.3 s and about 10 MB | 2.5 s and about 10 MB |
+| Starting a program that is set up | 4.3 s | 0.6 to 0.9 s | 0.6 to 0.9 s |
+| An installed program | a new prefix of its own (about 23 s) | 0.6 s, in the installer's prefix | 0.6 s, in the installer's prefix |
 
 ## Build recipe (reproducible)
 Run in the aarch64 builder (the script is `builder/public-image/build-wine.sh`):
