@@ -30,6 +30,10 @@ Status: **`v0.2.0-alpha.2` Chaffee, a security update of the second alpha, relea
 - The screen recorder (record mode only) starts no new capture once it has been told to stop. On the r44 laptop run it was
   still killed at its stop timeout: it was writing a backlog of journal records to the stick. It now leaves the backlog when
   told to stop and no longer stores one very frequent debug message. This second change is not yet tried on the laptop.
+- Fixed after a code review of the changes since alpha.2 (neither fault was seen on the laptop): the launcher's small
+  state files are now replaced in one step, so a power cut cannot leave a program's setup marker empty (the program would
+  then start without the shared Windows files); and two new programs starting at the same moment no longer share a
+  temporary registry file. The image build no longer rejects a builder that has the same host name as the image.
 
 ### Documents (after 0.2.0-alpha.2)
 - Security timing decided by the owner: basic security at 0.9 to 1.0, advanced security at 1.5 and later (`docs/releases/ROADMAP.md`).

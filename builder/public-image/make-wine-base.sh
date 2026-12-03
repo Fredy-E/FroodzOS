@@ -32,6 +32,8 @@ if [ "${FZ_BASE_NS:-}" != 1 ]; then
   sudo test -d "$made/$key/drive_c/users/live" || { echo "the base has no Windows user 'live'"; exit 3; }
   # nothing of the builder may travel into the image: its name, its user, the Windows drives it sees, our work folders
   for word in "$builder_name" /mnt/d /mnt/c FroodzOS-build FroodzOS-ARM64 fzbase.; do
+    # a builder with the same name as the image (Arch's default, archlinux) cannot be told apart from it
+    if [ "${word,,}" = "${IMAGE_HOSTNAME,,}" ]; then continue; fi
     if sudo grep -rIliF -e "$word" "$made/$key" > /dev/null 2>&1; then
       echo "the base names the builder ('$word'):"; sudo grep -rIliF -e "$word" "$made/$key" | head -n 5; exit 4
     fi
