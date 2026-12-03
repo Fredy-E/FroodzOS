@@ -4,6 +4,13 @@
 boot on other machines. It is a live system that runs from a USB stick. The internal disk is visible to it, **read-only**; nothing in
 this image writes to it. It follows `0.2.0-alpha.1` and keeps its declared scope. Build id `chaffee-public-alpha-20261203.1`.
 
+> **⚠️ Security warning (added 2026-12-03): "keep files" trusts any drive labelled `FROODZ_PERSIST`.**
+>
+> The "keep files" boot entry (and the option `fz_persist=1`) takes a partition with that label from **any attached drive** and
+> trusts what is on it, including the home folder it brings. A drive that someone else prepared could therefore run programs with
+> administrator rights. Before starting that entry, unplug every drive you did not prepare yourself, and do not boot a FroodzOS
+> stick that has been in someone else's hands. A fix is planned with the basic security work for 0.9 to 1.0.
+
 ## Security fix: use this release to run Windows programs
 In `0.1.0-dev.12` through `0.2.0-alpha.1`, the sandbox that `fz-wine-run` puts around a Windows program did not contain it. Such a
 program could:
