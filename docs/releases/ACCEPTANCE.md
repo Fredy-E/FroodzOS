@@ -47,7 +47,7 @@ was reported as a bad Linux shutdown (the check now reads the shutdown helper's 
 The reboot-restore (stage 2) was not run in that boot, so persistence across a reboot is still unproven on the laptop.
 
 ## Second native run (dev.15, 2026-12-01): the tool repeated stage 1
-Both boots of entry `r34 RECORD` ran stage 1 and stage 2 never started: the state file left by dev.14 (written as root) could not be read by the desktop user, so the tool saw no earlier stage. The state is now also kept in `~/.fz-accept-state.json` and read through `sudo` as a fallback (dev.16). To run stage 2 on an older image: `sudo chmod 644 /run/fz-persist/accept/state.json` and then `fz-accept --stage2`. By default the tool now asks only the sound question; `--full` asks the desktop, touchpad, brightness and external-display questions as well. The first boot of the pair failed only the voice test (left and right swapped), the second passed it, with an identical amplifier order recorded in both reports.
+Both boots of entry `r34 RECORD` ran stage 1 and stage 2 never started: the state file left by dev.14 (written as root) could not be read by the desktop user, so the tool saw no earlier stage. The state is now also kept in `~/.fz-accept-state.json` and read through `sudo` as a fallback (dev.16). To run stage 2 on an older image: `sudo chmod 644 /run/fz-persist/accept/state.json` and then `fz-accept --stage2`. At that time the default asked only the sound question; since 2026-12-02 a default run asks no questions (see below), and `--full` asks the five questions in the table above. The first boot of the pair failed only the voice test (left and right swapped), the second passed it, with an identical amplifier order recorded in both reports.
 
 ## Alpha run (0.1.0-alpha.1, 2026-12-02)
 Stage 1 ran with `--full`: 29 checks passed and one failed, the external-display question (HDMI shows no picture). External displays are
@@ -58,7 +58,7 @@ driver off (`module_blacklist=dispcc_x1e80100`, as in every entry of the release
 information.
 
 For the open left/right swap, the report also records each speaker amplifier's SoundWire status and device number and the number of
-bus clashes logged, once with the device checks and again right after the voice test. One swapped boot logged a bus clash that the
+bus clashes logged, once with the device checks and again after the audio checks. One swapped boot logged a bus clash that the
 good boots did not; one sample does not show a cause.
 
 ## 0.2 addition (2026-12-02): the test AppImage and the Open Anything click
@@ -69,7 +69,7 @@ paths are stored in the state file. Stage 2 checks that both files survived the 
 exactly those two files. If stage 1 did not install it, the check is skipped with that reason. Stage 1 also checks that
 `/usr/share/kio/servicemenus/fz-open-anything.desktop` and `/usr/share/applications/fz-open-anything.desktop` exist and that the
 command in their `Exec=` lines (`/usr/local/bin/fz-open --gui %F`) exists, and it asks the owner to use the Dolphin right-click entry
-and say whether a window appeared; that question is asked without `--full`, next to the sound question. The Exec starts the file's
+and say whether a window appeared; that question was asked without `--full` next to the sound question, and since 2026-12-02 it is asked only with `--full` (see below). The Exec starts the file's
 normal viewer (for example Kate for text, Ark for a ZIP). For a kind `fz-open` only explains or refuses it shows a `kdialog` box
 when that is installed and a desktop notification otherwise (the current image has no `kdialog`), so a click should always produce
 something visible. The tool cannot automate that click, and only the owner's answer proves the menu is wired in Dolphin.

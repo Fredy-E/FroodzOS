@@ -129,20 +129,56 @@ def make_env(o, prefix, sandbox_home):
     fex32 = os.path.join(os.path.dirname(os.path.dirname(o["wine"])), "lib/wine/aarch64-windows", EMULATOR_DLL["x86"])
     if os.path.exists(fex32):
         env["HODLL"] = EMULATOR_DLL["x86"]  # 32-bit programs and the 32-bit half of a new prefix use FEX (Hangover build)
-    for k in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "PULSE_SERVER", "LANG"):
+    for k in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "PULSE_SERVER", "LANG", "XAUTHORITY"):
         if os.environ.get(k):
             env[k] = os.environ[k]
     return env
 
 
-def bwrap_argv(o, prefix, sandbox_home, logdir, appdir, env, inner):
+def within(child, parent):
+    """True when child is parent or lies below it."""
+    child, parent = os.path.normpath(child), os.path.normpath(parent)
+    return child == parent or child.startswith(parent.rstrip(os.sep) + os.sep)
+
+
+def program_bind(path, home, env):
+    """bwrap arguments for the program: its folder, or only the file when the folder is private."""
+    appdir = os.path.dirname(path)
     xdg = env.get("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
+    home = os.path.realpath(home)
+    private = (home, "/run/fz-persist/home/" + os.path.basename(home), xdg, "/tmp")
+    if any(within(p, appdir) for p in private):
+        return ["--ro-bind", path, path], True
+    return ["--ro-bind", appdir, appdir], False
+
+
+def wineserver_wrap(wineserver, inner):
+    """Run inner, then wait for wineserver so registry changes reach the prefix before the sandbox ends."""
+    return ["/bin/sh", "-c", 'ws=$1; shift; "$@"; r=$?; "$ws" -w; exit $r', "fz-wine", wineserver] + inner
+
+
+def bwrap_argv(o, prefix, sandbox_home, appbind, env, inner):
+    xdg = env.get("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
+    hidden = [d for d in ("/run", "/mnt", "/media") if os.path.isdir(d)]
     a = ["bwrap", "--unshare-all"] + (["--share-net"] if o["network"] else []) + [
         "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/", "/", "--tmpfs", "/home",
-        "--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev", "--dev-bind-try", "/dev/dri", "/dev/dri",
-        "--dev-bind-try", "/dev/shm", "/dev/shm", "--bind", prefix, prefix, "--bind", sandbox_home, sandbox_home,
-        "--bind", logdir, logdir, "--ro-bind", appdir, appdir, "--ro-bind-try", "/tmp/.X11-unix", "/tmp/.X11-unix",
-        "--ro-bind-try", xdg + "/wayland-0", xdg + "/wayland-0", "--ro-bind-try", xdg + "/pulse", xdg + "/pulse"]
+        "--tmpfs", "/tmp"]
+    for d in hidden:
+        a += ["--tmpfs", d]
+    a += ["--proc", "/proc", "--dev", "/dev", "--dev-bind-try", "/dev/dri", "/dev/dri",
+          "--dev-bind-try", "/dev/shm", "/dev/shm", "--bind", prefix, prefix, "--bind", sandbox_home, sandbox_home]
+    a += appbind
+    wayland = env.get("WAYLAND_DISPLAY") or "wayland-0"
+    if not os.path.isabs(wayland):
+        wayland = os.path.join(xdg, wayland)
+    a += ["--ro-bind-try", "/tmp/.X11-unix", "/tmp/.X11-unix", "--ro-bind-try", wayland, wayland,
+          "--ro-bind-try", xdg + "/pulse", xdg + "/pulse"]
+    xauth = env.get("XAUTHORITY")
+    if xauth and os.path.isfile(xauth):
+        a += ["--ro-bind", xauth, xauth]
+    resolv = os.path.realpath("/etc/resolv.conf")
+    if o["network"] and any(within(resolv, d) for d in ["/home", "/tmp"] + hidden):
+        a += ["--ro-bind-try", resolv, resolv]
     for k, v in sorted(env.items()):
         a += ["--setenv", k, v]
     return a + inner
@@ -224,8 +260,15 @@ def main(argv):
         if not ask(o, text):
             die(4, "not confirmed, nothing was run")
     env = make_env(o, prefix, sandbox_home)
+    appbind, only_file = program_bind(path, home, env)
+    if only_file and sandbox == "bwrap":
+        sys.stderr.write("fz-wine-run: %s is in a private folder; only the file itself is visible in the sandbox; "
+                         "move it into its own folder if it needs other files\n" % path)
+    wineserver = os.path.join(os.path.dirname(o["wine"]), "wineserver")
     run = ["waydroid", "app", "install", path] if kind == "apk" else wine_argv(kind, o["wine"], path, o["args"])
-    full = run if sandbox == "none" else bwrap_argv(o, prefix, sandbox_home, logdir, os.path.dirname(path), env, run)
+    if kind != "apk" and sandbox == "bwrap":
+        run = wineserver_wrap(wineserver, run)
+    full = run if sandbox == "none" else bwrap_argv(o, prefix, sandbox_home, appbind, env, run)
     if o["dry"]:
         print(json.dumps({"argv": full, "env": env, "prefix": prefix, "log": logpath, "sandbox": sandbox}))
         return 0
@@ -234,22 +277,50 @@ def main(argv):
     os.chmod(prefix, 0o700)
     penv = dict(os.environ, **env)
     penv["HOME"] = home
-    if kind != "apk" and not os.path.exists(os.path.join(prefix, ".fz-prefix-ok")):
-        boot = dict(penv, WINEDLLOVERRIDES="mscoree,mshtml=")
-        with open(logpath, "ab") as lg:
-            r = subprocess.run([o["wine"], "wineboot", "-i"], env=boot, stdout=lg, stderr=lg)
+    marker = prefix + ".ready"
+    if kind != "apk" and not os.path.exists(marker):
+        boot = dict(env, WINEDLLOVERRIDES="mscoree,mshtml=")
+        if sandbox == "bwrap":
+            boot_argv = bwrap_argv(o, prefix, sandbox_home, appbind, boot,
+                                   wineserver_wrap(wineserver, [o["wine"], "wineboot", "-i"]))
+            boot_env = dict(os.environ)
+        else:
+            boot_argv = [o["wine"], "wineboot", "-i"]
+            boot_env = dict(penv, WINEDLLOVERRIDES="mscoree,mshtml=")
+        try:
+            with open(logpath, "ab") as lg:
+                r = subprocess.run(boot_argv, env=boot_env, stdout=lg, stderr=lg, timeout=1800)
+        except subprocess.TimeoutExpired:
+            die(5, "creating the Wine prefix timed out (see %s)" % logpath)
         if r.returncode != 0:
             die(5, "creating the Wine prefix failed (see %s)" % logpath)
-        open(os.path.join(prefix, ".fz-prefix-ok"), "w").close()
+        if sandbox == "none":
+            try:
+                subprocess.run([wineserver, "-w"], env=penv, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=1800)
+            except subprocess.TimeoutExpired:
+                try:
+                    subprocess.run([wineserver, "-k"], env=penv, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=20)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+                die(5, "Wine did not finish setting up the prefix (see %s)" % logpath)
+            except OSError:
+                die(5, "cannot run wineserver (see %s)" % logpath)
+        open(marker, "w").close()
     t0 = time.time()
     with open(logpath, "ab") as lg:
         code = subprocess.run(full, env=penv if sandbox == "none" else dict(os.environ), stdout=lg, stderr=lg).returncode
-    try:
-        if kind != "apk":
-            subprocess.run([os.path.join(os.path.dirname(o["wine"]), "wineserver"), "-k"], env=penv,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
-    except (OSError, subprocess.SubprocessError):
-        pass
+    if kind != "apk" and sandbox == "none":
+        try:
+            subprocess.run([wineserver, "-w"], env=penv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+        try:
+            subprocess.run([wineserver, "-k"], env=penv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            pass
     rec = {"ts": stamp, "file": path, "argv": full, "prefix": prefix, "wine": o["wine"], "sandbox": sandbox,
            "exit": code, "seconds": round(time.time() - t0, 2), "log": logpath}
     with open(os.path.join(os.path.dirname(logdir), "runs.jsonl"), "a") as jf:

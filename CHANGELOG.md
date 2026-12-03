@@ -10,6 +10,8 @@ Status: **second alpha `v0.2.0-alpha.1` Chaffee released 2026-12-02 as a GitHub 
 
 ### Not in a released image (source changes after 0.2.0-alpha.1)
 - `fz-accept`: the spoken sound test is removed and the Open Anything question moved behind `--full`, so a default run asks nothing.
+- `fz-wine-run` security fixes (**released images up to 0.2.0-alpha.1 are affected: run only Windows programs you trust there**): the sandbox now also hides `/run`, `/mnt` and `/media`, so a program can no longer read the persistent home or reach the desktop's D-Bus session bus; the log folder is no longer bound (a link planted there made the launcher write outside the sandbox); a program lying directly in the home folder is bound as the file alone instead of exposing the whole home.
+- `fz-wine-run` installs: the prefix is created inside the same sandbox (marker `<prefix>.ready`) and every Wine run waits for `wineserver -w`, so installers use `Program Files` and registry changes are kept.
 
 ### Released (2026-12-02, 0.2.0-alpha.1 — FroodzOS 0.2 Chaffee, ARM64 Alpha)
 Second alpha (build `chaffee-public-alpha-20261202.1`, root r40, tagged source 61b5c5d). Declared scope and limits: `docs/releases/SUPPORT-MATRIX-0.2.md`. The changes planned as 0.1.0-alpha.2 are part of it; no 0.1.0-alpha.2 was released. Same 764 packages and boot images as 0.1.0-alpha.1. Laptop test (owner, three boots from the test menu): stage 1 29 passed, 1 failed (Open Anything question answered without using Dolphin), stage 2 21 passed, 0 failed, third boot Open Anything works. Released by owner decision without policy gate 1 and with two Helium rights points open.

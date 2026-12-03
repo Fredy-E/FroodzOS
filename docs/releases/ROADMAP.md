@@ -4,17 +4,17 @@ All25 names/classes are selected by the owner in [CODENAMES.md](CODENAMES.md).
 The following engineering scopes retain the previously supplied structure
 draft's recommendations. They are **not** completed releases, committed dates,
 owner-promised feature lists or publication permission. Features can land early;
-Hellcat does not defer today's Hermes priority. A failed gate stops promotion,
-not all safe source/test work. Current identity remains **0.1.0-dev Maverick**.
+a later series does not defer work on the current main goal. A failed gate stops promotion,
+not all safe source/test work. Current identity is **0.2.0-alpha.1 Chaffee**; work toward 0.3 Hellcat has begun.
 
 **Cross-cutting main goal (all series):** open every kind of file and run other platforms' apps and operating systems as natively as feasible; plan and
 feasibility in [UNIVERSAL-COMPATIBILITY.md](UNIVERSAL-COMPATIBILITY.md). It is a direction, not a delivered feature or a dated promise.
 
 | Series | Selected codename | Intended class | Recommended qualification focus — not delivered status |
 |---|---|---|---|
-| 0.1 | Maverick | Alpha | Qualify the first experimental, board-specific live baseline: native boot, usable text console/input, documented networking, safe shutdown and tested recovery. Establish release provenance and legal/publication gates. Hermes is included only if its own integration is accepted. |
+| 0.1 | Maverick | Alpha | Qualify the first experimental, board-specific live baseline: native boot, usable text console/input, documented networking, safe shutdown and tested recovery. Establish release provenance and legal/publication gates. |
 | 0.2 | Chaffee | Alpha | Qualify a repeatable persistent live workspace: preserve the already accepted HOME proof and add real installed-application/settings/tool persistence. Do not repeat the sealed HOME challenge. |
-| 0.3 | Hellcat | Alpha | Qualify the developer/AI workstation: native Hermes installation/authentication and skills/tools, bounded process lifetime including privileged paths, and recovery from interrupted setup. This work can land earlier; the name does not defer the current priority. |
+| 0.3 | Hellcat | Alpha | Qualify Windows programs through Wine with FEX: test programs run automatically by `fz-accept`, installed programs survive a reboot, fix launcher problems, and try Microsoft Office / Microsoft 365 web sign-in and state the result either way. Carry over the `fz-accept` Open Anything confirmation, native boot of the release menu, the record-mode screen-capture stop timeout and the stale compatibility docs. Then the release steps. DXVK/VKD3D (needs GPU), HDMI/USB-C display, suspend, a Windows VM and installer/updates are not in 0.3. |
 | 0.4 | Viper | Alpha | Consolidate the primary laptop desktop and input experience; resolve or explicitly delimit graphics, touchpad, diagnostics and usability gaps. Close beta-blocking safety defects. |
 | 0.5 | Raptor | Beta | First qualified beta of the declared target configuration: cohesive desktop/live workflow, critical input/network/power/thermal behavior verified, support matrix and known limitations published. |
 | 0.6 | Pershing | Beta | Qualify the maintained update lifecycle: project-controlled signed package/repository integration, tested updates and recovery. This is not permission to postpone artifact integrity or redistribution checks until 0.6. |
@@ -48,7 +48,7 @@ passes the same gates as any other feature (rights review, hardware test, honest
 |---|---|---|
 | 0.1 | Maverick | Qualify the first live baseline; the goal and the extension catalogue are recorded. |
 | 0.2 | Chaffee | **Phase 1 first slice:** archive, document, image and media handlers in the image and a first "Open Anything" launcher. |
-| 0.3 | Hellcat | AI workstation (Hermes) and **Phase 2 start:** Windows programs through Wine with FEX-Emu or Box64. |
+| 0.3 | Hellcat | Windows programs through Wine with FEX: automatic test programs in `fz-accept`, installed programs survive a reboot, launcher fixes, and a Microsoft Office / Microsoft 365 web sign-in trial with the result stated either way; then release steps. |
 | 0.4 | Viper | Close the desktop and hardware gaps the compatibility layers need: brightness, battery, GPU acceleration, touchpad gestures, audio. |
 | 0.5 | Raptor | First qualified beta with a published support matrix, a tested Windows-app set and **Phase 3:** Android apps through Waydroid. |
 | 0.6 | Pershing | Signed update lifecycle that also covers the compatibility packages. |

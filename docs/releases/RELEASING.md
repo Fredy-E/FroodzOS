@@ -16,7 +16,7 @@ The authority for promotion gates is [POLICY.md](POLICY.md). Publishing constrai
 | Product development version | `0.1.0-dev`, then `0.1.0-dev.2`, `0.1.0-dev.3`, ... | `0.1.0-dev.2` |
 | Development tag | `v<version>-<codename-slug>` | `v0.1.0-dev-maverick`, `v0.1.0-dev.2-maverick` |
 | Build id | `<codename-slug>-public-dev-YYYYMMDD.N` | `maverick-public-dev-20261111.2` |
-| Qualified alpha tag | `v0.1.0-alpha.1`, as proposed in POLICY.md | no such tag exists yet |
+| Qualified alpha tag | `v<version>-alpha.<N>` | `v0.2.0-alpha.1` (released 2026-12-02); next is 0.3 Hellcat |
 
 The validator accepts `-dev` with a `.N` counter. Start with the plain `-dev` version and increment the counter for
 each later development build of the same version; never reuse a number. The codename slug is the selected codename
@@ -24,7 +24,7 @@ in lower case with spaces replaced by hyphens, as recorded in `release/codenames
 
 A patch keeps its series codename: product `1.0.1` is Sherman and product `1.5.1` is Super Sherman. Component,
 fixture, board and build identifiers are separate namespaces and never become a product release. For a qualified
-alpha, use the exact proposed display **FroodzOS 0.1 Maverick — ARM64 Alpha**; do not silently promote a development
+alpha, use the exact selected display (for example **FroodzOS 0.2 Chaffee — ARM64 Alpha**); do not silently promote a development
 build to it. See [POLICY.md](POLICY.md).
 
 ## 2. Release checklist

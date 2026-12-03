@@ -8,7 +8,7 @@ No 4.1+ codename is assigned. Scope recommendations in `ROADMAP.md` are not
 owner-promised features or dates. `release/current.json` is development identity,
 not an admission receipt, build manifest or physical-delivery grant.
 
-- Product: `0.1.0-dev`, Maverick; advancement follows demonstrated OS progress.
+- Product: `0.2.0-alpha.1`, Chaffee (pre-release); next is 0.3 Hellcat. Advancement follows demonstrated OS progress.
 - Component: Hermes setup `1.1.2`, workspace v2, packager v2/v3; these do not mean
   product Mustang, Abrams or Blackbird.
 - Fixture/review: R5/R2; these are evidence revisions, not OS versions.
@@ -17,11 +17,11 @@ not an admission receipt, build manifest or physical-delivery grant.
 - A patch retains its series codename: product `1.0.1` is Sherman, product
   `1.5.1` is Super Sherman. Never parse a component version as a product release.
 
-For a future qualified first alpha, `v0.1.0-alpha.1` is a proposed tag format,
-not a created tag. The corresponding intended display is exactly
-**FroodzOS 0.1 Maverick — ARM64 Alpha**. The current dev target is not silently
-promoted to that prerelease. More tests, helper edits or successful copying do
-not advance the OS version. Beta/RC/stable describe evidence-backed release
+`v0.1.0-alpha.1` and `v0.2.0-alpha.1` exist as GitHub pre-releases; their displays
+are exactly **FroodzOS 0.1 Maverick — ARM64 Alpha** and
+**FroodzOS 0.2 Chaffee — ARM64 Alpha**. Work toward 0.3 Hellcat has begun; no 0.3
+image exists, and a development build is not silently promoted to an alpha tag. More tests, helper
+edits or successful copying do not advance the OS version. Beta/RC/stable describe evidence-backed release
 classes, not elapsed time or aesthetic maturity. Major versions require a
 justified approved platform change and migration/recovery qualification.
 
@@ -38,9 +38,10 @@ bytes and explicitly declared support scope. All applicable gates must pass:
    and recovery; test results must name their real evidence class and board.
 3. **Integration/persistence:** declared persistent features survive the required
    reboot; preserve accepted HOME evidence instead of repeating its challenge.
-   Advertising Hermes requires actual bounded privileged lifetime, approved
-   source/package/integration and owner-native install/auth/tool acceptance.
-   Dropping that scope needs an explicit owner decision, not a silent bypass.
+   Hermes is not scheduled (out of the 0.3 scope, owner decision 2026-12-02).
+   If it is taken up, advertising it requires actual bounded privileged lifetime,
+   approved source/package/integration and owner-native install/auth/tool acceptance.
+   Dropping a declared scope needs an explicit owner decision, not a silent bypass.
 4. **Artifact and supply-chain integrity:** actual artifact formats, cryptographic
    pins, matching sources, provenance, project-controlled authentication and
    an explicitly tested update/recovery path appropriate to the release scope.
@@ -65,10 +66,9 @@ with known limitations and maintenance/security/recovery obligations. Each new
 board, SoC variant or VM needs independent qualification; shared SoC identity
 and green unit fixtures are insufficient.
 
-A future compressed raw live image may be named
-`froodzos-0.1.0-alpha.1-maverick-aarch64-lenovo-83n3-live.img.xz` only if that is
-its actual content. A source ZIP or EFI executable is not a full disk image.
-No such image is built or qualified by these documents. A fresh alpha label
+A compressed raw live image's name must match its actual content, for example
+`froodzos-0.2.0-alpha.1-chaffee-aarch64-lenovo-83n3-live.img.xz`. A source ZIP
+or EFI executable is not a full disk image. A fresh alpha label
 cannot be applied to old binaries without rebuilding/requalifying their exact
 identity. Signing a file does not itself establish readiness or redistribution
 rights. No release dates are assigned here.
