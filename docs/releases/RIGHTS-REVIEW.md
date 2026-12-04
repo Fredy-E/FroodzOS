@@ -266,3 +266,26 @@ Test builds only; nothing released.
 | `/opt/wine-base` | A Windows folder that the image's own Wine makes at build time (`make-wine-base.sh`), 1754 files. All but 46 have the same content as a file in `/opt/wine`; the other 46 (3.4 MB) are what Wine writes during set-up (registry files, `.inf` files, assembly manifests, a few small stubs and a colour profile). No Wine Mono or Gecko (not downloaded: the set-up has no network). | Part of the Wine layer already covered in section 15 and `SOURCE-OFFER.md`; accepted. |
 | Build-machine data in it | The set-up runs with a neutral computer name and an empty home; the build refuses the result if it names the build machine or its folders. The one `MachineGuid` made there is replaced per user by the launcher. | Accepted. |
 | Changed files | `usr/local/bin/fz-wine-run`, `fz-accept`, `usr/local/sbin/fz-ui-capture`, one systemd drop-in (project files, GPL-2.0-or-later). | Accepted. |
+
+## 22. Addendum for the 0.3.0-alpha.1 release candidate (r46, 2026-12-03): shared Windows base
+
+Release candidate only; nothing released. The r46 root file system has sha256 `ba1b79a8209799a180718a267316c9eb906453b73459c78f72ac878ac747b0ad`.
+
+| Point | Finding | Decision |
+|---|---|---|
+| Package set | The same 764 pacman packages and versions as 0.2.0-alpha.2, plus the unchanged Helium and Wine entries of `pkglist.tsv`. | Sections 1 to 21 apply; this section records the release candidate. |
+| `/opt/wine-base/0800efe02bf4` | 1754 files, 986,598,381 bytes, 2 symlinks (`dosdevices`). 1708 files (983,149,136 bytes) are byte-identical to a file in `/opt/wine`; the 46 files (3,449,245 bytes) generated at set-up are `.update-timestamp`, `system.reg`, `user.reg`, `userdef.reg`, `system.ini`, `win.ini`, 10 driver `.inf` files, 2 `winevulkan.json`, `drivers/etc` `hosts`/`networks`/`protocol`/`services`, 3 small stubs in `syswow64` (`ddhelp.exe`, `dosx.exe`, `dsound.vxd`), 20 side-by-side assembly manifests, and the colour profile `srgb color space profile.icm`. Tree digest sha256 `ba959914e9332c6e0503182155be2baa90e1948d960508e7d49d5310ce3144a7` (sha256 of the sorted "sha256  path" list). No font file of any kind is in the base. | Part of the Wine layer; the same source, recipe and licence texts apply. Accepted. |
+| Colour profile | `srgb color space profile.icm` is byte-identical to Wine's source file `dlls/mscms/srgb2014.icc` (sha256 `384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a`); its tag reads "Copyright International Color Consortium, 2015". The ICC publishes it as free to copy and distribute; that is the ICC's published term as reproduced by third parties, to be confirmed at color.org. | Accepted, with the term to be confirmed at color.org. |
+| Build data | No build user name or path appears; "builder"/"Admin" matches are only Windows names such as "Capture Graph Builder" and "Administrative Tools"; no Microsoft copyright text is in the generated files. 1921 entries belong to uid 1000. One `MachineGuid` is in the base; the launcher replaces it per user. | Accepted. |
+| Licence texts | `/usr/share/licenses/wine` holds `AUTHORS`, `COPYING.LIB` (LGPL 2.1 text), `FEX-LICENSE` and Wine's `LICENSE`. Hangover's own top-level `LICENSE` (the same LGPL 2.1 text) was not copied because it has the same file name as Wine's. `build-wine.sh` now copies it as `HANGOVER-LICENSE`; the next Wine build carries it. | Accepted; next build carries `HANGOVER-LICENSE`. |
+
+## 23. Addendum for the released 0.3.0-alpha.1 build (2026-12-04)
+
+| Point | Finding | Decision |
+|---|---|---|
+| Build | The released image is the candidate of section 22 (build `hellcat-public-alpha-20261203.2`, root r46): the same 764 packages as 0.2.0-alpha.2 and no new third-party binary. A content comparison with the released alpha.2 root shows no firmware file added or changed. | Sections 1 to 22 apply. |
+| Source offer | `SOURCE-OFFER.md` names `/opt/wine-base`; the three-year written offer applies to this release. | Accepted. |
+| Test programs | 7-Zip was used for testing only. It is not in the image or in any release file. | Accepted. |
+| Documented open points | The open points of the earlier sections, including the colour profile term of section 22. | Unchanged; the release does not close them and no new decision was taken on them. |
+| Helium open points | Trademark and artwork terms not reviewed separately; the signing key is not otherwise certified. | Still open. The owner released 0.3.0-alpha.1 with both open (2026-12-04). |
+| Policy gate 1 | The staged source review written for the Hermes track was not run. | The owner released the alpha without it (2026-12-04); Hermes is not part of 0.3. |

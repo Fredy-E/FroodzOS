@@ -1,7 +1,8 @@
 # FroodzOS release identity and qualification
 
-**Latest alpha: `v0.2.0-alpha.2`, FroodzOS 0.2 Chaffee — ARM64 Alpha, for the Lenovo 83N3 and a declared scope only
-([release notes](RELEASE-NOTES-0.2.0-alpha.2-chaffee.md), [scope](SUPPORT-MATRIX-0.2.md)).** It is a security update of `v0.2.0-alpha.1`
+**Latest alpha: `v0.3.0-alpha.1`, FroodzOS 0.3 Hellcat — ARM64 Alpha, for the Lenovo 83N3 and a declared scope only
+([release notes](RELEASE-NOTES-0.3.0-alpha.1-hellcat.md), [scope](SUPPORT-MATRIX-0.3.md)).** Before it: `v0.2.0-alpha.2` Chaffee
+([release notes](RELEASE-NOTES-0.2.0-alpha.2-chaffee.md), [scope](SUPPORT-MATRIX-0.2.md)), a security update of `v0.2.0-alpha.1`
 ([release notes](RELEASE-NOTES-0.2.0-alpha.1-chaffee.md)). First alpha: `v0.1.0-alpha.1` Maverick
 ([release notes](RELEASE-NOTES-0.1.0-alpha.1-maverick.md), [scope](SUPPORT-MATRIX-0.1.md)).
 
@@ -9,7 +10,6 @@
 - [Current evidence and blockers](CURRENT.md): observed versus accepted versus open.
 - [Promotion and publication policy](POLICY.md): engineering gates, version namespaces and authorization.
 - [Recommended milestone scopes](ROADMAP.md): future engineering recommendations, not dates/promises.
-- 0.3 Hellcat drafts: [proposed scope](SUPPORT-MATRIX-0.3.md), [release notes](RELEASE-NOTES-0.3.0-alpha.1-hellcat.md). Not accepted, not released.
 - [Maverick alpha target](0.1-maverick.md): scope and unmet exit criteria, not shipped release notes.
 
 Machine records are `release/codenames.json`, `release/current.json` and

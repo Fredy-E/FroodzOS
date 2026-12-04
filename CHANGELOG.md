@@ -6,9 +6,10 @@ namespaces and never mean a product release. Dates are record dates, not release
 
 ## [Unreleased]
 
-Status: **`v0.2.0-alpha.2` Chaffee, a security update of the second alpha, released 2026-12-03 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.2.0-alpha.1`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
+Status: **`v0.3.0-alpha.1` Hellcat, the third alpha, released 2026-12-04 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
-### Windows programs (towards 0.3 Hellcat; in source, not in a released image yet)
+### Released (2026-12-04, 0.3.0-alpha.1 Hellcat — Windows programs)
+Build `hellcat-public-alpha-20261203.2`, root r46, tagged source 7fa664c. Same 764 packages and boot images as 0.2.0-alpha.2. Laptop (owner, test menu): `fz-accept` stage 1 34 passed, 0 failed; stage 2 23 passed, 0 failed; signing in to Word for the web worked. Released by owner decision without policy gate 1 and with two Helium rights points open; the release image's own menu was not booted on the laptop.
 - Programs start much faster: in the sandbox, one shared base per Wine build holds the Windows files and each program's
   prefix keeps only its own changes. Measured in the builder (not on the laptop): a further new program 2.3 s and about
   10 MB, before about 23 s and 943 MB; starting a set-up program 0.6 to 0.9 s, before 4.3 s.
@@ -34,6 +35,11 @@ Status: **`v0.2.0-alpha.2` Chaffee, a security update of the second alpha, relea
   state files are now replaced in one step, so a power cut cannot leave a program's setup marker empty (the program would
   then start without the shared Windows files); and two new programs starting at the same moment no longer share a
   temporary registry file. The image build no longer rejects a builder that has the same host name as the image.
+- `build-wine.sh`: Hangover's top-level `LICENSE` is copied as `HANGOVER-LICENSE` instead of colliding with Wine's
+  `LICENSE`; the r46 image predates this, so the next Wine build carries it.
+- Laptop run of the release candidate r46 (2026-12-04): both stages passed (34 and 23, no failure); the screen recorder stopped
+  normally on both boots (no backlog was waiting); the owner reports that signing in to Word for the web worked and survived the
+  restart.
 
 ### Documents (after 0.2.0-alpha.2)
 - Security timing decided by the owner: basic security at 0.9 to 1.0, advanced security at 1.5 and later (`docs/releases/ROADMAP.md`).

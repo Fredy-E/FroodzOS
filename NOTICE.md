@@ -23,6 +23,7 @@ licence.
 | Linux kernel code and driver deltas | Pinned `jglathe/linux_ms_dev_kit` at `3f0d8691afa098ba378d7d5a3968f03219887719`; GPL-2.0 as governed by each source file and the kernel's COPYING / SPDX rules. See `third_party/linux/`. No compiled kernel is distributed here. |
 | Lenovo 83N3 board DTS | Preserved `BSD-3-Clause` SPDX header and Qualcomm Innovation Center, Linaro and Jens Glathe copyright notices. See `third_party/linux/BSD-3-Clause`. The kernel tree contains other separately licensed includes; obtain them from the pinned upstream source. |
 | stubble `linux.c` / alignment delta | `ubuntu/stubble` at `9f11278e080a5c4a77db6acf4c8f75c14412087a`; preserved `LGPL-2.1-or-later` SPDX header. See `third_party/stubble/LICENSE.LGPL2.1`. |
+| Wine/Hangover 11.16 (`/opt/wine`) and the shared Windows base (`/opt/wine-base`) | Project-built from the Hangover git tag `hangover-11.16` (Wine LGPL-2.1-or-later; FEX-Emu MIT, a submodule). The base is generated at image build by `make-wine-base.sh`. Licence texts: `/opt/wine/share/doc-fz/` and `/usr/share/licenses/wine/`; source: `SOURCE-OFFER.md`. No Wine Mono, Wine Gecko, Microsoft Windows file or vendor firmware is included. |
 | `builder/initcpio/install/filesystems` | Derived from mkinitcpio 42.2; preserved `GPL-2.0-only` SPDX notice. GPL version 2 text is also included under `third_party/linux/GPL-2.0`. |
 | `testing/boot-failure/control-reference/boot/grub/grub.cfg` | A captured Ubuntu control-image GRUB configuration kept as comparison evidence; Canonical/Ubuntu and GRUB terms apply, not the project licence. |
 | `testing/boot-failure/uefi-package/usr/share/qemu/firmware/*.json` | QEMU firmware descriptor files from the EDK2/QEMU packages (upstream licences apply); retained as test-fixture evidence. |
@@ -43,9 +44,12 @@ No Windows-extracted/vendor firmware, bootable kernel image, ISO/squashfs/VHDX, 
 credential store, password database or raw private machine journal is redistributed. Referencing a
 firmware filename is not a redistribution licence.
 
-A firmware-free **development image** is published as a GitHub pre-release (`v0.1.0-dev-maverick`). It contains unmodified Arch Linux ARM
-binary packages (licences and versions in the shipped `pkglist.tsv`), one project-built kernel package, and the unmodified ALARM `grub`
-package. It does not contain firmware extracted from a Windows installation, any CachyOS repository package, or Mozilla Firefox.
+A firmware-free **alpha image** is published as a GitHub pre-release (`v0.3.0-alpha.1`, and earlier releases). It contains unmodified
+Arch Linux ARM binary packages (licences and versions in the shipped `pkglist.tsv`), one project-built kernel package, the unmodified
+ALARM `grub` package, upstream Helium with translations other than English, Arabic and French pruned, and a project-built
+Wine/Hangover 11.16 tree (`/opt/wine`). `v0.3.0-alpha.1` also carries a generated shared Windows base
+(`/opt/wine-base`); `/opt/wine-base` is not in `v0.2.0-alpha.2` or earlier. It does not contain firmware extracted from a Windows
+installation, any CachyOS repository package, Wine Mono or Wine Gecko, or Mozilla Firefox.
 The rights review, its sources and the points that remain open are in `docs/releases/RIGHTS-REVIEW.md`; the GPL written offer is in
 `docs/releases/SOURCE-OFFER.md`. Private owner-only development images with vendor firmware exist; they are not part of this archive
 and are not redistributed.

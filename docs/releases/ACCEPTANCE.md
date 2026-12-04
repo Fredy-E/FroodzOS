@@ -26,7 +26,7 @@ It also exists in the application menu as "FroodzOS acceptance test". Run it as 
 | sound card, backlight, touchpad, Bluetooth, display outputs | 2 | laptop |
 | persistent partition mounted with its binds, `fz-app install` of an Arch package, the record readable without sudo, optional Flatpak install | 3 | laptop |
 | home marker file, the installed package and the Flatpak app **after the reboot**, restore unit result, restore log, Wi-Fi back by itself | 3 (declared persistent features survive the required reboot) | laptop, needs the second run |
-| `fz-open` classifies a zip, a text file and a Windows program; Wine prints its version; the eight Microsoft 365 launchers exist | main goal | laptop |
+| `fz-open` classifies a zip, a text file and a Windows program; Wine prints its version; the `fz-webapp --list` service list has eight names (seven Microsoft 365 menu entries are installed) | main goal | laptop |
 | with `--full` only, five questions a person can answer: desktop usable, touchpad buttons right, brightness keys, external display, the Open Anything click | 2 | laptop (answers are recorded as given; "skip" is never counted as a pass) |
 
 ## Windows test programs and the Open Anything log (in source after `0.2.0-alpha.2`)
@@ -57,10 +57,14 @@ Second run the same day with r44 (base carried by the image): stage 1 34 passed,
 0 failed. 7-Zip ARM64 first-ever install 23 s, x64 install 4 s, installed programs start in under 1 s; first start after the
 restart 21 s (ARM64) and 1 s (x64). One run each, from the test menu in record mode.
 
+Release candidate r46 on 2026-12-04 (same menu, record mode, `--no-flatpak`): stage 1 34 passed, 0 failed, 5 skipped; stage 2
+after a normal restart 23 passed, 0 failed, 1 skipped. 7-Zip ARM64 first-ever install 24 s, x64 install 4 s; first start after
+the restart 40 s (ARM64) and 1 s (x64). One run each. The recorder and the screen-capture service stopped normally on both boots.
+
 ## What it cannot show
 
 - Safe shutdown is proven by the second boot not asking for a file-system check and by the stick logs of the first boot ending cleanly; read both from `Logs/`.
-- Suspend and Wi-Fi after resume (suspend is disabled in this image), USB-C display (only recorded if the owner has a screen to plug in), GPU acceleration, a real Windows program beyond the pinned test installers, signing in to Microsoft 365: these stay in the release notes as untested until someone tests them.
+- Suspend and Wi-Fi after resume (suspend is disabled in this image), USB-C display (only recorded if the owner has a screen to plug in), GPU acceleration, a real Windows program beyond the pinned test installers, signing in to Microsoft 365 (tried only by hand): what nobody has tried stays in the release notes as untested.
 - Gate 6 (owner authorisation) and the signing and rights gates are not part of this tool.
 - Which of these a 0.1 alpha would claim, call experimental or leave out is proposed in [SUPPORT-MATRIX-0.1.md](SUPPORT-MATRIX-0.1.md).
 

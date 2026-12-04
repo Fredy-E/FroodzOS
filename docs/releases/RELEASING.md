@@ -16,7 +16,7 @@ The authority for promotion gates is [POLICY.md](POLICY.md). Publishing constrai
 | Product development version | `0.1.0-dev`, then `0.1.0-dev.2`, `0.1.0-dev.3`, ... | `0.1.0-dev.2` |
 | Development tag | `v<version>-<codename-slug>` | `v0.1.0-dev-maverick`, `v0.1.0-dev.2-maverick` |
 | Build id | `<codename-slug>-public-dev-YYYYMMDD.N` | `maverick-public-dev-20261111.2` |
-| Qualified alpha tag | `v<version>-alpha.<N>` | `v0.2.0-alpha.2` (released 2026-12-03); next is 0.3 Hellcat |
+| Qualified alpha tag | `v<version>-alpha.<N>` | `v0.3.0-alpha.1` (released 2026-12-04); next is 0.4 Viper |
 
 The validator accepts `-dev` with a `.N` counter. Start with the plain `-dev` version and increment the counter for
 each later development build of the same version; never reuse a number. The codename slug is the selected codename
@@ -32,10 +32,13 @@ build to it. See [POLICY.md](POLICY.md).
 - [ ] **Confirm scope and rights.** The image is for the Lenovo IdeaPad Slim 3 15Q8X10 (83N3) only. Repeat the rights
   review for every package added since the last release. Confirm that the image contains no vendor firmware (no 83N3
   firmware extracted from Windows), no Firefox and no Arch logos, and that the source offer covers everything GPL- or
-  LGPL-licensed in the image.
-- [ ] **Build the candidate.** Use the tools in `builder/public-image/`: `build-public-root.sh` for the filtered root,
-  `build-public-uki.py` for the UKIs, `make-menu-public.py` for the GRUB menu and `make-usb-image.sh` for the raw USB
-  image. Record the exact source revision, toolchain and input hashes.
+  LGPL-licensed in the image. Include the generated `/opt/wine-base` in that review: its Wine/FEX licence texts, its font
+  handling and its place in the source offer.
+- [ ] **Build the candidate.** Use the tools in `builder/public-image/`: `build-root.sh` for the root (with
+  `build-public-root.sh` for the initial filtered root), `build-public-uki.py` for the UKIs, `make-menu-release.py`
+  for the GRUB menu and `make-usb-image.sh` for the raw USB image. Record the exact source revision, toolchain and
+  input hashes. `build-root.sh` also generates `/opt/wine-base` with `make-wine-base.sh`; record its key, file count,
+  byte size and tree digest in the manifest.
 - [ ] **Compare file listings.** Run `sfs-delta.py` on every build and review every difference. A silent truncation is
   possible if the filter stops early; it happened once during development.
 - [ ] **Emulator test.** Run `qemu-public.py` against a copy of the image. Record what it checked. This is an emulator

@@ -1,14 +1,15 @@
 # Publishing an OS image: checklist and best practice
 
-Status (2026-11-11): a firmware-free release candidate, build `maverick-public-dev-20261111.2`, exists with its manifest, package list, rights review, source offer and signature; publication is gated on the maintainer's explicit approval. The sections below are the original plan; `RIGHTS-REVIEW.md`, `SIGNING.md`, `FIRMWARE.md` and `SOURCE-OFFER.md` record how each gate was handled.
+Status (2026-12-03): the 2026-11-11 text below is kept as history. The current process is [RELEASING.md](RELEASING.md); the latest release is `0.2.0-alpha.2` (build `chaffee-public-alpha-20261203.1`). `RIGHTS-REVIEW.md`, `SIGNING.md`, `FIRMWARE.md` and `SOURCE-OFFER.md` record how each gate was handled.
 The authority for gates is [POLICY.md](POLICY.md); rights are summarised in [NOTICE.md](../../NOTICE.md).
 
 ## 1. What exists today (and what is not an ISO)
 
 The private development candidate is a **USB layout**: a GRUB menu, a unified kernel image (UKI) with a board device tree
 selected per entry, and an Arch-style live root `airootfs.sfs` (about 1.75 GB). It is not an ISO9660 image. The build
-scripts under `builder/` produce the squashfs root and the UKI; there is **no** pipeline yet for an ISO (xorriso/El Torito),
-for a raw disk image, for signing, or for an SBOM. The current build can also embed vendor firmware
+scripts under `builder/` produce the squashfs root, the UKI, the release menu and the raw USB image
+(`make-usb-image.sh`); there is **no** pipeline yet for an ISO (xorriso/El Torito) or for an SBOM. Signing is
+described in [SIGNING.md](SIGNING.md). The current build can also embed vendor firmware
 (`--require-local-firmware`); an image built that way **must never be published**.
 
 ## 2. Blockers that no packaging trick removes
@@ -16,7 +17,8 @@ for a raw disk image, for signing, or for an SBOM. The current build can also em
 1. **CachyOS repository content:** its policy prohibits redistributing the repository in other distributions. A public image
    needs a rebuild from source or replacement of every CachyOS-derived package, or written permission.
 2. **Vendor firmware** (Qualcomm/Lenovo, extracted from the owner's Windows): no redistribution grant. Ship **firmware-free**
-   and let the user stage their own with `tools/setup-local-firmware.sh`. Expect Wi-Fi, GPU and DSP to need that step.
+   and let the user stage their own with `tools/setup-local-firmware.sh`. Wi-Fi works without vendor firmware on the
+   tested laptop; GPU and DSP are not claimed.
 3. **Arch Linux ARM base and branding:** terms and trademark use are unreviewed.
 4. **GPL source:** shipping binaries requires the complete corresponding source or a valid written offer, for the kernel,
    GRUB, mkinitcpio/archiso hooks and every GPL package in the image.

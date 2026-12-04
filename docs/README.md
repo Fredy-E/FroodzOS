@@ -7,7 +7,7 @@
 | [compat/SUMMARY.md](compat/SUMMARY.md), [formats.tsv](compat/formats.tsv) | Catalogue of every file extension the project aims to open or run (generated) |
 | [releases/UNIVERSAL-COMPATIBILITY.md](releases/UNIVERSAL-COMPATIBILITY.md) | **Main goal**: open every file type and run other platforms' apps and operating systems as natively as feasible; plan and feasibility |
 | [releases/RIGHTS-REVIEW.md](releases/RIGHTS-REVIEW.md), [SOURCE-OFFER.md](releases/SOURCE-OFFER.md), [FIRMWARE.md](releases/FIRMWARE.md), [SIGNING.md](releases/SIGNING.md) | Public-image rights review, GPL source offer, firmware policy, release signing key |
-| [releases/RELEASE-NOTES-0.2.0-alpha.2-chaffee.md](releases/RELEASE-NOTES-0.2.0-alpha.2-chaffee.md) | Release notes for the current 0.2.0-alpha.2; earlier notes are in the same directory |
+| [releases/RELEASE-NOTES-0.3.0-alpha.1-hellcat.md](releases/RELEASE-NOTES-0.3.0-alpha.1-hellcat.md) | Release notes for the current 0.3.0-alpha.1; earlier notes are in the same directory |
 | [STATUS.md](STATUS.md), [TIMELINE.md](TIMELINE.md), [TASKS.md](TASKS.md) | Status snapshot (28 Oct), project timeline (through 11 Nov), task list |
 | [history/](history/README.md) | Chronological development history, including the parked Hermes track |
 | [dt26-native-desktop-success.md](dt26-native-desktop-success.md) | First native desktop evidence |
