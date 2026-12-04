@@ -1,5 +1,8 @@
 # Package origin audit of the Maverick candidate root (2026-11-11)
 
+> **Historical record.** This audit covers the 2026-11-11 Maverick candidate (603 packages). It is not the current
+> package set; use the latest `release/manifests/<build-id>.json` and `pkglist.tsv` for the release being audited.
+
 Source: `output/airootfs.sfs` (sha256 `c5f93c71193030ec0008d4182d18b403f19ab6f28034c1963f84bdd0d987fdca`), pacman local and sync
 databases, listing of all 179,477 entries. Tool: `tools/pkg-audit.py`; raw data: `output/pkg-audit.json` (private).
 

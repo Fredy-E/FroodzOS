@@ -48,7 +48,7 @@ find $R -type f \( -name '*.so' -o -name '*.so.*' \) -exec strip --strip-unneede
 for b in $R/bin/*; do [ -f "$b" ] && file "$b" | grep -q ELF && strip --strip-unneeded "$b" 2>/dev/null; done
 find $R/lib/wine -type f \( -name '*.dll' -o -name '*.exe' -o -name '*.sys' -o -name '*.drv' -o -name '*.ocx' -o -name '*.acm' -o -name '*.cpl' -o -name '*.ax' -o -name '*.tlb' -o -name '*.vxd' -o -name '*.mui' -o -name '*.so' \) -exec llvm-strip --strip-unneeded {} + 2>/dev/null
 du -sh $R; du -sh $R/lib/wine/* | sed 's/^/  /'; ls -la $R/lib/wine/aarch64-windows/*fex*
-mkdir -p $R/share/doc-fz; cp hangover/wine/LICENSE hangover/wine/COPYING.LIB hangover/wine/AUTHORS hangover/LICENSE $R/share/doc-fz/ 2>/dev/null
+mkdir -p $R/share/doc-fz; cp hangover/wine/LICENSE hangover/wine/COPYING.LIB hangover/wine/AUTHORS $R/share/doc-fz/ 2>/dev/null; cp hangover/LICENSE $R/share/doc-fz/HANGOVER-LICENSE 2>/dev/null
 cp hangover/fex/LICENSE $R/share/doc-fz/FEX-LICENSE 2>/dev/null; ls $R/share/doc-fz
 tar --sort=name --mtime=@1794400000 --owner=0 --group=0 --numeric-owner -C pack -cf - opt/wine | zstd -19 -T4 -q -o fz-wine-hangover-11.16-aarch64.tar.zst
 ls -l fz-wine-hangover-11.16-aarch64.tar.zst; sha256sum fz-wine-hangover-11.16-aarch64.tar.zst
