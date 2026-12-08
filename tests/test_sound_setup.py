@@ -108,7 +108,9 @@ class SoundSetup(unittest.TestCase):
         self.assertIn('mount --bind "$M/waydroid" /var/lib/waydroid', sc)
         self.assertLess(sc.index('/var/lib/waydroid'), sc.rindex('exit 0'))
         self.assertIn('waydroid-container.service', (OVL / 'etc/systemd/system/fz-persist.service').read_text())
-        self.assertIn('mountpoint -q /var/lib/waydroid', (OVL / 'usr/local/sbin/fz-waydroid').read_text())
+        waydroid = (OVL / 'usr/local/sbin/fz-waydroid').read_text()
+        self.assertIn('W=${FZ_WAYDROID_DIR:-/var/lib/waydroid}', waydroid)
+        self.assertIn('mountpoint -q "$W"', waydroid)
 
     def test_suspend_is_disabled_until_wifi_resume_works(self):
         sl = (OVL / 'etc/systemd/sleep.conf.d/90-froodzos-nosuspend.conf').read_text()
