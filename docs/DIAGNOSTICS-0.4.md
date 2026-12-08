@@ -77,6 +77,16 @@ fz-powercheck [--battery] [--ac] [--cpu] [--thermal] [--disk]
 - Reports go to the boot Logs folder and to the persistent partition only when each is a
   real mount; a leftover directory after a failed mount is not used.
 
+## Device-tree microphone fix-up (`--mic-vdd-micb`)
+
+The 0.4 test image can carry an opt-in device-tree change for the internal microphones, applied to a rebuilt boot
+image without a kernel rebuild: `FZ_DTB_EXTRA=--mic-vdd-micb builder/public-image/build-sound-uki.sh <base-uki> <out-uki>`.
+`fz-dtb-fixup.py --mic-vdd-micb` appends `"VA DMIC0", "vdd-micb"` and `"VA DMIC1", "vdd-micb"`
+to the `audio-routing` list of the one sound node that carries the VA DMIC routes (`/sound` on the 83N3), matching the
+board file. Every existing route and its order is kept, a second run changes nothing, and the rule refuses (exit 1, no
+output written) when that node is missing or the list already routes another source to `vdd-micb`. **UNPROVEN on
+hardware:** the change counts as working only when the microphone check (B1, "microphone level") passes on the laptop.
+
 ## One command for the whole 0.4 test (`fz-04-all`)
 
 `sudo fz-04-all` replaces the three separate boots by one start. From the first test entry

@@ -9,6 +9,7 @@ spec = importlib.util.spec_from_file_location('fzfix', ROOT / 'builder/public-im
 fz = importlib.util.module_from_spec(spec); spec.loader.exec_module(fz)
 
 PORT = 'pcie@0 { device_type = "pci"; wake-gpios = <0x40 0 1>; perst-gpios = <0x40 1 1>; };'
+ROUTES = 'audio-routing = "SpkrLeft IN", "WSA WSA_SPK1 OUT", "VA DMIC0", "VA MIC BIAS1", "VA DMIC1", "VA MIC BIAS1";'
 
 DTS = """/dts-v1/;
 / { #address-cells = <2>; #size-cells = <2>;
@@ -36,11 +37,12 @@ DTS = """/dts-v1/;
   };
   sound {
     compatible = "qcom,x1e80100-sndcard";
+    @ROUTES@
     displayport-0-dai-link { link-name = "DisplayPort0 Playback"; cpu { sound-dai = <0x32 0>; }; codec { sound-dai = <0x30 0>; }; };
     wcd-playback-dai-link { link-name = "WCD Playback"; cpu { sound-dai = <0x32 1>; }; codec { sound-dai = <0x31 0>; }; };
   };
 };
-""".replace('@PORT@', PORT)
+""".replace('@PORT@', PORT).replace('@ROUTES@', ROUTES)
 
 
 @unittest.skipUnless(shutil.which('dtc') and shutil.which('fdtput'), 'dtc/fdtput not installed')
@@ -78,6 +80,44 @@ class Fixup(unittest.TestCase):
         out = self.run_fix('--wsa-right-gpio13')
         self.assertEqual(out.count('reset-gpios = <0x41 0x0c 0x01>'), 1)     # the left amp stays on gpio12
         self.assertEqual(out.count('reset-gpios = <0x41 0x0d 0x01>'), 1)     # the right amp (speaker@0,1) moved to gpio13
+
+    MIC_BASE = ['SpkrLeft IN', 'WSA WSA_SPK1 OUT', 'VA DMIC0', 'VA MIC BIAS1', 'VA DMIC1', 'VA MIC BIAS1']
+
+    def test_mic_vdd_micb_is_opt_in_and_appends_the_two_routes_in_order(self):
+        self.assertEqual(fz.strings(fz.parse(self.run_fix())['/sound']['audio-routing']), self.MIC_BASE)
+        out = fz.parse(self.run_fix('--mic-vdd-micb'))
+        self.assertEqual(fz.strings(out['/sound']['audio-routing']),
+                         self.MIC_BASE + ['VA DMIC0', 'vdd-micb', 'VA DMIC1', 'vdd-micb'])
+
+    def test_mic_vdd_micb_is_idempotent(self):
+        d = self.build()
+        self.assertEqual(fz.main([str(d / 'a.dtb'), str(d / 'b.dtb'), '--mic-vdd-micb']), 0)
+        self.assertEqual(fz.main([str(d / 'b.dtb'), str(d / 'c.dtb'), '--mic-vdd-micb']), 0)
+        self.assertEqual((d / 'b.dtb').read_bytes(), (d / 'c.dtb').read_bytes())
+
+    def test_mic_vdd_micb_dry_run_prints_the_line_and_changes_nothing(self):
+        d = self.build()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(fz.main([str(d / 'a.dtb'), str(d / 'b.dtb'), '--mic-vdd-micb', '--dry-run']), 0)
+        self.assertIn('fz-dtb-fixup: would add "VA DMIC0", "vdd-micb" and "VA DMIC1", "vdd-micb" to the audio routing of /sound', buf.getvalue())
+        self.assertFalse((d / 'b.dtb').exists())
+
+    def test_mic_vdd_micb_refuses_when_no_sound_node_carries_the_va_routes(self):
+        d = self.build(DTS.replace(ROUTES, ''))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(fz.main([str(d / 'a.dtb'), str(d / 'b.dtb'), '--mic-vdd-micb']), 1)
+        self.assertIn('fz-dtb-fixup: refused: no sound node with an audio-routing list that carries the VA DMIC routes', buf.getvalue())
+        self.assertFalse((d / 'b.dtb').exists())
+
+    def test_mic_vdd_micb_refuses_a_conflicting_vdd_micb_route(self):
+        d = self.build(DTS.replace('"VA DMIC0", "VA MIC BIAS1"', '"VA DMIC0", "vdd-micb"'))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(fz.main([str(d / 'a.dtb'), str(d / 'b.dtb'), '--mic-vdd-micb']), 1)
+        self.assertIn('fz-dtb-fixup: refused: the audio-routing list of /sound already routes another source to vdd-micb: VA DMIC0 -> vdd-micb', buf.getvalue())
+        self.assertFalse((d / 'b.dtb').exists())
 
     def test_enable_nvme_is_opt_in_and_drops_the_orphaned_pcie_votes(self):
         base = self.run_fix()
