@@ -48,13 +48,15 @@ class PowerCheck(unittest.TestCase):
         self.power = base / "power_supply"
         self.cpu = base / "cpu"
         self.block = base / "block"
-        for path in (self.thermal, self.power, self.cpu, self.block):
+        self.dev = base / "dev"
+        for path in (self.thermal, self.power, self.cpu, self.block, self.dev):
             path.mkdir()
         self.patches = [
             mock.patch.object(MOD, "THERMAL_ROOT", str(self.thermal)),
             mock.patch.object(MOD, "POWER_SUPPLY_ROOT", str(self.power)),
             mock.patch.object(MOD, "CPU_ROOT", str(self.cpu)),
             mock.patch.object(MOD, "BLOCK_ROOT", str(self.block)),
+            mock.patch.object(MOD, "DEV_ROOT", str(self.dev)),
         ]
         for patch in self.patches:
             patch.start()
@@ -275,7 +277,31 @@ class PowerCheck(unittest.TestCase):
         with mock.patch.object(MOD.fz_diag, "run", fake_run):
             MOD.check_disk()
         self.assertEqual(self.status("disk"), "pass")
-        self.assertEqual(calls, [["blockdev", "--getro", "/dev/nvme0n1p1"]])
+        self.assertEqual(calls, [["blockdev", "--getro", os.path.join(str(self.dev), "nvme0n1p1")]])
+
+    def test_dev_fallback_ignores_nvme_nodes_that_are_not_block_devices(self):
+        for path in (self.block / "nvme0n1", self.block / "nvme0n1p1"):
+            (path / "ro").unlink()
+            path.rmdir()
+        for name in ("nvme0", "nvme-fabrics"):
+            (self.dev / name).write_text("")
+        MOD.check_disk()
+        self.assertEqual(self.status("disk"), "skip")
+        MOD.RESULTS.clear()
+        MOD.check_disk(required=True)
+        self.assertEqual(self.status("disk"), "fail")
+        self.assertIn("no NVMe block device", MOD.RESULTS[-1]["detail"])
+
+    def test_dev_fallback_finds_nvme_block_device_names(self):
+        for path in (self.block / "nvme0n1", self.block / "nvme0n1p1"):
+            (path / "ro").unlink()
+            path.rmdir()
+        for name in ("nvme0", "nvme0n1", "nvme0n1p2"):
+            (self.dev / name).write_text("")
+        with mock.patch.object(MOD.fz_diag, "run", lambda argv, timeout=30: (0, "1")):
+            MOD.check_disk()
+        self.assertEqual(self.status("disk"), "pass")
+        self.assertEqual(MOD.RESULTS[-1]["detail"], "nvme0n1=ro, nvme0n1p2=ro")
 
     def assert_no_load_children(self):
         names = [child.name for child in multiprocessing.active_children()]

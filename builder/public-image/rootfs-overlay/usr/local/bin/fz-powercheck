@@ -37,6 +37,8 @@ POWER_SUPPLY_ROOT = os.environ.get("FZ_POWERCHECK_POWER_SUPPLY", _sysfs("/sys/cl
 CPU_ROOT = os.environ.get("FZ_POWERCHECK_CPU", _sysfs("/sys/devices/system/cpu"))
 BLOCK_ROOT = os.environ.get("FZ_POWERCHECK_BLOCK", _sysfs("/sys/class/block"))
 DEV_ROOT = os.environ.get("FZ_POWERCHECK_DEV", "/dev")
+# Only real NVMe block devices (nvme0n1, nvme0n1p1): /dev also holds the controller nodes (nvme0) and nvme-fabrics.
+NVME_BLOCK_NAME = re.compile(r"^nvme[0-9]+n[0-9]+(p[0-9]+)?$")
 
 REQUIRED_CPU_ZONES = 20
 EXPECTED_ALL_ZONES = 32
@@ -318,7 +320,8 @@ def check_disk(block_root=None, dev_root=None, required=False):
              if os.path.isdir(path) or os.path.islink(path)]
     if not names:
         names = [os.path.basename(path) for path in sorted(glob.glob(os.path.join(dev_root or DEV_ROOT, "nvme*")),
-                                                             key=_natural_key)]
+                                                             key=_natural_key)
+                 if NVME_BLOCK_NAME.match(os.path.basename(path))]
     if not names:
         if required:
             return add("disk", "Internal NVMe disk and partitions are read-only", FAIL,

@@ -12,6 +12,7 @@ have() { if [ -f "$bin/$1" ] || [ -f "$bin/../sbin/$1" ]; then printf '  %-19s %
 ' "$1" "$2"; fi; }
 echo 'FroodzOS fz-* commands:'
 have fz-04-all "the whole 0.4 test in one go: checks, automatic restart, checks, power off; --load adds the CPU load"
+have fz-04-autorun "start the 0.4 test by itself after a Windows request (test menu entries only, runs once)"
 have fz-04-boot1 "first 0.4 record boot: stage 1, power, thermal and disk checks; --load-only runs the CPU load (text console)"
 have fz-04-boot2 "second 0.4 record boot: stage 2, persistence, brightness, Wi-Fi and disk re-check"
 have fz-04-recovery "recovery boot check: text console, internal disk read-only, stick writable"
