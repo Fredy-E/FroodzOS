@@ -1,0 +1,188 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# FroodzOS 0.4 candidate recipe (0.4.0-alpha.1, Lenovo IdeaPad Slim 3 15Q8X10 / 83N3 only).
+#
+# Builds the root, the two boot images, the release menu and the raw USB image of ONE candidate from one committed source tree and
+# pinned inputs, then runs the emulator tests and the content comparison with the earlier roots.  Run it in the WSL builder distro
+# (CachyOSBuilder) as the user builder, from the source tree that was exported from the commit (git archive); the tree is checked
+# against SHA256SUMS first, so what is built is what is committed.
+#
+#   CAND_COMMIT=<40 hex commit> CAND_NAME=<short build name> CAND_BUILD_ID=<build id> \
+#       build-candidate.sh check root uki menu image qemu compare        (or: all)
+#
+# Inputs (pinned below; the build stops when one differs):
+#   * root: the released-0.3 test root r46 (squashfs) plus the committed rootfs-overlay plus the extra packages of pkgs-0.4-extra.txt
+#     installed with FZ_ADD_ONLY=1 (no system upgrade, so the tested desktop and graphics stack stays as it is);
+#   * boot images: the shipped main and fallback-touchpad UKIs with ONLY the kernel (.linux: Image rebuilt with
+#     CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS=10000 on a copy of the pinned tree, see docs/releases/SAFETY-0.4.md) and the device tree
+#     (.dtbauto: the --mic-vdd-micb rule of fz-dtb-fixup.py) replaced; the initramfs, command line and every other section stay;
+#   * /etc/froodzos/kernel-backstop: the pin the device check compares with the running kernel's uname -v.
+# Output names: $FZ_BUILD_DIR/airootfs-$CAND_NAME.sfs, uki-$CAND_NAME/, FroodzOS-$VER-viper-$CAND_NAME.img (+ .sha256), and a record
+# file $FZ_BUILD_DIR/v04/cand-$CAND_NAME/record.txt.  Nothing existing is overwritten.
+set -uo pipefail
+
+PI=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SRC=$(CDPATH= cd -- "$PI/../.." && pwd)
+B=${FZ_BUILD_DIR:-/mnt/d/FroodzOS-build}
+T=$B/v04
+KERNEL_DIR=${FZ_KERNEL_DIR:-$T/kernel-r53}
+C=${FZ_CANDIDATE_DIR:-/mnt/d/FroodzOS-ARM64/maverick-dev-candidate-20261110}   # where qemu-public.py reads the menu and writes its logs
+VER=${CAND_VER:-0.4.0-alpha.1}
+
+# pins
+LOWER_SFS=$B/airootfs-r46.sfs
+LOWER_SHA=ba1b79a8209799a180718a267316c9eb906453b73459c78f72ac878ac747b0ad
+UKI_MAIN_SRC=$B/uki-final2/froodzos-maverick-dspN2.efi
+UKI_MAIN_SHA=b39e580dddcccb4eb5d2a04656424a5869cb43374bef5f84e8ffa7749593542a
+UKI_TP_SRC=$B/uki-final2/froodzos-maverick-tp.efi
+UKI_TP_SHA=87554573e1c8e7f7a6ee6ee8674679d7e367fe5963005745d7a6c9bc71352e0e
+KERNEL_IMAGE=$KERNEL_DIR/Image-r53
+KERNEL_SHA=efceebe3c0e1f2216617970b21f5191126cf25e87eed2168ba81dd9ed2bd3808
+KERNEL_UNAME_V='#4 SMP PREEMPT_DYNAMIC Tue Dec  8 21:26:37 EET 2026'
+
+die() { echo "FAIL: $*" >&2; exit 2; }
+sha() { sha256sum "$1" | cut -d' ' -f1; }
+need_env() { [ -n "${!1:-}" ] || die "$1 is not set"; }
+need_env CAND_COMMIT; need_env CAND_NAME; need_env CAND_BUILD_ID
+case "$CAND_COMMIT" in *[!0-9a-f]*|"") die "CAND_COMMIT must be 40 lowercase hex digits" ;; esac
+[ "${#CAND_COMMIT}" = 40 ] || die "CAND_COMMIT must be 40 lowercase hex digits"
+case "$CAND_NAME" in *[!A-Za-z0-9._-]*|"") die "CAND_NAME may use letters, digits, dot, dash, underscore" ;; esac
+NAME=$CAND_NAME
+W=$T/cand-$NAME
+SFS=$B/airootfs-$NAME.sfs
+UKIDIR=$B/uki-$NAME
+UKI1=$UKIDIR/froodzos-maverick-dspN2.efi
+UKI2=$UKIDIR/froodzos-maverick-tp.efi
+CFGN=grub.cfg.$NAME
+CFG=$C/output/$CFGN
+IMG=$B/FroodzOS-$VER-viper-$NAME.img
+REC=$W/record.txt
+export FZ_FONT_DIR=$B/fonts PYTHONDONTWRITEBYTECODE=1
+
+rec() { mkdir -p "$W"; echo "$*" >> "$REC"; }
+
+stage_check() {
+  [ -e "$W" ] && [ -z "${CAND_RESUME:-}" ] && die "$W exists (a candidate name is used once; CAND_RESUME=1 to continue the same build)"
+  mkdir -p "$W"
+  python3 -B "$SRC/tools/verify-publication.py" > "$W/verify-publication.out" 2>&1 || { tail -n 5 "$W/verify-publication.out"; die "source tree does not match SHA256SUMS"; }
+  [ "$(sha "$LOWER_SFS")" = "$LOWER_SHA" ] || die "r46 root does not match its pin"
+  [ "$(sha "$UKI_MAIN_SRC")" = "$UKI_MAIN_SHA" ] || die "main boot image does not match its pin"
+  [ "$(sha "$UKI_TP_SRC")" = "$UKI_TP_SHA" ] || die "fallback boot image does not match its pin"
+  [ "$(sha "$KERNEL_IMAGE")" = "$KERNEL_SHA" ] || die "rebuilt kernel Image does not match its pin"
+  grep -a -c -F "$KERNEL_UNAME_V" "$KERNEL_IMAGE" > /dev/null || die "the kernel Image does not contain the pinned uname -v"
+  for t in objcopy dtc fdtput grub-script-check mcopy mkfs.vfat unsquashfs sfdisk; do command -v "$t" > /dev/null || die "tool missing: $t"; done
+  [ -e "$SFS" ] && die "$SFS exists"
+  [ -e "$IMG" ] && die "$IMG exists"
+  [ -e "$UKIDIR" ] && [ -z "${CAND_RESUME:-}" ] && die "$UKIDIR exists"
+  free_gb=$(df -BG --output=avail "$B" | tail -n 1 | tr -dc 0-9)
+  [ "${free_gb:-0}" -ge 40 ] || die "less than 40 GB free on $B"
+  : > "$REC"
+  rec "candidate $NAME version $VER build $CAND_BUILD_ID"
+  rec "source commit $CAND_COMMIT (tree verified against SHA256SUMS)"
+  rec "pins: r46 root $LOWER_SHA; main UKI $UKI_MAIN_SHA; tp UKI $UKI_TP_SHA; kernel Image $KERNEL_SHA; uname -v '$KERNEL_UNAME_V'"
+  rec "builder: $(uname -srm); $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "CHECK_OK"
+}
+
+stage_root() {
+  [ -e "$SFS" ] && die "$SFS exists"
+  # the pin file for the device check, inside a private copy of the build directory (the committed tree stays untouched)
+  pin=$W/kernel-backstop
+  {
+    echo "# FroodzOS 0.4 pinned rebuilt kernel, written by build-candidate.sh"
+    echo "uname_version=$KERNEL_UNAME_V"
+    echo "thermal_emergency_poweroff_delay_ms=10000"
+    echo "kernel_image_sha256=$KERNEL_SHA"
+    echo "source_commit=$CAND_COMMIT"
+  } > "$pin"
+  pkgs=$(sed 's/#.*//' "$PI/pkgs-0.4-extra.txt" | xargs)
+  [ -n "$pkgs" ] || die "no extra packages listed"
+  echo "extra packages: $pkgs"
+  env LOWERSFS="$LOWER_SFS" PINSHA="$LOWER_SHA" FZ_ADD_ONLY=1 OUTNAME="$NAME" VER_ID="$VER" BUILD_ID="$CAND_BUILD_ID" \
+      PKGS="$pkgs" OVL="$PI/rootfs-overlay" FZ_KERNEL_BACKSTOP_FILE="$pin" \
+      bash "$PI/build-root.sh" > "$W/root-build.log" 2>&1
+  rc=$?
+  tail -n 6 "$W/root-build.log"
+  [ "$rc" = 0 ] && [ -f "$SFS" ] || die "root build failed (rc=$rc), see $W/root-build.log"
+  grep -q "kernel backstop pin installed" "$W/root-build.log" || die "the kernel pin was not installed"
+  grep -q "bluetooth.service enabled" "$W/root-build.log" || die "bluetooth.service was not enabled (is bluez in the root?)"
+  sha256sum "$SFS" | tee "$SFS.sha256"
+  rec "root $SFS sha256 $(sha "$SFS") size $(stat -c %s "$SFS")"
+  rec "extra packages: $pkgs"
+  echo "ROOT_OK"
+}
+
+uki_one() {  # <source uki> <output uki> <label>
+  src=$1; out=$2; label=$3
+  objcopy -O binary --only-section=.dtbauto "$src" "$W/$label.dtb.in" || die "cannot extract the device tree of $label"
+  python3 -B "$PI/fz-dtb-fixup.py" "$W/$label.dtb.in" "$W/$label.dtb.out" --mic-vdd-micb > "$W/$label.fixup.out" 2>&1
+  rc=$?
+  cat "$W/$label.fixup.out"
+  [ "$rc" = 0 ] || die "fz-dtb-fixup failed on $label"
+  grep -q "added \"VA DMIC0\"" "$W/$label.fixup.out" || die "the microphone rule did not apply to $label (already there or refused)"
+  python3 -B "$PI/build-gfx-variant-uki.py" "$src" - "$out" "@linux=$KERNEL_IMAGE" "@dtb=$W/$label.dtb.out" > "$W/$label.uki.out" 2>&1
+  rc=$?
+  tail -n 3 "$W/$label.uki.out"
+  [ "$rc" = 0 ] && [ -f "$out" ] || die "boot image build failed for $label"
+  rec "boot image $label $(basename "$out") sha256 $(sha "$out") size $(stat -c %s "$out") (from $(sha "$src"))"
+}
+
+stage_uki() {
+  mkdir -p "$UKIDIR"
+  [ -e "$UKI1" ] || [ -e "$UKI2" ] && die "boot images already exist in $UKIDIR"
+  uki_one "$UKI_MAIN_SRC" "$UKI1" main
+  uki_one "$UKI_TP_SRC" "$UKI2" tp
+  # the kernel inside must be the pinned one
+  for u in "$UKI1" "$UKI2"; do
+    objcopy -O binary --only-section=.linux "$u" "$W/check-linux.bin" || die "cannot read .linux of $u"
+    [ "$(sha "$W/check-linux.bin")" = "$KERNEL_SHA" ] || die "$u does not carry the pinned kernel"
+  done
+  echo "UKI_OK"
+}
+
+stage_menu() {
+  mkdir -p "$(dirname "$CFG")"
+  [ -e "$CFG" ] && die "$CFG exists"
+  python3 -B "$PI/make-menu-release.py" --version "$VER" --out "$CFG" || die "menu generation failed"
+  grub-script-check "$CFG" || die "grub-script-check failed on the menu"
+  rec "menu $CFG sha256 $(sha "$CFG")"
+  echo "MENU_OK"
+}
+
+stage_image() {
+  [ -e "$IMG" ] && die "$IMG exists"
+  bash "$PI/make-usb-image.sh" "$IMG" "$SFS" froodzos "$CFG" "$UKI1" "$UKI2" > "$W/mkimg.out" 2>&1 || { tail -n 8 "$W/mkimg.out"; die "image build failed"; }
+  tail -n 4 "$W/mkimg.out"
+  rec "image $IMG sha256 $(cat "$IMG.sha256") size $(stat -c %s "$IMG")"
+  echo "IMAGE_OK"
+}
+
+stage_qemu() {
+  cd "$PI" || die "cannot enter $PI"
+  env FZ_SMP=4 FZ_IMG="$(basename "$IMG")" FZ_EXPECT_BUILD="$CAND_BUILD_ID" FZ_CFG="$CFGN" FZ_NVME=1 FZ_TAG="public-image-$NAME-qemu-main" \
+      python3 -B qemu-public.py > "$W/qemu-main.log" 2>&1
+  echo "MAIN_EXIT=$?"; tail -n 5 "$W/qemu-main.log"
+  env FZ_SMP=4 FZ_IMG="$(basename "$IMG")" FZ_EXPECT_BUILD="$CAND_BUILD_ID" FZ_CFG="$CFGN" FZ_WINDOWS_DIR="$B/tmp/rc-task/emu-windows-tests" FZ_PERSIST_MB=3072 \
+      FZ_TAG="public-image-$NAME-qemu-cycle" python3 -B qemu-cycle.py > "$W/qemu-cycle.log" 2>&1
+  echo "CYCLE_EXIT=$?"; tail -n 5 "$W/qemu-cycle.log"
+  rec "emulator logs: $W/qemu-main.log, $W/qemu-cycle.log (emulator results are not hardware evidence)"
+}
+
+stage_compare() {
+  for old in r46 r52; do
+    bash "$B/v03/compare-roots.sh" "$B/airootfs-$old.sfs" "$SFS" > "$W/compare-$old.out" 2>&1
+    echo "COMPARE_$old EXIT=$?"; grep -v "^  opt/wine-base/" "$W/compare-$old.out" | head -n 60
+  done
+  echo "COMPARE_DONE"
+}
+
+if [ "$#" -eq 0 ]; then die "usage: build-candidate.sh check|root|uki|menu|image|qemu|compare ... | all"; fi
+stages=("$@")
+[ "${stages[0]}" = all ] && stages=(check root uki menu image qemu compare)
+for s in "${stages[@]}"; do
+  case "$s" in
+    check|root|uki|menu|image|qemu|compare) echo "== stage $s $(date -u +%T)"; "stage_$s" ;;
+    *) die "unknown stage: $s" ;;
+  esac
+done
+echo "CANDIDATE_STAGES_DONE"

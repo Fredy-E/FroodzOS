@@ -136,6 +136,22 @@ sudo ln -sf ../fz-thermal-guard.service "$BASE/merged/etc/systemd/system/multi-u
 sudo ln -sf ../fz-04-all-resume.service "$BASE/merged/etc/systemd/system/multi-user.target.wants/fz-04-all-resume.service"
 # automatic start from Windows (fz-04-autorun): does nothing without fz_test_autorun=1 on the kernel line and a request file on the stick
 sudo ln -sf ../fz-04-autorun.service "$BASE/merged/etc/systemd/system/multi-user.target.wants/fz-04-autorun.service"
+# Bluetooth (0.4): when the bluez package is in the root (PKGS, see pkgs-0.4-extra.txt) the daemon starts at boot and answers on D-Bus
+# (what `systemctl enable bluetooth` does, plus multi-user.target so the device check sees it); without the package nothing changes
+if sudo test -f "$BASE/merged/usr/lib/systemd/system/bluetooth.service"; then
+  sudo ln -sf /usr/lib/systemd/system/bluetooth.service "$BASE/merged/etc/systemd/system/multi-user.target.wants/bluetooth.service"
+  sudo mkdir -p "$BASE/merged/etc/systemd/system/bluetooth.target.wants"
+  sudo ln -sf /usr/lib/systemd/system/bluetooth.service "$BASE/merged/etc/systemd/system/bluetooth.target.wants/bluetooth.service"
+  sudo ln -sf /usr/lib/systemd/system/bluetooth.service "$BASE/merged/etc/systemd/system/dbus-org.bluez.service"
+  echo "bluetooth.service enabled"
+fi
+# pinned rebuilt kernel (0.4): FZ_KERNEL_BACKSTOP_FILE is a small key=value file written by build-candidate.sh; the device check
+# fz-powercheck --expect-kernel-backstop compares it with the running kernel's uname -v
+if [ -n "${FZ_KERNEL_BACKSTOP_FILE:-}" ]; then
+  test -s "$FZ_KERNEL_BACKSTOP_FILE" || { echo "FZ_KERNEL_BACKSTOP_FILE is empty or missing"; exit 5; }
+  sudo install -D -m 644 -o root -g root "$FZ_KERNEL_BACKSTOP_FILE" "$BASE/merged/etc/froodzos/kernel-backstop"
+  echo "kernel backstop pin installed"
+fi
 # the sound set-up runs from a timer (fz_sound=1 only): a oneshot unit inside the boot transaction coincided with the desktop failing to start in laptop tests (dev.5, entry 2)
 sudo rm -f "$BASE/merged/etc/systemd/system/multi-user.target.wants/fz-sound-setup.service"
 sudo mkdir -p "$BASE/merged/etc/systemd/system/timers.target.wants"

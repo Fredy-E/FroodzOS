@@ -30,6 +30,11 @@ for such a request) makes this tool set the firmware's one-time start (BootNext)
 only, right before the restart.  Nothing else in the firmware is written; if it cannot be done the test does not
 restart in the middle, it writes the summary and ends as asked.
 
+Release menu: its default entry is the desktop, so before the restart in step 2 (and the power-off with --cold) this tool
+sets the stick menu's one-shot next_entry to the self-test entry (fz_selftest) and the menu starts that entry once after the
+restart; if the menu cannot be set, an unattended run (--rearm-bootnext) does not restart in the middle, and the setting is
+taken back when the restart does not happen.  Older test menus, whose first entry is the test, are left alone.
+
 Only one run at a time: a second start (by hand while the automatic one is waiting) is refused.
 """
 import argparse
@@ -371,19 +376,48 @@ def _start(args, sleep):
                 return second_half_impossible(args, info, then, why, started, sleep)
             print("The firmware's one-time start is set once more (BootNext), for the stick's one-shot entry only.",
                   flush=True)
+        selected, why = select_second_half_entry()
+        if not selected:
+            if args.rearm_bootnext:
+                # started from Windows, nobody is at the keyboard: without the entry the second half would never start
+                withdraw_one_shot(armed)
+                return second_half_impossible(args, info, then, "the stick's menu could not be set to start the "
+                                              "self-test entry (%s)" % why, started, sleep)
+            print("WARNING: the stick's menu could not be set to start the self-test entry again (%s). "
+                  "Choose it in the menu yourself after the restart." % why, file=sys.stderr, flush=True)
         rc, out = systemctl("--no-block", "poweroff" if args.cold else "reboot")
     except (KeyboardInterrupt, fz_diag.Interrupted):
         withdraw_one_shot(armed)
+        withdraw_second_half_entry()
         clear_state()
         print("\nStopped. Nothing is pending any more.", flush=True)
         return 130
     if rc != 0:
         withdraw_one_shot(armed)
+        withdraw_second_half_entry()
         clear_state()
         print("\nThe %s command failed (%s). Nothing is pending any more." % ("power-off" if args.cold else "restart", out),
               file=sys.stderr)
         return 1
     return 0
+
+
+def select_second_half_entry():
+    """On a menu that has the self-test entry, make the stick's menu start that entry once after the restart (the menu's
+    default entry is the desktop).  Returns (ok, why); (True, "") also when the menu has no such entry, because older test
+    menus start the test entry by default."""
+    if not fz_diag.selftest_entry_available():
+        return True, ""
+    ok, why = fz_diag.set_next_boot_entry(fz_diag.SELFTEST_ENTRY_ID)
+    if ok:
+        print("The stick's menu will start the self-test entry once after the restart.", flush=True)
+    return ok, why
+
+
+def withdraw_second_half_entry():
+    """Take the menu's one-shot setting back when the restart did not happen (never left for some later start)."""
+    if fz_diag.selftest_entry_available():
+        fz_diag.clear_next_boot_entry()
 
 
 def withdraw_one_shot(armed):
