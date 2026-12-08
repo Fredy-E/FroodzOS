@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""make-menu-release.py: the downloadable image's GRUB menu (titles, order, UKIs and kernel options)."""
+"""make-menu-release.py: the downloadable image's GRUB menu (titles, order, ids, UKIs and kernel options)."""
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,8 @@ DESKTOP = (
     'systemd.unit=multi-user.target systemd.show_status=1 kestrel_efilog=0 '
     'kestrel_graphics_unbounded=1 sysctl.kernel.apparmor_restrict_unprivileged_userns=0 fz_touchpad=1'
 )
+SELFTEST = DESKTOP.replace('cow_spacesize=2G', 'cow_spacesize=3G') + (
+    ' fz_sound=1 fz_persist=1 fz_test_autorun=1')
 RECOVERY = DESKTOP.replace('kestrel_graphics=1', 'kestrel_graphics=0').replace(
     ' kestrel_graphics_unbounded=1', '')
 TITLES = [
@@ -29,8 +32,33 @@ TITLES = [
     'FroodzOS - keep files, with sound (needs FROODZ_PERSIST)',
     'FroodzOS - fallback touchpad driver',
     'recovery - text console, nothing saved',
+    'FroodzOS - 0.4 self-test (restarts once)',
+    'Windows (internal disk)',
     'Firmware boot menu',
 ]
+SELFTEST_INDEX = 5
+WINDOWS_INDEX = 6
+WINDOWS_BLOCK = """\
+menuentry 'Windows (internal disk)' --id fz_windows {
+    terminal_output console
+    insmod part_gpt
+    insmod fat
+    insmod search_fs_file
+    insmod chain
+    search --no-floppy --file --set=root /EFI/Microsoft/Boot/bootmgfw.efi
+    chainloader /EFI/Microsoft/Boot/bootmgfw.efi
+    boot
+}"""
+NEXT_ENTRY_BLOCK = """\
+insmod loadenv
+load_env next_entry
+if [ -n "$next_entry" ]; then
+    set default="$next_entry"
+    set timeout=3
+    set next_entry=
+    save_env next_entry
+fi
+"""
 
 
 def run_script(*args):
@@ -44,7 +72,7 @@ def parse_entries(text):
     lines = text.split('\n')
     i = 0
     while i < len(lines):
-        match = re.fullmatch(r"menuentry '([^']*)' \{", lines[i])
+        match = re.fullmatch(r"menuentry '([^']*)'(?: --id ([A-Za-z0-9_]+))? \{", lines[i])
         if not match:
             i += 1
             continue
@@ -53,7 +81,7 @@ def parse_entries(text):
         while i < len(lines) and lines[i] != '}':
             body.append(lines[i])
             i += 1
-        entries.append((match.group(1), body))
+        entries.append((match.group(1), match.group(2), body))
         i += 1
     return entries
 
@@ -76,7 +104,14 @@ class MenuRelease(unittest.TestCase):
         return linux[0]
 
     def test_titles_and_order(self):
-        self.assertEqual(TITLES, [title for title, _ in self.entries])
+        self.assertEqual(TITLES, [title for title, _, _ in self.entries])
+
+    def test_entry_zero_is_still_the_desktop_and_the_only_ids_are_the_new_ones(self):
+        self.assertEqual(('FroodzOS %s Maverick' % VERSION, None), self.entries[0][:2])
+        self.assertEqual([None, None, None, None, None, 'fz_selftest', 'fz_windows', None],
+                         [ident for _, ident, _ in self.entries])
+        self.assertEqual(1, self.text.count('--id fz_selftest'))
+        self.assertEqual(1, self.text.count('--id fz_windows'))
 
     def test_titles_use_the_codename_of_the_requested_version(self):
         for version, codename in (('0.1.0-alpha.2', 'Maverick'), ('0.2.0-alpha.1', 'Chaffee')):
@@ -98,41 +133,69 @@ class MenuRelease(unittest.TestCase):
                 self.assertFalse(out.exists())
 
     def test_uki_per_entry(self):
-        expected = [MAIN_UKI, MAIN_UKI, MAIN_UKI, FALLBACK_UKI, MAIN_UKI, None]
-        for (title, body), uki in zip(self.entries, expected):
+        expected = [MAIN_UKI, MAIN_UKI, MAIN_UKI, FALLBACK_UKI, MAIN_UKI, MAIN_UKI, None, None]
+        for (title, _, body), uki in zip(self.entries, expected):
             with self.subTest(title=title):
                 if uki is None:
-                    self.assertEqual(['    exit'], body)
+                    self.assertFalse([line for line in body if line.startswith('    linux ')])
                 else:
                     fields = self.linux_line(body).split()
                     self.assertEqual('/EFI/Linux/' + uki, fields[1])
 
     def test_desktop_entries_use_the_exact_command_line(self):
-        self.assertEqual('    linux /EFI/Linux/%s %s' % (MAIN_UKI, DESKTOP), self.linux_line(self.entries[0][1]))
-        self.assertEqual('    linux /EFI/Linux/%s %s' % (FALLBACK_UKI, DESKTOP), self.linux_line(self.entries[3][1]))
+        self.assertEqual('    linux /EFI/Linux/%s %s' % (MAIN_UKI, DESKTOP), self.linux_line(self.entries[0][2]))
+        self.assertEqual('    linux /EFI/Linux/%s %s' % (FALLBACK_UKI, DESKTOP), self.linux_line(self.entries[3][2]))
 
     def test_sound_and_persist_options(self):
-        self.assertTrue(self.linux_line(self.entries[1][1]).endswith(' ' + DESKTOP + ' fz_sound=1'))
-        self.assertTrue(self.linux_line(self.entries[2][1]).endswith(' ' + DESKTOP + ' fz_sound=1 fz_persist=1'))
-        for title, body in self.entries:
+        self.assertEqual('    linux /EFI/Linux/%s %s fz_sound=1' % (MAIN_UKI, DESKTOP),
+                         self.linux_line(self.entries[1][2]))
+        self.assertEqual('    linux /EFI/Linux/%s %s fz_sound=1 fz_persist=1' % (MAIN_UKI, DESKTOP),
+                         self.linux_line(self.entries[2][2]))
+        for title, _, body in self.entries:
+            if not [line for line in body if line.startswith('    linux ')]:
+                continue
+            if title in (TITLES[1], TITLES[2], TITLES[SELFTEST_INDEX]):
+                continue
             with self.subTest(title=title):
-                line = self.linux_line(body) if title != TITLES[-1] else ''
-                if title == TITLES[1]:
-                    self.assertIn('fz_sound=1', line)
-                    self.assertNotIn('fz_persist', line)
-                elif title == TITLES[2]:
-                    self.assertIn('fz_sound=1', line)
-                    self.assertIn('fz_persist=1', line)
-                else:
-                    self.assertNotIn('fz_sound', line)
-                    self.assertNotIn('fz_persist', line)
+                line = self.linux_line(body)
+                self.assertNotIn('fz_sound', line)
+                self.assertNotIn('fz_persist', line)
+
+    def test_selftest_entry_is_one_text_console_boot_with_3g_and_the_three_flags(self):
+        title, ident, body = self.entries[SELFTEST_INDEX]
+        self.assertEqual('FroodzOS - 0.4 self-test (restarts once)', title)
+        self.assertEqual('fz_selftest', ident)
+        self.assertEqual(['    terminal_output console', '    set gfxpayload=keep',
+                          '    linux /EFI/Linux/%s %s' % (MAIN_UKI, SELFTEST), '    boot'], body)
+        line = self.linux_line(body)
+        self.assertIn('cow_spacesize=3G', line)
+        self.assertNotIn('cow_spacesize=2G', line)
+        self.assertTrue(line.endswith(' fz_sound=1 fz_persist=1 fz_test_autorun=1'))
+
+    def test_fz_test_autorun_is_only_on_the_selftest_entry(self):
+        self.assertEqual(1, self.text.count('fz_test_autorun=1'))
+        self.assertEqual(1, self.linux_line(self.entries[SELFTEST_INDEX][2]).count('fz_test_autorun=1'))
+
+    def test_windows_entry_is_the_stick_menu_entry_verbatim(self):
+        title, ident, body = self.entries[WINDOWS_INDEX]
+        self.assertEqual(('Windows (internal disk)', 'fz_windows'), (title, ident))
+        self.assertEqual(WINDOWS_BLOCK, '\n'.join(["menuentry '%s' --id %s {" % (title, ident)] + body + ['}']))
+        self.assertEqual(1, self.text.count(WINDOWS_BLOCK))
 
     def test_recovery_entry_is_text_console_without_unbounded_graphics(self):
-        line = self.linux_line(self.entries[4][1])
+        line = self.linux_line(self.entries[4][2])
         self.assertEqual('    linux /EFI/Linux/%s %s' % (MAIN_UKI, RECOVERY), line)
         self.assertIn('kestrel_graphics=0', line)
         self.assertNotIn('kestrel_graphics=1', line)
         self.assertNotIn('kestrel_graphics_unbounded=1', line)
+
+    def test_next_entry_block_sits_between_fz_chosen_and_video_setup(self):
+        chosen = self.text.index('if [ -n "$fz_chosen" ]; then')
+        block = self.text.index(NEXT_ENTRY_BLOCK)
+        video = self.text.index('insmod all_video')
+        self.assertLess(chosen, block)
+        self.assertLess(block, video)
+        self.assertEqual(1, self.text.count(NEXT_ENTRY_BLOCK))
 
     def test_header_is_present_and_has_no_stale_comment(self):
         for line in ('set timeout=10', 'set default=0', 'insmod all_video',
@@ -149,6 +212,13 @@ class MenuRelease(unittest.TestCase):
         result = run_script('--version', VERSION, '--out', str(second))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(self.raw, second.read_bytes())
+
+    def test_grub_script_check_accepts_the_menu(self):
+        checker = shutil.which('grub-script-check')
+        if not checker:
+            self.skipTest('grub-script-check is not on PATH')
+        result = subprocess.run([checker, str(self.out)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, result.returncode, result.stderr + result.stdout)
 
     def test_rejects_quotes_spaces_and_empty_versions(self):
         for bad in ("0.1.0-alpha.2'", '0.1.0-alpha.2"', '0.1.0 alpha.2', ''):

@@ -11,8 +11,9 @@
   What it automates (nothing else):
     1. Setup   creates ONE firmware boot entry named 'FroodzOS test stick (one-shot)' that points at the stick's
                \EFI\BOOT\BOOTAA64.EFI. It is not added to the normal boot order. Needs -Yes.
-    2. Run     writes a request file on the stick, clears the stick's one-shot menu setting, and tells the firmware
-               to start that entry ONCE on the next restart (BootNext / bootsequence). Needs -Yes.
+    2. Run     writes a request file on the stick, sets the stick's one-shot menu entry (next_entry=fz_selftest when
+               the menu has that entry, otherwise it is only cleared), and tells the firmware to start that entry ONCE
+               on the next restart (BootNext / bootsequence). Needs -Yes.
                The stick then runs fz-04-all by itself (fz-04-autorun) and, with -Then windows, restarts into this
                Windows when it is done. The firmware uses up the one-time start at the first boot, so the request also
                allows the stick to set the one-time start once more (BootNext, for this entry only) before the restart
@@ -145,6 +146,21 @@ function Clear-NextEntry {
     }
 }
 
+function Test-SelftestMenu {
+    param($Stick)
+    $cfg = Join-Path $Stick.Root 'boot\grub\grub.cfg'
+    return ((Get-Content -LiteralPath $cfg -Raw) -match '--id fz_selftest')
+}
+
+function Set-NextEntry {
+    param($Stick, [string]$EntryId)
+    $path = Join-Path $Stick.Root 'boot\grub\grubenv'
+    $vars = Read-GrubEnv $path
+    $vars['next_entry'] = $EntryId
+    Write-GrubEnv $path $vars
+    Write-Output ("Set the stick's one-shot menu entry to {0} (the first boot after the one-time start)." -f $EntryId)
+}
+
 function Assert-StickReady {
     param($Stick)
     $cfg = Join-Path $Stick.Root 'boot\grub\grub.cfg'
@@ -165,7 +181,7 @@ function Show-Status {
     Write-Output ("Stick next_entry: {0}" -f $(if ($grubenv.Contains('next_entry') -and $grubenv['next_entry']) { $grubenv['next_entry'] } else { 'none' }))
     $cfg = Join-Path $Stick.Root 'boot\grub\grub.cfg'
     $menu = Get-Content -LiteralPath $cfg -Raw
-    Write-Output ("Stick menu has the Windows entry: {0}; automatic test flag on the test entries: {1}" -f ($menu -match '--id fz_windows'), ($menu -match 'fz_test_autorun=1'))
+    Write-Output ("Stick menu has the Windows entry: {0}; automatic test flag on the test entries: {1}; self-test entry: {2}" -f ($menu -match '--id fz_windows'), ($menu -match 'fz_test_autorun=1'), ($menu -match '--id fz_selftest'))
 }
 
 function Invoke-Setup {
@@ -200,7 +216,11 @@ function Invoke-Run {
     Assert-StickReady $Stick
     $entry = Get-OurEntry
     if (-not $entry) { throw 'No firmware entry yet: run  Setup -Yes  first (or OneShot -Yes).' }
-    Clear-NextEntry $Stick
+    if (Test-SelftestMenu $Stick) {
+        Set-NextEntry $Stick 'fz_selftest'
+    } else {
+        Clear-NextEntry $Stick
+    }
     $dir = Join-Path $Stick.Root 'FroodzOS-autorun'
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')

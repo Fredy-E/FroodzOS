@@ -23,13 +23,36 @@ DESKTOP_CMDLINE = (
     'systemd.unit=multi-user.target systemd.show_status=1 kestrel_efilog=0 '
     'kestrel_graphics_unbounded=1 sysctl.kernel.apparmor_restrict_unprivileged_userns=0 fz_touchpad=1'
 )
+SELFTEST_CMDLINE = DESKTOP_CMDLINE.replace('cow_spacesize=2G', 'cow_spacesize=3G') + (
+    ' fz_sound=1 fz_persist=1 fz_test_autorun=1')
 RECOVERY_CMDLINE = DESKTOP_CMDLINE.replace('kestrel_graphics=1', 'kestrel_graphics=0').replace(
     ' kestrel_graphics_unbounded=1', '')
+WINDOWS_ENTRY = """\
+menuentry 'Windows (internal disk)' --id fz_windows {
+    terminal_output console
+    insmod part_gpt
+    insmod fat
+    insmod search_fs_file
+    insmod chain
+    search --no-floppy --file --set=root /EFI/Microsoft/Boot/bootmgfw.efi
+    chainloader /EFI/Microsoft/Boot/bootmgfw.efi
+    boot
+}"""
 HEADER = """\
 set timeout=10
 set default=0
 if [ -n "$fz_chosen" ]; then
     set timeout=-1
+fi
+# One-shot next entry: fz-04-all (restart into Windows) and the Windows test tool leave next_entry=<menu id>
+# in boot/grub/grubenv. It is used once and cleared here; without the file or the value nothing changes.
+insmod loadenv
+load_env next_entry
+if [ -n "$next_entry" ]; then
+    set default="$next_entry"
+    set timeout=3
+    set next_entry=
+    save_env next_entry
 fi
 insmod all_video
 insmod gfxterm
@@ -64,9 +87,9 @@ if [ -z "$fz_platform_done" ]; then
 fi"""
 
 
-def entry(title, uki, cmdline):
+def entry(title, uki, cmdline, ident=None):
     return '\n'.join([
-        "menuentry '%s' {" % title,
+        "menuentry '%s'%s {" % (title, ' --id %s' % ident if ident else ''),
         '    terminal_output console',
         '    set gfxpayload=keep',
         '    linux /EFI/Linux/%s %s' % (uki, cmdline),
@@ -78,7 +101,8 @@ def entry(title, uki, cmdline):
 def menu(version):
     codename = codename_for(version)
     comment = ('# FroodzOS %s menu: %s desktop; sound setup; keep files + sound; fallback touchpad; '
-               'recovery text console; firmware menu.' % (version, codename))
+               'recovery text console; 0.4 self-test; Windows (internal disk); firmware menu.'
+               % (version, codename))
     entries = [
         entry('FroodzOS %s %s' % (version, codename), MAIN_UKI, DESKTOP_CMDLINE),
         entry('FroodzOS - with sound setup', MAIN_UKI, DESKTOP_CMDLINE + ' fz_sound=1'),
@@ -86,6 +110,8 @@ def menu(version):
               DESKTOP_CMDLINE + ' fz_sound=1 fz_persist=1'),
         entry('FroodzOS - fallback touchpad driver', FALLBACK_UKI, DESKTOP_CMDLINE),
         entry('recovery - text console, nothing saved', MAIN_UKI, RECOVERY_CMDLINE),
+        entry('FroodzOS - 0.4 self-test (restarts once)', MAIN_UKI, SELFTEST_CMDLINE, 'fz_selftest'),
+        WINDOWS_ENTRY,
         "menuentry 'Firmware boot menu' {\n    exit\n}",
     ]
     return '\n'.join([comment, HEADER, ''] + ['%s\n' % e for e in entries])

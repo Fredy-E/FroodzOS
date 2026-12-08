@@ -184,7 +184,7 @@ create itself. `tools/fz-stick-test.ps1` (elevated PowerShell) does, and only fo
 |---|---|
 | `Status` | shows the stick, the menu support, the firmware entry, a pending request; changes nothing |
 | `Setup -Yes` | creates ONE firmware entry `FroodzOS test stick (one-shot)` for `\EFI\BOOT\BOOTAA64.EFI` on the stick (`bcdedit /copy {bootmgr}`); it is not added to the normal boot order |
-| `Run -Yes [-Load] [-Minutes N] [-Then windows, poweroff or stay] [-Restart]` | clears `next_entry`, writes `FroodzOS-autorun\request.json` on the stick and sets a one-shot start (`bootsequence`) of that entry; with `-Restart` restarts after `-Delay` seconds (`shutdown /a` cancels) |
+| `Run -Yes [-Load] [-Minutes N] [-Then windows, poweroff or stay] [-Restart]` | sets the stick's one-shot menu entry (`next_entry=fz_selftest` when the menu has that entry, otherwise it clears it), writes `FroodzOS-autorun\request.json` on the stick and sets a one-shot start (`bootsequence`) of that entry; with `-Restart` restarts after `-Delay` seconds (`shutdown /a` cancels) |
 | `OneShot -Yes [same options as Run]` | `Setup` (only when the entry is missing) and `Run` in one go; the stick is checked first, so nothing is created for a stick that is not ready. `tools/one-shot-bootnext.cmd` (copied to `FroodzOS-autorun\One-Shot BootNext.cmd` on the stick) asks for Administrator rights, shows what it will do, waits for a key press and runs `OneShot -Yes -Then windows -Restart -Delay 60` |
 | `Cancel` | withdraws the request and the one-shot start |
 | `Report` | prints the latest `fz-04-all-*.txt` summary from the stick |
