@@ -8,20 +8,31 @@ kernel's emergency shutdown.
 
 ## What it does
 
-It reads every `/sys/class/thermal/thermal_zone*/type` and `temp` every 5 s
+It reads every `/sys/class/thermal/thermal_zone*/type` and `temp` every 2 s
 (configurable), ignoring unreadable zones and values at or below -40 C or at or
 above 150 C.  If no zone is readable it logs that once and keeps trying.
 
-* **Stage 1** (default 95 C, 2 consecutive samples, CPU/cpuss/gpuss zones
-  only): writes each `policy*/scaling_max_freq` down to that policy's
-  `cpuinfo_min_freq` (never below it; if `scaling_min_freq` is higher, that
-  floor wins).  It never raises a policy that is already lower.  If there is no
-  cpufreq it logs that and keeps running.  The exact previous values are
-  restored after every CPU zone has stayed below 85 C for 30 s (hysteresis), on
-  SIGTERM, and by the service's `ExecStopPost` after a crash.  A small state
-  file under `/run/froodzos` makes the crash restore possible.  Restoring is
-  suppressed only while a stage-2 hold is recorded.  A capped policy that
-  something else raises again is capped again at the next reading.
+* **Stage 1** (default 90 C, 2 consecutive samples, CPU/cpuss/gpuss zones
+  only): steps each `policy*/scaling_max_freq` down one frequency level per
+  poll while any CPU zone is still at or above the trigger.  When the hottest
+  CPU zone is at or above 93 C (configurable), each poll moves down four
+  levels (`fast_step_levels`) instead of one, which gives an all-core load a
+  faster brake; below 93 C it moves one level.  The next level is the next
+  lower entry in `scaling_available_frequencies`; when that list is unreadable
+  each level is 12 percent of the policy's original maximum.  The cap never
+  goes below `cpuinfo_min_freq` (or `scaling_min_freq` when that is higher), or
+  the lowest listed frequency when no minimum is readable, and a fast step
+  stops at that floor too.  It never raises a policy that is already lower.
+  If there is no cpufreq it logs that and keeps running.  The cap is stepped
+  back up one level at a time after every CPU zone has stayed below 82 C for
+  20 s (hysteresis, one level per hold), and the exact previous values are
+  restored on SIGTERM and by the service's `ExecStopPost` after a crash.  A
+  small state file under `/run/froodzos` makes the crash restore possible.
+  Restoring is suppressed only while a stage-2 hold is recorded.  A capped
+  policy that something else raises again is stepped down again while the CPU
+  is hot.  Every cap log line carries the real number of levels moved, the new
+  level in kHz and `fast` when the fast step applied.  The gradual behaviour
+  is unit-tested only: no laptop load has run with it yet.
 * **Stage 2** (default 105 C, 3 consecutive samples, any readable zone):
   writes a clear line to the journal and `/dev/kmsg`, then runs
   `systemctl poweroff`.  Before the poweroff it caps every cpufreq policy, even
@@ -34,7 +45,7 @@ above 150 C.  If no zone is readable it logs that once and keeps trying.
   until the power is off.  If it is refused, the hold is cleared and stage 2
   retries in 60 s; if it gives no answer within 30 s, the hold and the cap are
   kept and it asks again in 60 s while still hot.  A hold is released by
-  temperature only: every CPU zone below 85 C for 30 s and no zone at the
+  temperature only: every CPU zone below 82 C for 20 s and no zone at the
   stage 2 temperature.  This also applies to a guard that starts again in the
   same boot with a hold recorded; stopping it does not restore the cap.  A status line with the hottest zone is logged
   once a minute, so a test boot records how hot the laptop became.
@@ -67,15 +78,21 @@ Values live in `/etc/froodzos/thermal-guard.conf`.  An invalid file is not
 fatal: the service logs the error to the journal and `/dev/kmsg` and runs with
 the built-in defaults, so a typo does not leave the laptop unprotected.
 `--status` prints the error, then the status with defaults, and exits 2.
-Bounds: stage 1 50-109 C, stage 2 80-110 C, release 30-104 C and below stage 1,
-stage 1 below stage 2; sample counts 1-30, release 1-3600 s, poll 1-15 s,
-summary 10-3600 s.  **Stage 2 cannot be raised above 110 C.**
+Bounds: stage 1 50 C to below 95 C (it must also stay below stage 2), the fast
+step must be above stage 1, below stage 2 and below 98 C, stage 2 80-110 C,
+release 30-104 C and below stage 1; fast step 1-12 levels, sample counts 1-30,
+release 1-3600 s, poll 1-15 s, summary 10-3600 s.  An invalid stage 1 trigger
+above 95 C is refused so the guard always slows the CPU before the 95 C abort.
+**Stage 2 cannot be raised above 110 C.**
 
 ## Limits and the laptop check
 
 The guard cannot slow the fan or start cooling: it has no fan driver.  It also
 cannot prevent a sensor failure, and its stage-2 action is a clean software
-poweroff, not a hardware cutoff.  `CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS`
+poweroff, not a hardware cutoff.  The 90 C gradual stage 1 is unit-tested
+only.  The one laptop load run so far (r50) exercised the old one-step 95 C
+cap; no laptop load has yet proved the new stepping keeps the peak below
+95 C.  `CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS`
 is set to 10000 in `boards/lenovo-83n3/kernel.config`, but that only takes
 effect with the next kernel build.  The shipped value 0 means the kernel has no
 forced fallback at all: at the 115 C critical trip it asks for an orderly

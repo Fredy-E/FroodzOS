@@ -104,11 +104,12 @@ state and powers off after 30 s (only when the summary was saved to the stick).
   half still starts by itself). `--no-reboot` stops after the first half; `--then poweroff|windows|stay`
   chooses the ending (`--no-poweroff` is the same as `--then stay`); see the next section for `windows`.
 - `--load` adds the all-core load as the last step, `--minutes N` (default 10) and `--abort-c C`
-  (default 100, so that the userspace thermal guard, which caps at 95 C, gets to act; 95 would end the
-  load at the first 95 C sample as in the r48 run). The desktop's 80 C safety stop would end the
-  session during the load, so the resume step stops `kestrel-graphics.service` (the supervisor
-  closes its own session) and runs `fz-04-boot1 --load-only` from that background service; the screen
-  switches to the text console. Stay with the laptop for that part.
+  (default 100, so that the userspace thermal guard, which starts stepping the CPU cap down at
+  90 C, gets to act; 95 would end the load at the first 95 C sample as in the r48 run). The
+  desktop's 80 C safety stop would end the session during the load, so the resume step stops
+  `kestrel-graphics.service` (the supervisor closes its own session) and runs
+  `fz-04-boot1 --load-only` from that background service; the screen switches to the text
+  console. Stay with the laptop for that part.
 - A pending state older than 6 hours is forgotten when a new test starts (a request from Windows also replaces a younger unfinished
   one), and is ignored by the resume step, as is one found in the
   boot that wrote it; only one `fz-04-all` can run at a time (lock `/run/fz-04-all.lock`, a second start is refused); a second half

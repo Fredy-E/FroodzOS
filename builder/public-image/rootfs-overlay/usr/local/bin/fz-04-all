@@ -55,7 +55,7 @@ SETTLE_STEP_S = 5
 GRAPHICS_STOP_WAIT_S = 60
 POWEROFF_GRACE_S = 30
 DEFAULT_MINUTES = 10.0
-DEFAULT_ABORT_C = 100.0          # the guard test: the userspace guard caps at 95 C, powers off at 105 C
+DEFAULT_ABORT_C = 100.0          # the guard test: the guard starts stepping down at 90 C, powers off at 105 C
 THEN_CHOICES = ("poweroff", "windows", "stay")
 
 
@@ -605,7 +605,7 @@ def main(argv=None):
     parser.add_argument("--load", action="store_true", help="add the all-core CPU load at the end (on the text screen)")
     parser.add_argument("--minutes", type=float, default=DEFAULT_MINUTES, help="load duration (default 10)")
     parser.add_argument("--abort-c", type=float, default=DEFAULT_ABORT_C,
-                        help="load abort/fail temperature (default 100: lets the thermal guard act at 95)")
+                        help="load abort/fail temperature (default 100: lets the thermal guard act at 90)")
     parser.add_argument("--cold", action="store_true", help="power off instead of restarting between the halves "
                         "(press the power button and boot the same entry; the second half still starts by itself)")
     parser.add_argument("--no-reboot", action="store_true", help="stop after the first half without restarting")
