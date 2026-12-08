@@ -6,6 +6,7 @@ from pathlib import Path
 from platform_usb_gate import check_platform_usb
 from platform_input_gate import check_platform_input
 from platform_graphics_gate import check_platform_graphics
+from initramfs_disk_ro_gate import check_disk_ro
 
 parser=argparse.ArgumentParser()
 parser.add_argument('image',type=Path)
@@ -14,6 +15,7 @@ parser.add_argument('--require-log-capture',action='store_true')
 parser.add_argument('--require-platform-usb',action='store_true')
 parser.add_argument('--require-platform-input',action='store_true')
 parser.add_argument('--require-graphics',action='store_true')
+parser.add_argument('--require-disk-ro',action='store_true')
 args=parser.parse_args()
 base=Path('/home/builder/boot-failure-tests')
 base.mkdir(exist_ok=True)
@@ -39,6 +41,8 @@ with tempfile.TemporaryDirectory(prefix='validate-',dir=base) as tmp:
         checks.update(check_platform_input(dest))
     if args.require_graphics:
         checks.update(check_platform_graphics(dest))
+    if args.require_disk_ro:
+        checks.update(check_disk_ro(dest))
     if args.require_local_firmware:
         fw=dest/'usr/lib/firmware/updates/qcom/x1p42100/LENOVO/83N3'
         names=['qcadsp8380.mbn','qccdsp8380.mbn','qcdxkmsucpurwa.mbn','adsp_dtbs.elf','cdsp_dtbs.elf']

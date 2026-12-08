@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Early copy of the internal-NVMe read-only udev rule. udev reads it in the
+# initramfs, before switch-root, so a disk that is already present there is
+# flagged read-only before systemd, udisks or a desktop can open it.
+build() {
+    local project="${KESTREL_PROJECT:?missing project path}"
+    add_file "$project/builder/public-image/rootfs-overlay/etc/udev/rules.d/90-froodzos-internal-ro.rules" \
+        /etc/udev/rules.d/90-froodzos-internal-ro.rules 644
+    add_binary blockdev
+}
+help() {
+    printf '%s\n' 'Read-only flag for internal NVMe in the initramfs (the same rule the live root uses).'
+}
