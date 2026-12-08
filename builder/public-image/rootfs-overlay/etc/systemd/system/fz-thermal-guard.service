@@ -1,0 +1,48 @@
+[Unit]
+Description=FroodzOS: userspace thermal guard (CPU cap, stage-2 clean poweroff)
+After=local-fs.target
+ConditionPathExists=/sys/class/thermal
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/fz-thermal-guard
+# A crash (even SIGKILL) must never leave scaling_max_freq capped: --restore
+# reads the state file written before the first cap and puts the old values
+# back, unless the stage-2 hold is set.
+ExecStopPost=/usr/local/sbin/fz-thermal-guard --restore
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+# A safety daemon must keep its CPU time and stay alive under memory pressure.
+OOMScoreAdjust=-900
+RuntimeDirectory=froodzos
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+UMask=0077
+
+# "No network" and general hardening.  Do NOT add ProtectKernelTunables=yes or
+# ProtectKernelLogs=yes: the guard must write cpufreq sysfs and /dev/kmsg.
+# Do NOT add PrivateDevices=yes for the same reason.  Do NOT add
+# ProtectClock=yes either: systemd then adds a DeviceAllow= rule, which makes
+# the automatic device policy closed, so /dev/kmsg cannot be opened.
+NoNewPrivileges=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+# /sys is excluded from ProtectSystem=strict, so cpufreq stays writable here;
+# no ReadWritePaths entry is needed for it (and a missing cpufreq directory
+# must not stop the unit from starting).
+ReadWritePaths=/run/froodzos
+
+[Install]
+WantedBy=multi-user.target
