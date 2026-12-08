@@ -61,6 +61,8 @@ class PersistDryRun(unittest.TestCase):
         self.assertIn("DRY mkdir -p %s/home/liveuser" % m, out)
         self.assertIn("DRY mount --bind %s/home/liveuser %s" % (m, h), out)
         self.assertIn("home of liveuser is persistent (%s/home/liveuser)" % m, out)
+        self.assertIn("DRY mount --bind %s/backlight /var/lib/systemd/backlight" % m, out)
+        self.assertIn("screen brightness is persistent", out)
         self.assertIn("DRY mount --bind %s/nm-connections /etc/NetworkManager/system-connections" % m, out)
         self.assertIn("saved Wi-Fi profiles are persistent", out)
         self.assertIn("DRY mount --bind %s/waydroid /var/lib/waydroid" % m, out)
@@ -72,7 +74,7 @@ class PersistDryRun(unittest.TestCase):
         self.assertIn("DRY mount --bind %s/nix /nix" % m, out)
         self.assertIn("the Nix store is persistent", out)
         self.assertIn("DRY mkdir -p %s/apps %s/stratum" % (m, m), out)
-        self.assertEqual(out.count("DRY mount --bind"), 6)
+        self.assertEqual(out.count("DRY mount --bind"), 7)
 
     def test_dry_run_does_not_copy_or_mount_anything(self):
         r = self.run_persist()

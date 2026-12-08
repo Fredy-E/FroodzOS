@@ -9,6 +9,10 @@ image, VLC (with its ffmpeg plug-in) is the media player, and Falkon was dropped
 Microsoft 365 for the web through `fz-open`. Wine (Hangover) has been in the image since `0.1.0-dev.12` and
 Waydroid since `0.1.0-dev.8`; the "Not in this build" table below describes dev.2 only. The current list is `pkglist.tsv` of the release.
 
+**Update (2026-12-04):** the published `0.2.0-alpha.2` image (build `chaffee-public-alpha-20261203.1`) includes VLC and Helium but no
+office suite, Haruna, mpv, Elisa, Falkon or `kdegraphics-thumbnailers`; the catalogue's in-image column now follows that release's
+`pkglist.tsv`.
+
 Extensions below are cross-checked against [`formats.tsv`](formats.tsv). Licences are as recorded in the Arch Linux
 ARM sync databases. A package being present does not, by itself, prove a desktop file association, a working decoder
 or a correct result.

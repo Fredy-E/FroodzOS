@@ -1,0 +1,892 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-gpu-test - first safe Adreno bring-up check on the Lenovo IdeaPad Slim 3 15Q8X10 (83N3).
+
+Run it by hand, with sudo, on the matching GPU-test entry:
+
+    sudo fz-gpu-test gem     # gem_noc can be enabled; no GPU driver is loaded
+    sudo fz-gpu-test gpu     # gem_noc+gpu+gmu+tsens2; msm loads the laptop's own zap firmware
+
+The gpu mode reads qcdxkmsucpurwa.mbn from the laptop's own Windows installation,
+read-only, into the live system's RAM overlay only. It is never written to the boot stick
+or to any image. Then it loads msm, records dmesg, /dev/dri, the msm module parameters and
+every thermal zone every 5 s for 60 s with no GPU load. Any zone above 80000 mC aborts the
+run: msm is unloaded and the operator is told to power off.
+
+The report is written to the current boot's Logs folder on the stick when that exists,
+otherwise to /run/fz-persist/gpu-test (RAM/fallback). The last lines are RESULT: PASS or
+RESULT: FAIL.
+"""
+import argparse
+import datetime
+import glob
+import hashlib
+import os
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+PRODUCT_IDS = ('83N3',)
+COMPATIBLE_ID = 'qcom,x1p42100'
+GEM_NOC = '/soc@0/interconnect@26400000'
+GPU = '/soc@0/gpu@3d00000'
+GMU = '/soc@0/gmu@3d6a000'
+TSENS2 = '/soc@0/thermal-sensor@c273000'
+MDSS = '/soc@0/display-subsystem@ae00000'
+GPUSS_TYPES = ('gpuss-0-thermal', 'gpuss-1-thermal', 'gpuss-2-thermal', 'gpuss-3-thermal')
+FIRMWARE = 'qcdxkmsucpurwa.mbn'
+FIRMWARE_SUBDIR = 'qcom/x1p42100/LENOVO/83N3'
+FIRMWARE_DEST = '/usr/lib/firmware/updates/' + FIRMWARE_SUBDIR + '/' + FIRMWARE
+THERMAL_LIMIT = 80000
+PLAUSIBLE_MIN = -50000
+PLAUSIBLE_MAX = 150000
+POLL_SECONDS = 0.5
+DEFAULT_INTERVAL = 5
+DEFAULT_SECONDS = 60
+PASS, FAIL = 'PASS', 'FAIL'
+
+
+class SampleAbort(Exception):
+    pass
+
+
+def read_text(path, default=''):
+    try:
+        return Path(path).read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return default
+
+
+def read_bytes(path, default=b''):
+    try:
+        return Path(path).read_bytes()
+    except OSError:
+        return default
+
+
+def sh(command, timeout=60):
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        return result.returncode, (result.stdout or '') + (result.stderr or '')
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return 1, str(error)
+
+
+def sync_filesystems():
+    if hasattr(os, 'sync'):
+        os.sync()
+
+
+class BackgroundSync:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._wanted = False
+        self._thread = None
+
+    def request(self):
+        with self._lock:
+            self._wanted = True
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run, name='fz-gpu-sync', daemon=True)
+                self._thread.start()
+
+    def _run(self):
+        while True:
+            with self._lock:
+                if not self._wanted:
+                    return
+                self._wanted = False
+            try:
+                sync_filesystems()
+            except OSError:
+                pass
+
+
+SYNCER = BackgroundSync()
+
+
+def wait_process(process, deadline, on_tick=None, clock=time.monotonic, sleep=time.sleep,
+                 poll_seconds=POLL_SECONDS):
+    started = clock()
+    while process.poll() is None:
+        elapsed = clock() - started
+        if elapsed >= deadline:
+            try:
+                process.kill()
+            except OSError:
+                pass
+            return None
+        if on_tick is not None:
+            on_tick()
+        sleep(min(poll_seconds, max(0.0, deadline - elapsed)))
+    return process.returncode
+
+
+def run_bounded(command, deadline, on_tick=None):
+    try:
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    except OSError as error:
+        return 1, str(error)
+    try:
+        code = wait_process(process, deadline, on_tick)
+        if code is None:
+            return None, 'did not finish within %d s' % deadline
+        output, _ = process.communicate()
+        return code, output or ''
+    except BaseException:
+        try:
+            process.kill()
+        except OSError:
+            pass
+        raise
+
+
+def boot_id():
+    return read_text('/proc/sys/kernel/random/boot_id').strip().replace('-', '')
+
+
+def cmdline_tokens(text=None):
+    return (text if text is not None else read_text('/proc/cmdline')).split()
+
+
+def has_token(tokens, token):
+    return any(item == token for item in tokens)
+
+
+def board_info():
+    return {'product': read_text('/sys/class/dmi/id/product_name').strip(),
+            'vendor': read_text('/sys/class/dmi/id/sys_vendor').strip(),
+            'compatible': read_text('/proc/device-tree/compatible').replace('\x00', ' ').strip(),
+            'model': read_text('/proc/device-tree/model').replace('\x00', '').strip(),
+            'kernel': os.uname().release}
+
+
+def check_board(info):
+    problems = []
+    if not any(item in info['product'] for item in PRODUCT_IDS):
+        problems.append('product %r is not an 83N3' % info['product'])
+    if 'LENOVO' not in info['vendor'].upper():
+        problems.append('vendor %r is not LENOVO' % info['vendor'])
+    if COMPATIBLE_ID not in info['compatible']:
+        problems.append('compatible %r lacks %s' % (info['compatible'], COMPATIBLE_ID))
+    return problems
+
+
+def check_cmdline(mode, tokens):
+    problems = []
+    separate = has_token(tokens, 'msm.separate_gpu_kms=1')
+    blacklisted = has_token(tokens, 'modprobe.blacklist=msm')
+    if mode == 'gpu':
+        if not separate:
+            problems.append('msm.separate_gpu_kms=1 is missing: this is not the gpu entry')
+        if not blacklisted:
+            problems.append('modprobe.blacklist=msm is missing: this is not the gpu entry')
+    else:
+        if separate:
+            problems.append('msm.separate_gpu_kms=1 is present: this is the gpu entry, not gem')
+        if blacklisted:
+            problems.append('modprobe.blacklist=msm is present: this is the gpu entry, not gem')
+    return problems
+
+
+def fdt_header(blob):
+    if len(blob) < 40:
+        raise ValueError('FDT is shorter than its header')
+    magic, total, off_struct, off_strings, off_rsv, version, last_comp, boot_cpu, size_strings, size_struct = \
+        struct.unpack_from('>10I', blob, 0)
+    if magic != 0xd00dfeed:
+        raise ValueError('bad FDT magic 0x%x' % magic)
+    if total > len(blob) or off_struct + size_struct > len(blob) or off_strings + size_strings > len(blob):
+        raise ValueError('FDT offsets are out of bounds')
+    return {'total': total, 'off_struct': off_struct, 'off_strings': off_strings,
+            'size_strings': size_strings, 'size_struct': size_struct}
+
+
+def fdt_nodes(blob):
+    header = fdt_header(blob)
+    pos, path, stack, nodes = header['off_struct'], '/', [], {}
+    while pos + 4 <= len(blob):
+        token = struct.unpack_from('>I', blob, pos)[0]
+        pos += 4
+        if token == 1:
+            end = blob.find(b'\0', pos)
+            if end < 0:
+                raise ValueError('unterminated FDT node name')
+            name = blob[pos:end].decode('ascii', 'replace')
+            pos = (end + 1 + 3) & ~3
+            path = '/' if not stack else (('' if stack[-1] == '/' else stack[-1]) + '/' + name)
+            stack.append(path)
+            nodes.setdefault(path, {})
+        elif token == 2:
+            if stack:
+                stack.pop()
+        elif token == 3:
+            if pos + 8 > len(blob):
+                raise ValueError('truncated FDT property header')
+            length, nameoff = struct.unpack_from('>II', blob, pos)
+            pos += 8
+            if header['off_strings'] + nameoff >= len(blob):
+                raise ValueError('FDT property name is out of bounds')
+            name_end = blob.find(b'\0', header['off_strings'] + nameoff)
+            if name_end < 0:
+                raise ValueError('unterminated FDT property name')
+            name = blob[header['off_strings'] + nameoff:name_end].decode('ascii', 'replace')
+            if pos + length > len(blob):
+                raise ValueError('FDT property value is out of bounds')
+            value = blob[pos:pos + length]
+            pos = (pos + length + 3) & ~3
+            if stack:
+                nodes[stack[-1]][name] = value
+        elif token == 4:
+            continue
+        elif token == 9:
+            break
+        else:
+            raise ValueError('unknown FDT token 0x%x' % token)
+    return nodes
+
+
+def prop_string(value):
+    return value.rstrip(b'\0').decode('utf-8', 'replace') if value is not None else ''
+
+
+def prop_cells(value):
+    if not value or len(value) % 4:
+        return []
+    return list(struct.unpack('>%dI' % (len(value) // 4), value))
+
+
+def fdt_statuses(blob):
+    nodes = fdt_nodes(blob)
+    return {path: prop_string(nodes.get(path, {}).get('status', b'')) for path in
+            (GEM_NOC, GPU, GMU, TSENS2, MDSS)}
+
+
+def check_fdt(mode, statuses):
+    problems = []
+    if statuses.get(GEM_NOC) != 'okay':
+        problems.append('live DTB has gem_noc %r, expected okay' % statuses.get(GEM_NOC))
+    if statuses.get(MDSS) != 'disabled':
+        problems.append('live DTB has mdss %r, expected disabled' % statuses.get(MDSS))
+    if mode == 'gpu':
+        for path, name in ((GPU, 'gpu'), (GMU, 'gmu'), (TSENS2, 'tsens2')):
+            if statuses.get(path) != 'okay':
+                problems.append('live DTB has %s %r, expected okay' % (name, statuses.get(path)))
+    else:
+        for path, name in ((GPU, 'gpu'), (GMU, 'gmu'), (TSENS2, 'tsens2')):
+            if statuses.get(path) != 'disabled':
+                problems.append('live DTB has %s %r, expected disabled' % (name, statuses.get(path)))
+    return problems
+
+
+def zone_number(path):
+    match = re.search(r'(\d+)$', path)
+    return int(match.group(1)) if match else 0
+
+
+def read_zones(root='/sys/class/thermal'):
+    zones = []
+    for entry in sorted(glob.glob(os.path.join(root, 'thermal_zone*')), key=zone_number):
+        name = os.path.basename(entry)
+        zone_type = read_text(os.path.join(entry, 'type')).strip()
+        raw = read_text(os.path.join(entry, 'temp')).strip()
+        try:
+            temp = int(raw)
+        except ValueError:
+            temp = None
+        zones.append({'name': name, 'type': zone_type, 'temp': temp})
+    return zones
+
+
+def plausible_temp(temp):
+    return temp is not None and PLAUSIBLE_MIN <= temp <= PLAUSIBLE_MAX
+
+
+def over_temp(zones, limit=THERMAL_LIMIT):
+    return [zone for zone in zones if zone['temp'] is not None and zone['temp'] > limit]
+
+
+def gpuss_problems(zones):
+    found = {zone['type']: zone for zone in zones if zone['type'] in GPUSS_TYPES}
+    problems = []
+    for name in GPUSS_TYPES:
+        zone = found.get(name)
+        if zone is None:
+            problems.append('%s is missing' % name)
+        elif not plausible_temp(zone['temp']):
+            problems.append('%s is unreadable (%r)' % (name, zone['temp']))
+    return problems
+
+
+def lost_zones(expected, zones):
+    current = {zone['name']: zone for zone in zones}
+    lost = []
+    for name, zone_type in expected.items():
+        zone = current.get(name)
+        if zone is None or not plausible_temp(zone['temp']):
+            lost.append('%s %s' % (name, zone_type))
+    return lost
+
+
+def existing_gpuss(zones):
+    types = {zone['type'] for zone in zones}
+    return [name for name in GPUSS_TYPES if name in types]
+
+
+def list_dri(root='/dev/dri'):
+    try:
+        return sorted(os.listdir(root))
+    except OSError:
+        return []
+
+
+def msm_loaded():
+    return os.path.isdir('/sys/module/msm')
+
+
+def module_parameters(root='/sys/module/msm/parameters'):
+    values = {}
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return values
+    for name in names:
+        values[name] = read_text(os.path.join(root, name)).strip()
+    return values
+
+
+def dmesg_text():
+    code, text = sh(['dmesg'], 30)
+    return text if code == 0 else ''
+
+
+def new_dmesg(before, after):
+    old, new = before.splitlines(), after.splitlines()
+    if old and new[:len(old)] == old:
+        return new[len(old):]
+    return new[-400:]
+
+
+FATAL_ALWAYS = re.compile(r'\bKernel panic\b|\bOops\b|\bBUG:|\bhung task\b', re.I)
+GPU_DEVICE = re.compile(r'\b(?:msm|adreno|gmu|zap|a6xx|a7xx|gen7|smmu|iommu|gem[_-]?noc|gpucc)\b', re.I)
+GPU_TROUBLE = re.compile(r'\b(?:stall(?:ed)?|fail\w*|error\w*|timeout|timed\s+out|fault\w*|abort\w*)\b',
+                         re.I)
+
+NEW_GPU = re.compile(r'\b(msm|adreno|gpu|gmu|zap|a6xx|a7xx|gen7|smmu|iommu)\b', re.I)
+GPU_FIRMWARE_OK = re.compile(r'Loaded GMU firmware|GMU firmware.*(loaded|v[0-9])|zap.*(loaded|ready)', re.I)
+
+
+def fatal_lines(lines):
+    found = []
+    for line in lines:
+        if FATAL_ALWAYS.search(line) or (GPU_DEVICE.search(line) and GPU_TROUBLE.search(line)):
+            found.append(line.strip())
+    return found
+
+
+def gpu_lines(lines):
+    return [line.strip() for line in lines if NEW_GPU.search(line)]
+
+
+def gmu_firmware_loaded(lines):
+    return any(GPU_FIRMWARE_OK.search(line) for line in lines)
+
+
+def decide(mode, zones, fatal, render_nodes, loaded, gmu_ok, seconds_done):
+    if over_temp(zones):
+        return FAIL, 'thermal abort: %s' % ', '.join(
+            '%s=%s mC' % (zone['type'] or zone['name'], zone['temp']) for zone in over_temp(zones))
+    if not zones:
+        return FAIL, 'no thermal zones were readable'
+    if not any(plausible_temp(zone['temp']) for zone in zones):
+        return FAIL, 'no thermal zone temperature was readable'
+    if seconds_done is False:
+        return FAIL, 'sampling did not complete'
+    if fatal:
+        return FAIL, '%d fatal kernel line(s), first: %s' % (len(fatal), fatal[0][:200])
+    if mode == 'gem':
+        return PASS, 'system stayed up for the sample and no zone passed %d mC' % THERMAL_LIMIT
+    if not loaded:
+        return FAIL, 'msm is not loaded'
+    if not render_nodes:
+        return FAIL, 'no /dev/dri/renderD* node appeared'
+    problems = gpuss_problems(zones)
+    if problems:
+        return FAIL, 'GPU thermal zones are not readable: %s' % ', '.join(problems)
+    if not gmu_ok:
+        return FAIL, 'GMU firmware load was not seen in dmesg'
+    return PASS, 'msm loaded, render node present, GPU zones readable, no fault and no zone passed %d mC' % THERMAL_LIMIT
+
+
+def report_dir():
+    override = os.environ.get('FZ_GPU_TEST_DIR')
+    if override:
+        return Path(override)
+    bootmnt = Path(os.environ.get('FZ_GPU_TEST_BOOTMNT', '/run/archiso/bootmnt'))
+    ident = boot_id()
+    logs = bootmnt / 'Logs'
+    if logs.is_dir():
+        hits = sorted(logs.glob('boot-' + ident[:8] + '*'))
+        if hits:
+            return hits[0]
+        candidate = logs / ('boot-' + ident[:8])
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            return candidate
+        except OSError:
+            pass
+    for candidate in (Path('/run/fz-persist/gpu-test'), Path('/run/fz-gpu-test')):
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            return candidate
+        except OSError:
+            continue
+    return Path('/tmp')
+
+
+def write_report(directory, lines, stamp=None, wait=False, sync_file=True):
+    stamp = stamp or datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    try:
+        target = _write_report(directory, lines, stamp, sync_file)
+    except OSError:
+        target = _write_report(Path('/run/fz-gpu-test'), lines, stamp, sync_file)
+    if wait:
+        try:
+            sync_filesystems()
+        except OSError:
+            pass
+    else:
+        SYNCER.request()
+    return target
+
+
+def _write_report(directory, lines, stamp, sync_file=True):
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / ('gpu-test-%s.txt' % stamp)
+    temp = directory / ('.gpu-test-%s.tmp' % stamp)
+    # A GPU fault can reset the machine at any moment: push the file and its name to the stick before going on.
+    with temp.open('w', encoding='utf-8') as handle:
+        handle.write('\n'.join(lines) + '\n')
+        handle.flush()
+        if sync_file:
+            os.fsync(handle.fileno())
+    os.replace(temp, target)
+    return target
+
+
+class Sampler:
+    def __init__(self, directory, report, stamp, seconds, interval):
+        self.directory = directory
+        self.report = report
+        self.stamp = stamp
+        self.seconds = seconds
+        self.interval = interval
+        self.started = time.monotonic()
+        self.expected = {}
+
+    def baseline(self, zones):
+        self.expected = {zone['name']: zone['type'] for zone in zones if plausible_temp(zone['temp'])}
+
+    def take(self, label='sample'):
+        elapsed = time.monotonic() - self.started
+        zones = read_zones()
+        over = over_temp(zones)
+        lost = lost_zones(self.expected, zones)
+        self.report.append('%s t=%ds zones=%d max=%s' %
+                           (label, int(elapsed), len(zones),
+                            max((zone['temp'] for zone in zones if zone['temp'] is not None), default='none')))
+        for zone in zones:
+            self.report.append('  %s %s %s' % (zone['name'], zone['type'], zone['temp']))
+        try:
+            write_report(self.directory, self.report, self.stamp, sync_file=False)
+        except OSError:
+            pass
+        if over:
+            raise SampleAbort('thermal zone above %d mC: %s' % (
+                THERMAL_LIMIT, ', '.join('%s=%s' % (zone['type'] or zone['name'], zone['temp'])
+                                         for zone in over)))
+        if lost:
+            raise SampleAbort('lost thermal readings: %s' % ', '.join(lost))
+        return zones
+
+    def run(self):
+        while True:
+            zones = self.take()
+            elapsed = time.monotonic() - self.started
+            if elapsed >= self.seconds:
+                return zones
+            time.sleep(min(self.interval, max(0.0, self.seconds - elapsed)))
+
+
+def unescape_mountinfo(value):
+    return (value.replace('\\040', ' ').replace('\\011', '\t')
+            .replace('\\012', '\n').replace('\\134', '\\'))
+
+
+def mount_options(mountinfo, mountpoint):
+    wanted = str(mountpoint)
+    for line in mountinfo.splitlines():
+        fields = line.split()
+        if len(fields) < 6:
+            continue
+        point = unescape_mountinfo(fields[4])
+        if point != wanted and os.path.realpath(point) != os.path.realpath(wanted):
+            continue
+        return fields[5].split(',')
+    return None
+
+
+def mount_is_read_only(mountinfo, mountpoint):
+    options = mount_options(mountinfo, mountpoint)
+    return options is not None and 'ro' in options and 'rw' not in options
+
+
+def is_mounted(mountpoint):
+    return mount_options(read_text('/proc/self/mountinfo'), mountpoint) is not None
+
+
+def remove_empty_dir(path):
+    # Never a recursive delete here: if an unmount failed, this directory is
+    # still the Windows partition. rmdir only ever removes an empty directory.
+    try:
+        os.rmdir(path)
+    except OSError:
+        pass
+
+
+def find_windows_firmware(log):
+    mounts, stuck = [], []
+
+    def cleanup():
+        while mounts:
+            mount = mounts.pop()
+            try:
+                code, text = run_bounded(['umount', str(mount)], 30)
+            except BaseException as error:
+                code, text = None, 'interrupted (%s)' % error
+            remove_empty_dir(mount)
+            if code is None:
+                log.append('umount %s: %s; continuing without waiting' % (mount, text))
+            elif code:
+                log.append('umount %s: exit %d%s' % (mount, code, (': ' + text.strip()) if text.strip() else ''))
+            # a failed mount also makes umount fail; only a mount that is still there counts
+            if code != 0 and is_mounted(mount):
+                stuck.append(str(mount))
+
+    try:
+        found = search_windows(log, mounts)
+    finally:
+        cleanup()
+    if stuck:
+        log.append('still mounted read-only: %s. Stopping before any driver load; power off to release it.'
+                   % ', '.join(stuck))
+        return None, None
+    return found
+
+
+def search_windows(log, mounts):
+    code, listing = sh(['lsblk', '-rno', 'PATH,FSTYPE'], 30)
+    if code:
+        log.append('lsblk failed: ' + listing.strip())
+        return None, None
+    for line in listing.splitlines():
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        device, fstype = parts
+        if fstype.lower() == 'bitlocker':
+            log.append('%s is BitLocker-encrypted; turn it off in Windows first '
+                       '(suspending does not decrypt the volume)' % device)
+            continue
+        if fstype.lower() != 'ntfs':
+            continue
+        mount = Path(tempfile.mkdtemp(prefix='fz-gpu-win.', dir='/run'))
+        code, text = run_bounded(['blockdev', '--setro', device], 30)
+        if code != 0:
+            remove_empty_dir(mount)
+            log.append('could not set %s read-only: %s' % (
+                device, text.strip() or 'exit %s' % code))
+            return None, None
+        mounts.append(mount)
+        code, text = run_bounded(
+            ['mount', '-t', 'ntfs3', '-o', 'ro,noexec,nosuid,nodev', device, str(mount)], 30)
+        if code != 0:
+            log.append('could not mount %s read-only with ntfs3: %s' % (
+                device, text.strip() or 'exit %s' % code))
+            return None, None
+        if not mount_is_read_only(read_text('/proc/self/mountinfo'), mount):
+            log.append('%s did not mount read-only according to /proc/self/mountinfo; '
+                       'unmounting and stopping' % device)
+            return None, None
+        log.append('%s set read-only and mounted read-only (verified in /proc/self/mountinfo)' % device)
+        store = mount / 'Windows/System32/DriverStore/FileRepository'
+        if not store.is_dir():
+            continue
+        code, found = sh(['find', str(store), '-iname', FIRMWARE, '-type', 'f',
+                          '-printf', '%T@ %p\n'], 180)
+        if code or not found.strip():
+            continue
+        newest = sorted(found.splitlines(), key=lambda item: float(item.split(' ', 1)[0]))[-1]
+        source = Path(newest.split(' ', 1)[1])
+        if not source.is_file() or source.stat().st_size <= 0:
+            continue
+        destination = Path(FIRMWARE_DEST)
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            digest = hashlib.sha256()
+            with source.open('rb') as reader, destination.open('wb') as writer:
+                while True:
+                    chunk = reader.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+                    writer.write(chunk)
+        except OSError as error:
+            log.append('could not stage the firmware in RAM: %s' % error)
+            return None, None
+        log.append('firmware source: %s (read-only mount %s)' % (source, device))
+        log.append('firmware staged in RAM: %s (%d bytes, sha256 %s)' %
+                   (destination, destination.stat().st_size, digest.hexdigest()))
+        return destination, digest.hexdigest()
+    return None, None
+
+
+def load_msm(log, on_tick=None):
+    if msm_loaded():
+        log.append('msm was already loaded before this run; reboot first')
+        return 1
+    code, text = run_bounded(['modprobe', 'msm'], 180, on_tick)
+    if code is None:
+        log.append('modprobe msm: %s; continuing without waiting' % text)
+    else:
+        log.append('modprobe msm: exit %d%s' % (code, (': ' + text.strip()) if text.strip() else ''))
+    return code
+
+
+def unload_msm(log):
+    if not msm_loaded():
+        return True
+    code, text = run_bounded(['modprobe', '-r', 'msm'], 120)
+    if code is None:
+        log.append('modprobe -r msm: %s; continuing without waiting' % text)
+        return False
+    log.append('modprobe -r msm: exit %d%s' % (code, (': ' + text.strip()) if text.strip() else ''))
+    return code == 0
+
+
+def finish_abort(directory, report, stamp, reason, mode):
+    report.append('ABORT: %s' % reason)
+    report.append('POWER OFF NOW and let the laptop cool down. Do not retry unchanged.')
+    report.append('RESULT: FAIL')
+    try:
+        target = write_report(directory, report, stamp, wait=True)
+    except OSError as error:
+        target = 'not written (%s)' % error
+    print('fz-gpu-test: ABORT: %s. POWER OFF NOW. Report %s' % (reason, target))
+    if mode == 'gpu' and msm_loaded():
+        report.remove('RESULT: FAIL')  # already on the stick; keep it the last line after the unload
+        unload_msm(report)
+        report.append('RESULT: FAIL')
+        try:
+            write_report(directory, report, stamp, wait=True)
+        except OSError:
+            pass
+    print('\n'.join(report))
+    return target
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='First safe Adreno bring-up check on the Lenovo 83N3.')
+    parser.add_argument('mode', choices=('gem', 'gpu'))
+    parser.add_argument('--interval', type=int, default=DEFAULT_INTERVAL)
+    parser.add_argument('--seconds', type=int, default=DEFAULT_SECONDS)
+    parser.add_argument('--report-dir', type=Path)
+    args = parser.parse_args(argv)
+    if args.interval < 1 or args.seconds < 0:
+        parser.error('interval must be >= 1 and seconds >= 0')
+    if os.geteuid() != 0:
+        print('fz-gpu-test: run it with sudo', file=sys.stderr)
+        return 1
+
+    directory = args.report_dir or report_dir()
+    now = datetime.datetime.now(datetime.timezone.utc)
+    started = now.strftime('%Y-%m-%dT%H:%M:%SZ')
+    stamp = now.strftime('%Y%m%dT%H%M%SZ')
+    info = board_info()
+    tokens = cmdline_tokens()
+    report = ['fz-gpu-test mode=%s started=%s' % (args.mode, started),
+              'board: %s / %s / %s' % (info['vendor'], info['product'], info['model']),
+              'kernel: %s' % info['kernel'],
+              'cmdline: %s' % ' '.join(tokens),
+              'boot id: %s' % boot_id()]
+    problems = check_board(info)
+    problems += check_cmdline(args.mode, tokens)
+    statuses = {}
+    fdt_blob = read_bytes('/sys/firmware/fdt')
+    if fdt_blob:
+        try:
+            statuses = fdt_statuses(fdt_blob)
+            report.append('live DTB statuses: ' + ', '.join('%s=%s' % (path, value)
+                                                           for path, value in statuses.items()))
+            problems += check_fdt(args.mode, statuses)
+        except ValueError as error:
+            problems.append('cannot parse /sys/firmware/fdt: %s' % error)
+    else:
+        report.append('live DTB: /sys/firmware/fdt is not readable')
+        problems.append('cannot prove the %s entry without /sys/firmware/fdt' % args.mode)
+    if problems:
+        report.append('boot/board check: FAIL')
+        report += ['  ' + problem for problem in problems]
+        report.append('RESULT: FAIL')
+        target = write_report(directory, report, stamp, wait=True)
+        print('\n'.join(report))
+        print('fz-gpu-test: report %s' % target)
+        return 1
+    report.append('boot/board check: PASS')
+    try:
+        return load_and_sample(args, directory, report, stamp)
+    except BaseException as error:  # Ctrl-C included: the report must still say how the run ended
+        if report and report[-1].startswith('RESULT:'):
+            write_report(directory, report, stamp, wait=True)  # the interrupt may have cut off the first write
+            return 1
+        finish_abort(directory, report, stamp, 'interrupted by %s: %s' % (type(error).__name__, error), args.mode)
+        return 1
+
+
+def load_and_sample(args, directory, report, stamp):
+    zones = read_zones()
+    report.append('thermal zones at start: %d' % len(zones))
+    for zone in zones:
+        report.append('  %s %s %s' % (zone['name'], zone['type'], zone['temp']))
+    if over_temp(zones):
+        finish_abort(directory, report, stamp,
+                     'thermal zone already above %d mC before any driver load: %s' %
+                     (THERMAL_LIMIT, ', '.join('%s=%s' % (zone['type'] or zone['name'], zone['temp'])
+                                               for zone in over_temp(zones))),
+                     args.mode)
+        return 1
+
+    if args.mode == 'gpu' and msm_loaded():
+        report.append('msm is already loaded in this boot; its first-load dmesg lines cannot be used.')
+        report.append('Reboot the laptop and run the gpu command once on the fresh boot.')
+        report.append('RESULT: REBOOT REQUIRED')
+        target = write_report(directory, report, stamp, wait=True)
+        print('\n'.join(report))
+        print('fz-gpu-test: msm is already loaded. Reboot first; this is not a test result. Report %s' % target)
+        return 1
+
+    if args.mode == 'gpu':
+        problems = gpuss_problems(zones)
+        if problems:
+            report.append('refusing to load msm: GPU thermal zones are not readable: %s' % ', '.join(problems))
+            report.append('RESULT: FAIL')
+            target = write_report(directory, report, stamp, wait=True)
+            print('\n'.join(report))
+            print('fz-gpu-test: FAIL: refusing to load msm; report %s' % target)
+            return 1
+
+    firmware_sha = None
+    if args.mode == 'gpu':
+        firmware, firmware_sha = find_windows_firmware(report)
+        if firmware is None:
+            report.append('RESULT: FAIL')
+            target = write_report(directory, report, stamp, wait=True)
+            print('\n'.join(report))
+            print('fz-gpu-test: FAIL: no usable zap firmware; report %s' % target)
+            return 1
+        report.append('zap firmware staged in RAM for this boot only: %s' % firmware)
+        report.append('zap firmware sha256: %s' % firmware_sha)
+        zones = read_zones()
+        problems = gpuss_problems(zones)
+        if problems:
+            report.append('refusing to load msm: GPU thermal zones are not readable: %s' % ', '.join(problems))
+            report.append('RESULT: FAIL')
+            target = write_report(directory, report, stamp, wait=True)
+            print('\n'.join(report))
+            print('fz-gpu-test: FAIL: refusing to load msm; report %s' % target)
+            return 1
+        if over_temp(zones):
+            finish_abort(directory, report, stamp,
+                         'thermal zone already above %d mC before msm load: %s' %
+                         (THERMAL_LIMIT, ', '.join('%s=%s' % (zone['type'] or zone['name'], zone['temp'])
+                                                   for zone in over_temp(zones))),
+                         args.mode)
+            return 1
+        sampler = Sampler(directory, report, stamp, args.seconds, args.interval)
+        sampler.baseline(zones)
+        before = dmesg_text()
+        render_before = {name for name in list_dri() if name.startswith('renderD')}
+        # On record before the risky step: if loading the driver resets the machine, this is what remains.
+        write_report(directory, report + ['about to load msm; no RESULT line means the machine stopped here or later'],
+                     stamp, wait=True)
+        try:
+            code = load_msm(report, sampler.take)
+        except SampleAbort as error:
+            finish_abort(directory, report, stamp, str(error), args.mode)
+            return 1
+        if code is not None and code != 0:
+            report.append('RESULT: FAIL')
+            target = write_report(directory, report, stamp, wait=True)
+            print('\n'.join(report))
+            print('fz-gpu-test: FAIL: msm did not load; report %s' % target)
+            return 1
+        time.sleep(2)
+        after = dmesg_text()
+        lines = new_dmesg(before, after)
+        report.append('dmesg after msm load (%d new lines, last 300 shown):' % len(lines))
+        report += ['  ' + line for line in lines[-300:]]
+        report.append('GPU-related dmesg lines:')
+        report += ['  ' + line for line in gpu_lines(lines)[-120:]]
+        report.append('msm module parameters:')
+        for name, value in module_parameters().items():
+            report.append('  %s=%s' % (name, value))
+        report.append('/dev/dri at load: %s' % (', '.join(list_dri()) or '<empty>'))
+    else:
+        sampler = Sampler(directory, report, stamp, args.seconds, args.interval)
+        sampler.baseline(zones)
+
+    try:
+        zones = sampler.run()
+    except SampleAbort as error:
+        finish_abort(directory, report, stamp, str(error), args.mode)
+        return 1
+
+    if args.mode == 'gpu':
+        after = dmesg_text()
+        lines = new_dmesg(before, after)
+        fatal = fatal_lines(lines)
+        render = [name for name in list_dri() if name.startswith('renderD') and name not in render_before]
+        loaded = msm_loaded()
+        gmu_ok = gmu_firmware_loaded(lines)
+        report.append('/dev/dri at end: %s' % (', '.join(list_dri()) or '<empty>'))
+        report.append('render nodes: %s' % (', '.join(render) or '<none>'))
+        report.append('GMU firmware load marker: %s' % ('yes' if gmu_ok else 'no'))
+        report.append('GPU-related dmesg lines at end:')
+        report += ['  ' + line for line in gpu_lines(lines)[-120:]]
+        report.append('fatal kernel lines: %d' % len(fatal))
+        report += ['  ' + line for line in fatal[:20]]
+    else:
+        lines = dmesg_text().splitlines()
+        fatal = fatal_lines(lines)
+        render, loaded, gmu_ok = [], False, False
+        report.append('dmesg since boot scanned for GPU/IOMMU faults')
+        report.append('fatal kernel lines: %d' % len(fatal))
+        report += ['  ' + line for line in fatal[:20]]
+
+    verdict, detail = decide(args.mode, zones, fatal, render, loaded, gmu_ok, True)
+    report.append('verdict: %s: %s' % (verdict, detail))
+    report.append('RESULT: %s' % verdict)
+    target = write_report(directory, report, stamp, wait=True)
+    print('\n'.join(report))
+    print('fz-gpu-test: %s: %s' % (verdict, detail))
+    print('fz-gpu-test: report %s' % target)
+    return 0 if verdict == PASS else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

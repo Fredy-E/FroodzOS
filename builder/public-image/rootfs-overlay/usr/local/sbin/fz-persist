@@ -3,6 +3,7 @@
 # fz-persist: opt-in persistence for a FroodzOS live stick. With fz_persist=1 on the kernel command line and an ext4
 # partition labelled FROODZ_PERSIST (on the boot stick or any attached disk), it mounts that partition and bind-mounts
 #   <partition>/home/<user>             over the live user's home directory (seeded from the live home on first use), and
+#   <partition>/backlight               over /var/lib/systemd/backlight (the last brightness saved by systemd-backlight), and
 #   <partition>/nm-connections (0700)   over /etc/NetworkManager/system-connections (saved Wi-Fi networks and their passwords), and
 #   <partition>/waydroid                over /var/lib/waydroid (the Android image of Waydroid, so it is downloaded only once), and
 #   <partition>/flatpak                 over /var/lib/flatpak (Flatpak apps and runtimes installed with fz-app), and
@@ -40,6 +41,10 @@ if [ ! -d "$P" ]; then
   run chown "$UID_:$GID_" "$P"
 fi
 run mount --bind "$P" "$H" && say "home of $U is persistent ($P)" || say "bind mount of the home failed"
+# systemd-backlight saves the current level on shutdown and loads it at boot. The early load runs before this script, so
+# fz-backlight-max applies the saved file after this bind; keeping the directory here is what makes the level survive.
+B=/var/lib/systemd/backlight
+run mkdir -p "$M/backlight" "$B" && run mount --bind "$M/backlight" "$B" && say "screen brightness is persistent ($M/backlight)"
 N=/etc/NetworkManager/system-connections
 if [ -d "$(dirname "$N")" ] || [ -n "$FZ_PERSIST_DRY" ]; then
   [ -d "$M/nm-connections" ] || { run mkdir -p "$M/nm-connections"; [ -d "$N" ] && run cp -a "$N/." "$M/nm-connections/" 2>/dev/null; }

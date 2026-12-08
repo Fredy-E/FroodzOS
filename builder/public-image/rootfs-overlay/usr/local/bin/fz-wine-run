@@ -3,9 +3,13 @@
 """fz-wine-run: open a Windows program with Wine (installed under /opt/wine) in a sandbox of its own.
 
 Usage: fz-wine-run [options] FILE [program arguments]
+       fz-wine-run --remove-menu FILE_OR_PREFIX
 Nothing is auto-run: the file manager entry asks first (--confirm). Never runs as root. Each program gets its own
 Wine prefix under ~/.local/share/fz-wine/prefixes, a log under ~/.local/state/fz-wine/logs and one line in runs.jsonl.
 A program that was installed into a prefix (it lies in that prefix's drive_c) runs in that same prefix.
+After a successful run, menu entries under ~/.local/share/applications are brought in line with the program's own
+Start Menu shortcuts (--no-menu skips this); every entry starts fz-wine-run, never wine. --remove-menu removes them.
+Entries pass --menu: the file must then still be a plain file of an installed program, not a link to somewhere else.
 In the sandbox, a new prefix is an overlay: one shared base of Windows files and the program's own changes on top.
 The image carries that base next to Wine (/opt/wine-base, made when the image is built), so no program has to wait for
 Windows to be set up. A user the image's base was not made for gets one under ~/.local/share/fz-wine/base instead, made
@@ -24,6 +28,7 @@ import os
 import pwd
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -35,6 +40,18 @@ KINDS = {".exe": "exe", ".msi": "msi", ".lnk": "lnk", ".bat": "bat", ".cmd": "ba
 MACHINES = {0xAA64: "arm64", 0x8664: "x64", 0x14C: "x86"}
 EMULATOR_DLL = {"x64": "libarm64ecfex.dll", "x86": "libwow64fex.dll"}
 WEB_HINT = re.compile(r"(officesetup|office365|microsoft365|m365|winword|excel|powerpnt|outlook|onenote|msteams|teams_windows|teamssetup)", re.I)
+MENU_MAX = 64
+SCAN_ENTRIES_MAX = 10000
+SCAN_FILES_MAX = 2000
+SCAN_BYTES_MAX = 64 * 1024 * 1024
+SCAN_SECONDS_MAX = 5.0
+MENU_LIST_MAX = 1000
+LNK_MAX = 1024 * 1024
+NAME_MAX = 120
+TARGET_MAX = 4096
+DIR_SIZE_ENTRIES = 20000
+DIR_SIZE_SECONDS = 1.0
+BAD_EXE = re.compile(r"^(?:unins|uninstall|setup|install(?:er)?)[^/]*\.exe$", re.I)
 
 
 def die(code, msg):
@@ -42,12 +59,36 @@ def die(code, msg):
     sys.exit(code)
 
 
+def open_regular(path, flags=os.O_RDONLY):
+    """Open a path without waiting on it, and accept only a regular file, so a FIFO or device planted at the
+    path cannot block the launcher. O_NONBLOCK is absent on some platforms, where opening one cannot wait."""
+    fd = os.open(path, flags | getattr(os, "O_NONBLOCK", 0), 0o666)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("not a regular file")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def read_regular(path):
+    """The whole content of a regular file, or None when it is missing, special or unreadable."""
+    try:
+        with open(path, "rb", opener=open_regular) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
 def parse(argv):
     o = {"confirm": False, "explain": False, "yes": False, "prefix": None, "sandbox": None, "network": True,
-         "debug": False, "addons": False, "wine": WINE_DEFAULT, "dry": False, "gui": True, "force": False}
+         "debug": False, "addons": False, "wine": WINE_DEFAULT, "dry": False, "gui": True, "force": False,
+         "no_menu": False, "remove_menu": False, "menu": False}
     flags = {"--confirm": ("confirm", True), "--explain": ("explain", True), "--yes": ("yes", True),
              "--no-network": ("network", False), "--debug": ("debug", True), "--install-addons": ("addons", True),
-             "--dry-run": ("dry", True), "--no-gui": ("gui", False), "--force": ("force", True)}
+             "--dry-run": ("dry", True), "--no-gui": ("gui", False), "--force": ("force", True),
+             "--no-menu": ("no_menu", True), "--remove-menu": ("remove_menu", True), "--menu": ("menu", True)}
     args = list(argv)
     rest = []
     while args:
@@ -75,7 +116,7 @@ def parse(argv):
 def pe_machine(path):
     """CPU type named in the PE header: arm64, x64, x86 or unknown."""
     try:
-        with open(path, "rb") as f:
+        with open(path, "rb", opener=open_regular) as f:
             head = f.read(64)
             if head[:2] != b"MZ":
                 return "unknown"
@@ -183,18 +224,15 @@ def installed_prefix(home, path):
 def base_key(wine):
     """Identifies the Wine build, so that a changed Wine gets a shared base of its own. None: no shared base."""
     inf = os.path.join(os.path.dirname(os.path.dirname(wine)), "share/wine/wine.inf")
-    try:
-        with open(inf, "rb") as f:
-            return hashlib.sha256(f.read()).hexdigest()[:12]
-    except OSError:
-        return None
+    data = read_regular(inf)
+    return hashlib.sha256(data).hexdigest()[:12] if data is not None else None
 
 
 def marker_base(marker):
     """None: the prefix is not set up. "": a full prefix. Otherwise (where, key) of the shared base under it:
     where is "image" (the base next to Wine in the system) or "base" (the one in the home folder)."""
     try:
-        with open(marker) as f:
+        with open(marker, opener=open_regular) as f:
             words = f.read().split()
     except OSError:
         return None
@@ -234,38 +272,586 @@ def own_machine_guid(base, prefix, top):
     each computer set up its own base: a copy of the registry file with it goes into the new program's folder."""
     idfile = os.path.join(top, "machine-guid")
     try:
-        with open(idfile) as f:
+        with open(idfile, opener=open_regular) as f:
             guid = str(uuid.UUID(f.read().strip()))
     except (OSError, ValueError):
         guid = str(uuid.uuid4())
         write_synced(idfile, (guid + "\n").encode())
-    with open(os.path.join(base, "system.reg"), "rb") as f:
-        text, n = re.subn(rb'(?m)^("MachineGuid"=")[0-9a-fA-F-]{36}(")', rb"\g<1>" + guid.encode() + rb"\g<2>", f.read())
+    try:
+        with open(os.path.join(base, "system.reg"), "rb", opener=open_regular) as f:
+            text, n = re.subn(rb'(?m)^("MachineGuid"=")[0-9a-fA-F-]{36}(")',
+                              rb"\g<1>" + guid.encode() + rb"\g<2>", f.read())
+    except OSError:
+        return
     if n:
         write_synced(os.path.join(prefix, "system.reg"), text)
 
 
 def write_synced(path, data):
     """Replace a file so that a power cut, or another program starting at the same moment, leaves either the old
-    content or the new one, never a part of it."""
-    part = "%s.part-%d" % (path, os.getpid())  # a name of its own for every process
+    content or the new one, never a part of it. The temporary file is created exclusively and is never a symlink."""
+    part = "%s.part-%d-%s" % (path, os.getpid(), uuid.uuid4().hex)  # a name of its own for every write
+    fd = None
     try:
-        with open(part, "wb") as f:
+        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        os.fchmod(fd, 0o644)  # the umask must not make the published file unreadable
+        with os.fdopen(fd, "wb") as f:
+            fd = None
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
         os.replace(part, path)
     except BaseException:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             os.unlink(part)
         except OSError:
             pass
         raise
-    folder = os.open(os.path.dirname(path), os.O_RDONLY)
+    folder = os.open(os.path.dirname(path), os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     try:
         os.fsync(folder)  # the new name is on the disk too
     finally:
         os.close(folder)
+
+
+def desktop_value(value):
+    """A string value for a Desktop Entry file: the spec's own escapes, and never a raw newline."""
+    return value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+
+
+def desktop_exec(target):
+    """An Exec value that starts only fz-wine-run and quotes the untrusted target into one argument.
+    The argument is quoted first, as the Exec key requires; the whole value is then escaped as a string."""
+    quoted = []
+    for ch in target:
+        if ch == "%":
+            quoted.append("%%")
+        elif ch in '\\"`$':
+            quoted.append("\\" + ch)
+        else:
+            quoted.append(ch)
+    return desktop_value('/usr/local/bin/fz-wine-run --menu "%s"' % "".join(quoted))
+
+
+def clean_name(name):
+    """A printable, single-line, bounded display name; control characters and surrogates are dropped."""
+    out = []
+    for ch in name:
+        if ch in "\r\n\t" or 0xD800 <= ord(ch) <= 0xDFFF:
+            out.append(" ")
+        elif ch.isprintable():
+            out.append(ch)
+    text = " ".join("".join(out).split())
+    return text[:NAME_MAX].strip() or "Windows program"
+
+
+def menu_name(lnk, target):
+    """The shortcut's name, with the executable's own name when the two differ, so a shortcut cannot hide what runs."""
+    shortcut = os.path.splitext(os.path.basename(lnk))[0]
+    exe = os.path.basename(target)
+    name = clean_name(shortcut)
+    if os.path.splitext(exe)[0].casefold() == shortcut.casefold():
+        return name
+    exe = clean_name(exe)
+    room = NAME_MAX - len(exe) - 3
+    if room >= 8:
+        return clean_name("%s (%s)" % (name[:room].rstrip(), exe))
+    return exe[:NAME_MAX]
+
+
+def cstring(blob, offset, unicode_string=False):
+    """A NUL-terminated string inside a shell-link structure, or "" when it is absent or malformed."""
+    if not offset or offset >= len(blob):
+        return ""
+    if unicode_string:
+        end = offset
+        while end + 1 < len(blob) and blob[end:end + 2] != b"\0\0":
+            end += 2
+        if end + 1 >= len(blob):
+            return ""
+        try:
+            return blob[offset:end].decode("utf-16le")
+        except UnicodeDecodeError:
+            return ""
+    end = blob.find(b"\0", offset)
+    if end < 0:
+        return ""
+    return os.fsdecode(blob[offset:end])
+
+
+def extra_target(data, pos):
+    """A target from the shell-link ExtraData blocks, used only when LinkInfo carries none."""
+    while pos + 8 <= len(data):
+        size = int.from_bytes(data[pos:pos + 4], "little")
+        signature = data[pos + 4:pos + 8]
+        if size < 8 or pos + size > len(data):
+            return None
+        body = data[pos + 8:pos + size]
+        if signature == b"\x01\x00\x00\xa0" and len(body) >= 780:
+            text = cstring(body, 260, True) or cstring(body, 0)
+            if text:
+                return text
+        pos += size
+    return None
+
+
+def lnk_target(data):
+    """The local Windows path stored in a .lnk file, or None. It is still untrusted; host_exe validates it."""
+    if len(data) < 76 or data[:4] != b"\x4c\x00\x00\x00":
+        return None
+    flags = int.from_bytes(data[20:24], "little")
+    pos = 76
+    if flags & 0x1:
+        if pos + 2 > len(data):
+            return None
+        size = int.from_bytes(data[pos:pos + 2], "little")
+        if size < 2 or pos + 2 + size > len(data):
+            return None
+        pos += 2 + size
+    target = None
+    if flags & 0x2:
+        if pos + 4 > len(data):
+            return None
+        size = int.from_bytes(data[pos:pos + 4], "little")
+        if size < 0x1c or pos + size > len(data):
+            return None
+        info = data[pos:pos + size]
+        pos += size
+        header = int.from_bytes(info[4:8], "little")
+        link_flags = int.from_bytes(info[8:12], "little")
+        if header < 0x1c or header > size:
+            return None
+
+        def field(index):
+            if index + 4 > len(info):
+                return 0
+            return int.from_bytes(info[index:index + 4], "little")
+
+        local = cstring(info, field(16))
+        suffix = cstring(info, field(24))
+        if header >= 0x24:
+            local = cstring(info, field(28), True) or local
+            suffix = cstring(info, field(32), True) or suffix
+        if link_flags & 0x1 and local:
+            target = local + suffix
+    if not target:
+        p = pos
+        for bit in (2, 3, 4, 5, 6):
+            if flags & (1 << bit):
+                if p + 2 > len(data):
+                    return None
+                count = int.from_bytes(data[p:p + 2], "little")
+                p += 2
+                length = count * 2 if flags & 0x80 else count
+                if p + length > len(data):
+                    return None
+                p += length
+        target = extra_target(data, p)
+    return target
+
+
+class ScanBudget:
+    """Caps for one Start Menu scan: directory entries, files, bytes and elapsed time. A cap only ends the scan."""
+
+    def __init__(self):
+        self.entries = 0
+        self.files = 0
+        self.bytes = 0
+        self.started = time.monotonic()
+        self.truncated = False
+
+    def expired(self):
+        return time.monotonic() - self.started > SCAN_SECONDS_MAX
+
+    def entry(self):
+        if self.entries >= SCAN_ENTRIES_MAX or self.expired():
+            self.truncated = True
+            return False
+        self.entries += 1
+        return True
+
+    def file(self, size):
+        if self.files >= SCAN_FILES_MAX or self.bytes + size > SCAN_BYTES_MAX or self.expired():
+            self.truncated = True
+            return False
+        self.files += 1
+        self.bytes += size
+        return True
+
+
+def relative_parts(root, path):
+    """Path components below root, or None when path is not lexically below it."""
+    try:
+        rel = os.path.relpath(path, root)
+    except (OSError, ValueError):
+        return None
+    if rel in (".", "..") or rel.startswith(".." + os.sep):
+        return None
+    parts = rel.split(os.sep)
+    if any(part in ("", ".", "..") or "\0" in part for part in parts):
+        return None
+    return parts
+
+
+def open_under(dir_fd, parts, flags=os.O_RDONLY):
+    """Open a path below an open directory, opening every component relative to its parent without following links."""
+    if not parts:
+        raise OSError("empty path")
+    fd = os.dup(dir_fd)
+    owned = [fd]
+    try:
+        for index, part in enumerate(parts):
+            if part in ("", ".", "..") or "\0" in part:
+                raise OSError("unsafe path component")
+            last = index == len(parts) - 1
+            open_flags = flags if last else (os.O_RDONLY | os.O_DIRECTORY)
+            # O_NONBLOCK: a program can plant a FIFO in its prefix, and a plain read open would wait for a writer
+            nfd = os.open(part, open_flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), dir_fd=fd)
+            if last:
+                return nfd
+            owned.append(nfd)
+            fd = nfd
+        raise OSError("empty path")
+    finally:
+        for item in owned:
+            os.close(item)
+
+
+def open_beneath(root, parts, flags=os.O_RDONLY):
+    """Open a path below root; root itself and every component are opened without following a symlink."""
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        return open_under(root_fd, parts, flags)
+    finally:
+        os.close(root_fd)
+
+
+def open_path_nofollow(path):
+    """Open an absolute path component by component, refusing a symlink anywhere in it."""
+    if not os.path.isabs(path):
+        raise OSError("not an absolute path")
+    return open_beneath(os.sep, [part for part in path.split(os.sep) if part])
+
+
+def read_lnk(path, root=None, budget=None):
+    """Read one small regular .lnk file without following any symlink; None when it is unsafe or over a scan cap.
+    With root, the file must also lie below it and is opened relative to it."""
+    if budget is None:
+        budget = ScanBudget()
+    try:
+        if root is None:
+            fd = open_path_nofollow(path)
+        else:
+            parts = relative_parts(root, path)
+            if parts is None:
+                return None
+            fd = open_beneath(root, parts)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > LNK_MAX:
+            return None
+        if not budget.file(st.st_size):
+            return None
+        chunks = []
+        total = 0
+        while total <= LNK_MAX:
+            if budget.expired():
+                budget.truncated = True
+                return None
+            chunk = os.read(fd, min(65536, LNK_MAX + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if total > LNK_MAX:
+            return None
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def start_menu_roots(prefix, budget):
+    """prefix-relative Start Menu folders; user names are listed with os.scandir and never sorted into a huge list."""
+    roots = [("drive_c", "ProgramData", "Microsoft", "Windows", "Start Menu", "Programs")]
+    try:
+        users_fd = open_beneath(prefix, ("drive_c", "users"), os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return roots
+    try:
+        with os.scandir(users_fd) as entries:
+            for entry in entries:
+                if not budget.entry():
+                    break
+                try:
+                    if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                name = entry.name
+                if name in ("", ".", "..") or "\0" in name:
+                    continue
+                roots.append(("drive_c", "users", name,
+                              "AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs"))
+                roots.append(("drive_c", "users", name, "Start Menu", "Programs"))
+    finally:
+        os.close(users_fd)
+    return roots
+
+
+def scan_start_menu(prefix, budget=None):
+    """Absolute .lnk paths inside the prefix's Start Menus, with a shared scan budget and no symlink following."""
+    prefix = os.path.realpath(prefix)
+    if budget is None:
+        budget = ScanBudget()
+    found = []
+    for parts in start_menu_roots(prefix, budget):
+        if budget.expired():
+            budget.truncated = True
+            break
+        stack = [tuple(parts)]
+        while stack:
+            rel = stack.pop()
+            if budget.expired():
+                budget.truncated = True
+                return found
+            try:
+                dir_fd = open_beneath(prefix, rel, os.O_RDONLY | os.O_DIRECTORY)
+            except OSError:
+                continue
+            try:
+                with os.scandir(dir_fd) as entries:
+                    for entry in entries:
+                        if not budget.entry():
+                            return found
+                        try:
+                            if entry.is_symlink():
+                                continue
+                            if entry.is_dir(follow_symlinks=False):
+                                stack.append(rel + (entry.name,))
+                                continue
+                            if entry.name.lower().endswith(".lnk") and entry.is_file(follow_symlinks=False):
+                                found.append(os.path.join(prefix, *(rel + (entry.name,))))
+                                if len(found) >= SCAN_FILES_MAX:
+                                    budget.truncated = True
+                                    return found
+                        except OSError:
+                            continue
+            finally:
+                os.close(dir_fd)
+        if budget.truncated:
+            break
+    return found
+
+
+def host_exe(prefix, windows_path):
+    """Map only C:\\ paths to a regular .exe inside this prefix's drive_c; reject .., control characters and links out."""
+    if not windows_path or len(windows_path) > TARGET_MAX:
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in windows_path):
+        return None
+    path = windows_path.replace("\\", "/")
+    if len(path) < 4 or path[0].upper() != "C" or path[1:3] != ":/":
+        return None
+    rest = path[3:]
+    if not rest or ":" in rest or any(0xD800 <= ord(ch) <= 0xDFFF for ch in rest):
+        return None
+    parts = tuple(rest.split("/"))
+    if any(part in ("", ".", "..") or "\0" in part for part in parts):
+        return None
+    try:
+        drive_fd = open_beneath(prefix, ("drive_c",), os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return None
+    try:
+        try:
+            fd = open_under(drive_fd, parts)
+        except OSError:
+            return None
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+        finally:
+            os.close(fd)
+    finally:
+        os.close(drive_fd)
+    name = parts[-1]
+    if os.path.splitext(name)[1].lower() != ".exe" or BAD_EXE.match(name):
+        return None
+    return os.path.join(prefix, "drive_c", *parts)
+
+
+def menu_entries(prefix):
+    """(display name, absolute host exe) pairs from the shortcuts, deduplicated and bounded; also whether a cap hit."""
+    prefix = os.path.realpath(prefix)
+    found = []
+    seen = set()
+    budget = ScanBudget()
+    for lnk in scan_start_menu(prefix, budget):
+        data = read_lnk(lnk, prefix, budget)
+        if data is None:
+            continue
+        win = lnk_target(data)
+        target = host_exe(prefix, win) if win else None
+        if target is None or target in seen:
+            continue
+        name = menu_name(lnk, target)
+        found.append((name, target))
+        seen.add(target)
+        if len(found) >= MENU_MAX:
+            budget.truncated = True  # more shortcuts may follow: keep the entries that exist
+            break
+    found.sort(key=lambda item: (item[0].casefold(), item[1]))
+    return found, budget.truncated
+
+
+def menu_path(home, prefix, target):
+    """A stable per-user desktop file name that is not taken from the untrusted display name."""
+    label = re.sub(r"[^A-Za-z0-9._-]", "-", os.path.basename(os.path.realpath(prefix)))[:48].strip("-") or "program"
+    digest = hashlib.sha256(os.path.normpath(target).encode("utf-8", "surrogateescape")).hexdigest()[:16]
+    return os.path.join(home, ".local", "share", "applications", "fz-wine-%s-%s.desktop" % (label, digest))
+
+
+def desktop_text(name, target, prefix):
+    """A Desktop Entry that runs only fz-wine-run, with every value escaped per the spec."""
+    return "\n".join([
+        "[Desktop Entry]",
+        "Type=Application",
+        "Name=" + desktop_value(name),
+        "Comment=Windows program run by fz-wine-run in its sandbox",
+        "Exec=" + desktop_exec(target),
+        "Icon=application-x-executable",
+        "Terminal=false",
+        "Categories=Utility;",
+        "X-FroodzOS-Wine-Prefix=" + desktop_value(prefix),
+        "X-FroodzOS-Wine-Target=" + desktop_value(target),
+        "",
+    ])
+
+
+def menu_marker(path):
+    """The escaped prefix recorded in one of our own desktop files, or None for any other file."""
+    try:
+        fd = open_path_nofollow(path)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
+            return None
+        data = os.read(fd, 65536)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    key = b"X-FroodzOS-Wine-Prefix="
+    for line in data.splitlines():
+        if line.startswith(key):
+            try:
+                return line[len(key):].decode("utf-8")
+            except UnicodeDecodeError:
+                return None
+    return None
+
+
+def generated_menu_entries(home):
+    """Our desktop files in the user's applications folder, as (path, recorded prefix), with a bounded directory scan."""
+    directory = os.path.join(home, ".local", "share", "applications")
+    found = []
+    try:
+        with os.scandir(directory) as entries:
+            for index, entry in enumerate(entries):
+                if index >= MENU_LIST_MAX:
+                    break
+                name = entry.name
+                if not (name.startswith("fz-wine-") and name.endswith(".desktop")):
+                    continue
+                path = os.path.join(directory, name)
+                marker = menu_marker(path)
+                if marker is not None:
+                    found.append((path, marker))
+    except OSError:
+        return found
+    return found
+
+
+def remove_menu_for_prefix(home, prefix):
+    """Remove only menu entries that record this prefix; returns how many files were removed."""
+    marker = desktop_value(os.path.realpath(prefix))
+    removed = 0
+    for path, recorded in generated_menu_entries(home):
+        if recorded != marker:
+            continue
+        try:
+            os.unlink(path)
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def reconcile_menu(home, prefix):
+    """Bring this program's menu entries in line with its Start Menu; returns (added, removed). Prefix data is untrusted."""
+    prefix = os.path.realpath(prefix)
+    desired = {}
+    entries, truncated = menu_entries(prefix)
+    for name, target in entries:
+        desired[menu_path(home, prefix, target)] = desktop_text(name, target, prefix)
+    removed = 0
+    marker = desktop_value(prefix)
+    if truncated:
+        sys.stderr.write("fz-wine-run: the Start Menu scan stopped at a safety limit; existing menu entries were kept\n")
+    else:
+        for path, recorded in generated_menu_entries(home):
+            if recorded == marker and path not in desired:
+                try:
+                    os.unlink(path)
+                    removed += 1
+                except OSError:
+                    pass
+    added = 0
+    if desired:
+        os.makedirs(os.path.join(home, ".local", "share", "applications"), mode=0o755, exist_ok=True)
+        for path in sorted(desired):
+            data = desired[path].encode("utf-8")
+            try:
+                with open(path, "rb", opener=open_regular) as f:
+                    if f.read() == data:
+                        continue
+            except OSError:
+                pass
+            write_synced(path, data)
+            added += 1
+    return added, removed
+
+
+def home_is_persistent():
+    """Whether the home folder is on the kept-files partition, as fz-app defines it."""
+    try:
+        return os.path.ismount(os.environ.get("FZ_PERSIST_MNT", "/run/fz-persist"))
+    except OSError:
+        return False
+
+
+def menu_prefix(home, path, forced):
+    """The prefix whose entries --remove-menu acts on: a prefix folder or a program/installer path."""
+    root = os.path.join(os.path.realpath(home), ".local", "share", "fz-wine", "prefixes")
+    real = os.path.realpath(path)
+    if within(real, root) and real != root:
+        first = os.path.relpath(real, root).split(os.sep)[0]
+        if first not in ("", ".", ".."):
+            return os.path.join(root, first)
+    if os.path.isfile(real):
+        return installed_prefix(home, real) or prefix_path(home, real, forced)
+    return prefix_path(home, real, forced)
 
 
 def follow_new_base(prefix, marker, key):
@@ -321,13 +907,35 @@ def bwrap_argv(o, prefix, sandbox_home, appbind, env, inner, base=None, work=Non
 
 
 def dir_size(p):
+    """An approximate size of a prefix, bounded in entries and time: it is only shown before the confirmation."""
     total = 0
-    for root, _d, files in os.walk(p):
-        for f in files:
-            try:
-                total += os.lstat(os.path.join(root, f)).st_size
-            except OSError:
-                pass
+    visits = 0
+    deadline = time.monotonic() + DIR_SIZE_SECONDS
+    stack = [p]
+    while stack:
+        if visits >= DIR_SIZE_ENTRIES or time.monotonic() > deadline:
+            break
+        try:
+            iterator = os.scandir(stack.pop())
+        except OSError:
+            continue
+        try:
+            with iterator:
+                for entry in iterator:
+                    visits += 1
+                    if visits > DIR_SIZE_ENTRIES or time.monotonic() > deadline:
+                        return total
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        pass
+        except OSError:
+            continue
     return total
 
 
@@ -360,7 +968,7 @@ def boot_prefix(o, target, sandbox, sandbox_home, appbind, env, penv, logpath):
         boot_argv = [o["wine"], "wineboot", "-i"]
         boot_env = dict(penv, WINEPREFIX=target, WINEDLLOVERRIDES="mscoree,mshtml=")
     try:
-        with open(logpath, "ab") as lg:
+        with open(logpath, "ab", opener=open_regular) as lg:
             r = subprocess.run(boot_argv, env=boot_env, stdout=lg, stderr=lg, timeout=1800)
     except subprocess.TimeoutExpired:
         die(5, "creating the Wine prefix timed out (see %s)" % logpath)
@@ -385,7 +993,7 @@ def boot_prefix(o, target, sandbox, sandbox_home, appbind, env, penv, logpath):
 def make_base(o, base, sandbox_home, env, penv, logpath):
     """Set up the shared base once; a second start that arrives meanwhile waits for it."""
     os.makedirs(os.path.dirname(base), mode=0o700, exist_ok=True)
-    with open(base + ".lock", "a") as lock:
+    with open(base + ".lock", "a", opener=open_regular) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if os.path.exists(base + ".ready"):
             return
@@ -394,7 +1002,7 @@ def make_base(o, base, sandbox_home, env, penv, logpath):
         sys.stderr.write("fz-wine-run: setting up Windows for the first time; this happens once\n")
         boot_prefix(o, base, "bwrap", sandbox_home, [], env, penv, logpath)
         os.sync()  # about 1 GB was just written: it must be on the disk before it counts as ready, and before a program starts
-        open(base + ".ready", "w").close()
+        open(base + ".ready", "w", opener=open_regular).close()
 
 
 def lock_overlay(o, prefix, path):
@@ -422,16 +1030,32 @@ def ask(o, text):
 
 def main(argv):
     o = parse(argv)
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    if o["remove_menu"]:
+        if os.geteuid() == 0:
+            die(4, "refusing to run Windows programs as root")
+        prefix = menu_prefix(home, o["file"], o["prefix"])
+        removed = remove_menu_for_prefix(home, prefix)
+        print("fz-wine-run: removed %d menu entr%s for %s"
+              % (removed, "y" if removed == 1 else "ies", prefix))
+        return 0
     path = o["file"]
     kind = KINDS.get(os.path.splitext(path)[1].lower())
-    if not os.path.isfile(path):
+    if not os.path.exists(path):
         die(3, "no such file: %s" % path)
+    try:
+        target_fd = open_regular(path)
+    except OSError:
+        die(3, "not a regular file or not readable: %s" % path)
+    os.close(target_fd)
     if kind is None:
         die(3, "unsupported file type: %s" % path)
     if os.geteuid() == 0:
         die(4, "refusing to run Windows programs as root")
+    # a menu entry was made for a file inside its Windows folder; the program there may have replaced it since
+    if o["menu"] and (os.path.realpath(path) != os.path.abspath(path) or installed_prefix(home, os.path.abspath(path)) is None):
+        die(4, "%s is no longer an installed program of its Windows folder; not run" % path)
     path = os.path.realpath(path)
-    home = os.environ.get("HOME") or os.path.expanduser("~")
     rt = route(o, kind, path)
     sandbox = o["sandbox"] or ("bwrap" if shutil.which("bwrap") else None)
     if kind == "apk":
@@ -518,7 +1142,7 @@ def main(argv):
             follow_new_base(prefix, marker, os.path.basename(base))
     full = run if sandbox == "none" else bwrap_argv(o, prefix, sandbox_home, appbind, env, run, base, work)
     t0 = time.time()
-    with open(logpath, "ab") as lg:
+    with open(logpath, "ab", opener=open_regular) as lg:
         code = subprocess.run(full, env=penv if sandbox == "none" else dict(os.environ), stdout=lg, stderr=lg).returncode
     if kind != "apk" and sandbox == "none":
         try:
@@ -532,8 +1156,22 @@ def main(argv):
             pass
     rec = {"ts": stamp, "file": path, "argv": full, "prefix": prefix, "wine": o["wine"], "sandbox": sandbox,
            "exit": code, "seconds": round(time.time() - t0, 2), "log": logpath}
-    with open(os.path.join(os.path.dirname(logdir), "runs.jsonl"), "a") as jf:
-        jf.write(json.dumps(rec) + "\n")
+    try:
+        with open(os.path.join(os.path.dirname(logdir), "runs.jsonl"), "a", opener=open_regular) as jf:
+            jf.write(json.dumps(rec) + "\n")
+    except OSError as exc:  # the program has already run: report its own exit code
+        sys.stderr.write("fz-wine-run: could not write the run record: %s\n" % exc)
+    if not o["no_menu"] and kind != "apk" and code in (0, 3010, 1641):
+        try:
+            added, removed = reconcile_menu(home, prefix)
+        except (OSError, ValueError, UnicodeError) as exc:
+            sys.stderr.write("fz-wine-run: could not update the menu entries: %s\n" % exc)
+        else:
+            if added or removed:
+                sys.stderr.write("fz-wine-run: %d menu entr%s added, %d removed for %s\n"
+                                 % (added, "y" if added == 1 else "ies", removed, prefix))
+            if added and not home_is_persistent():
+                sys.stderr.write("fz-wine-run: this session is not persistent, so the menu entries are lost at power-off\n")
     return code
 
 
