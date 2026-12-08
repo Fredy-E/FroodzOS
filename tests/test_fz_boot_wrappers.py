@@ -86,8 +86,10 @@ FAKE_POWERCHECK = textwrap.dedent('''\
         extra = {"load": {"per_zone": [{"zone": "thermal_zone0", "type": "cpu0-0-top-thermal",
                                         "max_mc": 45000}]}}
     else:
-        results = [{"id": cid, "title": cid, "status": os.environ.get("FZ_FAKE_" + cid.upper(), "pass"),
-                    "detail": "fake"} for cid in ("battery", "ac", "thermal", "disk")]
+        results = [{"id": cid, "title": cid, "status": os.environ.get("FZ_FAKE_" + cid.upper().replace("-", "_"), "pass"),
+                    "detail": "fake"}
+                   for cid in ("battery", "ac", "thermal", "disk", "kernel-backstop", "bluetooth",
+                               "volume-keys", "camera", "video-decode")]
         extra = {}
     with open(os.path.join(args.report_dir, "powercheck-fake.json"), "w") as fh:
         json.dump(dict({"tool": "fz-powercheck", "results": results}, **extra), fh)
@@ -149,14 +151,18 @@ class BootWrappers(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         calls = self.marker.read_text(encoding="utf-8")
         self.assertIn("accept --stage1 --no-flatpak --no-prompts", calls)
-        self.assertIn("powercheck --battery --ac --cpu --thermal --disk --expect-disk", calls)
+        self.assertIn("powercheck --battery --ac --cpu --thermal --disk --expect-disk --bluetooth --keys "
+                      "--camera --video --expect-kernel-backstop", calls)
         self.assertNotIn("--load", calls)
         body = self.report("fz-04-boot1")
         self.assertEqual(body["boot_entry"], "B1")
         self.assertEqual(body["verdict"], "INCOMPLETE")
         ids = {result["id"] for result in body["results"]}
-        for want in ("accept-stage1", "persist", "battery", "ac", "thermal", "disk", "load"):
+        for want in ("accept-stage1", "persist", "battery", "ac", "thermal", "disk",
+                     "kernel-backstop", "bluetooth", "volume-keys", "camera", "video-decode", "load"):
             self.assertIn(want, ids)
+        for want in ("human-bluetooth", "human-camera", "human-video", "human-volume"):
+            self.assertIn(want, {result["id"] for result in body["results"]})
         load = [r for r in body["results"] if r["id"] == "load"][0]
         self.assertEqual((load["status"], load["required"]), ("skip", True))
 
@@ -218,6 +224,7 @@ class BootWrappers(unittest.TestCase):
         calls = self.marker.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(calls), 2, calls)
         self.assertTrue(calls[0].startswith("powercheck --ac --thermal "), calls[0])
+        self.assertIn("--expect-kernel-backstop", calls[0])
         self.assertNotIn("--battery", calls[0])
         self.assertIn("--load --minutes 0.01 --abort-c 95", calls[1])
         body = self.report("fz-04-boot1")

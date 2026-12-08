@@ -1,0 +1,12 @@
+# FroodzOS 0.4 extra packages for the automated device checks (one package per line).
+# Text after '#' is the one-line reason; it is not part of the package name.
+#
+# Feed the list to the root build without changing its defaults:
+#   PKGS="$(sed 's/#.*//' builder/public-image/pkgs-0.4-extra.txt | xargs)" \
+#     FZ_ADD_ONLY=1 builder/public-image/build-root.sh
+#
+# The camera check (v4l-utils) and the software video check (ffmpeg) already use tools in the
+# current image package list, so they need no entry here.
+bluez        # Bluetooth daemon and bluetooth.service for the adapter/rfkill/service check
+bluez-utils  # bluetoothctl for the service state and the bounded scan count (never pairs)
+usbutils     # lsusb for the USB Bluetooth and camera controllers recorded with B1
