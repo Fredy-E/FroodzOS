@@ -66,3 +66,9 @@ session to `Logs/boot-<boot id>/smart/` on the boot stick, or to `/run/fz-smartl
 On demand: `sudo systemctl kill -s USR1 fz-smartlog` or the "Save a diagnostic log now" launcher. At a terminal: `fz-smartlog once` prints
 one snapshot and the summary, `fz-smartlog report` prints the newest summary. Limits: 24 MB per boot, 3 MB per growing log, time limits on
 every command, no Wi-Fi names or keys. Kernel and journal text can contain file names; review a log before sharing it.
+
+## Root check in `make-usb-image.sh`
+
+Before it writes anything, `make-usb-image.sh` lists the root squashfs with `unsquashfs` and refuses a root that lacks
+the internal-disk read-only script, its service or the `sysinit.target.wants` link that `build-root.sh` installs, so an
+older root cannot be shipped with a new boot image.

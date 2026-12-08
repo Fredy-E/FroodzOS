@@ -10,6 +10,7 @@
 | [releases/RELEASE-NOTES-0.3.0-alpha.1-hellcat.md](releases/RELEASE-NOTES-0.3.0-alpha.1-hellcat.md) | Release notes for the current 0.3.0-alpha.1; earlier notes are in the same directory |
 | [STATUS.md](STATUS.md), [TIMELINE.md](TIMELINE.md), [TASKS.md](TASKS.md) | Status snapshot (28 Oct), project timeline (through 11 Nov), task list |
 | [history/](history/README.md) | Chronological development history, including the parked Hermes track |
+| [ONE-SHOT-BOOTNEXT.md](ONE-SHOT-BOOTNEXT.md) | One-Shot BootNext: start the stick (or Windows) exactly once without changing the boot order; safety rules, emulator evidence, planned repair feature |
 | [dt26-native-desktop-success.md](dt26-native-desktop-success.md) | First native desktop evidence |
 | [touchpad.md](touchpad.md) | Built-in touchpad: cause, polling driver, evidence and limits |
 | [REVIEW-DISPOSITIONS.md](REVIEW-DISPOSITIONS.md), [firmware-logger-audit.md](firmware-logger-audit.md), [logger-v2-repair.md](logger-v2-repair.md) | Review outcomes and logger audits |

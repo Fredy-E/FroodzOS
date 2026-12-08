@@ -1,0 +1,111 @@
+# Support scope of the 0.5 Raptor beta (Lenovo 83N3 only) — DRAFT
+
+**Draft of 2026-12-04. Not accepted by the owner; no 0.5 image or release exists.** `POLICY.md`
+asks every release to name its declared scope and to qualify only that. The Beta label is used
+only if every core row in [BETA-CRITERIA.md](BETA-CRITERIA.md) passes; otherwise 0.5 stays an
+alpha. This document proposes a contract; it is not evidence.
+
+## Status key
+
+| Label | Meaning |
+|---|---|
+| **carried (main)** | Laptop evidence exists in this repository's current docs from an earlier image. It was not repeated on a 0.5 candidate and is not a 0.5 result. |
+| **code only (in main, unreleased)** | The code is merged into this repository's main branch but is in no released image. Unit tests may exist; no 0.5 image contains it. |
+| **emulator only** | A result from QEMU. It is never hardware evidence. |
+| **laptop (0.5)** | A result from the exact 0.5 candidate on the Lenovo 83N3. None exists. |
+| **planned** | No 0.5 code or test exists; the row is a proposal only. |
+| **unproven** | The mechanism itself is not established, even if related code exists. |
+
+No 0.5 build record, recipe, manifest, image or `fz-05-*` wrapper is present in the source
+material. No 0.5 candidate has run in the emulator or on the laptop. Combined test builds ran the
+thermal guard, power checker, internal-disk service, backlight service, touchpad default and
+Android preflight and, once, the 0.4 recovery wrapper in QEMU; those builds are not 0.5 candidates. The emulator and
+builder results recorded for the 0.3 release candidate, and the earlier release results, are not
+0.5 evidence. Emulator results are never hardware evidence.
+
+## Precondition
+
+0.5 is built on a released 0.4 and its closed safety list. **0.4 is not released** in this
+repository, so no row below can be treated as inherited. If a 0.4 safety defect is still open, 0.5
+cannot be a beta; it stays an alpha until the defect is fixed or explicitly delimited by the
+owner.
+
+## Proposed beta scope after B1-B3
+
+A row becomes a claim only when the 0.5 candidate's B1, B2 or B3 report says so, and only if the
+0.4 row it depends on was released. A failed row moves to "out" with the observed reason.
+
+| Area | Proposed claim after B1-B3 | Status today | Evidence / planned check |
+|---|---|---|---|
+| Declared target | One Lenovo IdeaPad Slim 3 15Q8X10 / 83N3, live USB only | planned; no 0.5 image | B1 identity and board record |
+| Desktop and input | The 0.4 input set on the beta base; confirmed input checked automatically, not re-asked unless the input stack changed | planned; depends on 0.4, which is not released. Earlier laptop evidence exists only for the carried desktop, keyboard, pointer, clicks and brightness keys. Touchpad gestures, volume keys and brightness persistence are unproven or planned. | `libinput`, key checks, B1/B2; no human re-ask unless the stack changes |
+| Critical network | Wi-Fi 2.4 GHz and 5 GHz, reconnect and a real download; USB Ethernet only if the owner supplies an adapter | 2.4 GHz, reconnect and downloads are carried (main, earlier images). 5 GHz is unproven. USB Ethernet is unproven and out if no adapter is supplied. | B1 association and download; 5 GHz or explicitly out; wired check or out |
+| Critical power and thermal | Battery/AC; a 30-60 minute all-core load below the written limit; fan/thermal response recorded; clean shutdown and recovery | battery readable is carried (main); the 30-60 minute load is planned and has never run; the 0.4 10-minute load has never run; no fan control or tachometer | `fz-powercheck --load --minutes 45 --abort-c 95` planned; B1/B2; 95 C is a fail |
+| Persistence | Home, Wi-Fi, settings, installed apps, the declared Windows programs and Android app data survive a reboot | home, Wi-Fi and installed apps are carried (main, 0.2 alpha). Windows program data and Android app data are untested. | B2; `windows-survived-*`; Waydroid app and data check |
+| Windows set (target four) | 7-Zip ARM64, 7-Zip x64, Notepad++ ARM64 and SumatraPDF ARM64 install, run and survive a restart; at least the 7-Zip pair plus one native ARM64 app must pass | only the 7-Zip pair has laptop evidence, on r43/r44 **test images**, not on a released 0.3. Notepad++ and SumatraPDF are untested. `fz-accept` still pins only the 7-Zip pair; no 0.5 app set exists. | `windows-install-*`, `windows-run-*`, `windows-survived-*`; hashes from the vendor or computed locally; MSI exit 0 or 3010 |
+| Windows containment | A program run with `fz-wine-run` cannot read the user's home folder; `/var` and `/nix` trees remain visible read-only | carried (main): the sandbox probe on `0.2.0-alpha.2` could reach neither the session bus nor the home folder. This is containment, not a guarantee. Menu-generation code is in main but unreleased. | unit tests and a laptop probe; no 0.5 run |
+| Android | Android 13 (LineageOS 20, VANILLA) through Waydroid 1.6.3; F-Droid plus one FOSS app installs, launches and keeps data across a reboot; DNS/HTTPS works; software rendering; ARM64 only; no Google Play | Android boot on an earlier image was owner-tested on the laptop (about 16 s, main docs). The F-Droid/app lifecycle, DNS/HTTPS and data persistence have never been tested. `fz-waydroid selftest` is code only (in main, unreleased) and unit-tested; it is read-only and does not prove Android boots. Expected image: `arm64_only`. | `fz-waydroid selftest`, `getprop`, `waydroid app list`, a screenshot, reboot data check |
+| Workflow | Installed Windows programs get menu entries; update/data-loss and partial-upgrade warnings; first-run help; the Waydroid session starts only after an initialised install | menu generation, `fz-help` (a command, not a first-run screen) and the update/partial-upgrade warnings are code only (in main, unreleased); a first-run help screen and the conditional session are planned; no Waydroid session unit exists in either tree | menu check, warning text, B1/B2 |
+| Diagnostics | One command per boot writes JSON and text to the stick | the 0.4 wrappers are code only (in main, unreleased). The 0.5 wrappers named by the plan (`fz-05-boot1`, `fz-05-boot2`, `fz-05-recovery`) do not exist. | B1/B2/B3 reports; no 0.5 image |
+
+## Experimental (shipped only if an image is built, no claim of working)
+
+- VLC ARM64: picture only, no audio judgement. LibreOffice ARM64: a separate manual trial, MSI
+  exit 0 or 3010, not a beta claim.
+- Any Windows program outside the declared set; 32-bit x86 programs.
+- Microsoft 365 web: Outlook and Teams are the documented Linux cases in the plan; Word, Excel and
+  PowerPoint web are not claimed; no desktop Office in Wine. The 0.3 result is carried, not
+  re-tested.
+- Android media, camera, sensors, 3D, video, Google Play and 32-bit apps are not claimed. The
+  `arm64_only` image has known missing-OMX/media defects.
+- GPU acceleration and external display are **not shipped and not claimed**.
+- DXVK/VKD3D, hardware video decode, GApps/Google Play and the Nix/Debian/COSMIC add-ons.
+
+## Not supported
+
+- Suspend, hibernation and Wi-Fi after resume (suspend stays disabled); USB-C DisplayPort,
+  external displays and GPU acceleration.
+- Fan control and fan tachometer; Linux CPU/cpuss passive throttling.
+- Fingerprint reader, sensors, Bluetooth audio and the camera privacy switch.
+- Installing to the internal disk; in-place update; any other board or laptop.
+- Windows VM, DirectX 3D, Vulkan, DXVK/VKD3D, anti-cheat, DRM, MSIX/Store apps, desktop Microsoft
+  365 and 32-bit-only programs.
+- Android 32-bit apps, Android video/camera/media, Google Play/GApps.
+- Security hardening: passwordless root, unencrypted persistence, trusted `FROODZ_PERSIST` and no
+  firewall. The internal-disk guard is data safety, not a security boundary.
+
+## Known limits
+
+The beta must publish the limits in [KNOWN-LIMITATIONS-0.5.md](KNOWN-LIMITATIONS-0.5.md). The
+short form:
+
+- no GPU, no external display, no USB-C DP, no suspend and no fan control;
+- no in-place update; re-imaging erases `FROODZ_PERSIST`;
+- the declared Windows set is the only Windows claim, and the sandbox does not hide `/var` or
+  `/nix`;
+- Android is software-rendered, ARM64-only and has no Google Play; video, camera and media are
+  unsupported;
+- 5 GHz and USB Ethernet are claimed only if tested; otherwise the matrix says out;
+- the persistent partition is unencrypted and Secure Boot must be off.
+
+## Evidence so far
+
+- No 0.5 laptop evidence, no 0.5 build and no 0.5 candidate emulator run exist. The combined test
+  builds are not 0.5 candidates.
+- 0.4 is not released; its safety list is not closed.
+- 0.3 r43/r44 **test images** passed both `fz-accept` stages on the laptop with the pinned 7-Zip
+  pair. They are not a released 0.3 and not 0.5 evidence.
+- The r43/r44 test images did not run 5 GHz, USB Ethernet, the F-Droid app lifecycle, the
+  30-60 minute load, or the new 0.4/0.5 tools.
+- The GPU test A branch has unit tests only; it is not staged, not booted and is not 0.5 evidence.
+
+## Still open before a 0.5 beta
+
+1. 0.4 is released and its safety list is closed; no open critical safety or data-loss defect.
+2. The owner accepts this matrix, the known-limitations page and the beta thresholds.
+3. The declared Windows set is selected, licensed for testing, hash-verified and run on the
+   laptop; at least the 7-Zip pair plus one native ARM64 app must pass.
+4. F-Droid and one FOSS app install, launch and keep data across a reboot; storage is sized for
+   the Android images.
+5. 5 GHz and USB Ethernet are tested or explicitly declared out.
+6. Rights closure, source offer, signature, the release checks and the owner's authorisation pass.

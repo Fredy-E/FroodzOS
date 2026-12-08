@@ -10,6 +10,8 @@
 - [Current evidence and blockers](CURRENT.md): observed versus accepted versus open.
 - [Promotion and publication policy](POLICY.md): engineering gates, version namespaces and authorization.
 - [Recommended milestone scopes](ROADMAP.md): future engineering recommendations, not dates/promises.
+- 0.4 Viper drafts: [proposed scope](SUPPORT-MATRIX-0.4.md), [safety contract](SAFETY-0.4.md), [release notes skeleton](RELEASE-NOTES-0.4.0-alpha.1-viper.md). Not accepted, not released.
+- 0.5 Raptor drafts: [proposed scope](SUPPORT-MATRIX-0.5.md), [known limitations](KNOWN-LIMITATIONS-0.5.md), [beta criteria](BETA-CRITERIA.md). Not accepted, not released.
 - [Maverick alpha target](0.1-maverick.md): scope and unmet exit criteria, not shipped release notes.
 
 Machine records are `release/codenames.json`, `release/current.json` and

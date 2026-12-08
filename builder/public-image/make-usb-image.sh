@@ -10,6 +10,17 @@
 # Environment: FZ_FONT_DIR (optional dir of .pf2 fonts copied to /boot/grub/fonts).
 set -euo pipefail
 OUT=$1; SFS=$2; BASE=$3; CFG=$4; shift 4
+
+# The live root must carry the internal-disk read-only protection that build-root.sh installs, and its
+# sysinit.target.wants enable link. Refuse an older or incomplete root before anything is written to OUT.
+command -v unsquashfs >/dev/null || { echo "unsquashfs not found (install squashfs-tools)"; exit 2; }
+SFS_LIST=$(unsquashfs -l "$SFS" | sed 's#^squashfs-root/##') || { echo "cannot list $SFS with unsquashfs"; exit 2; }
+MISSING=
+for f in usr/local/sbin/fz-internal-disk-ro etc/systemd/system/fz-internal-disk-ro.service etc/systemd/system/sysinit.target.wants/fz-internal-disk-ro.service; do
+  grep -xF "$f" >/dev/null <<< "$SFS_LIST" || MISSING="${MISSING:+$MISSING, }$f"
+done
+[ -z "$MISSING" ] || { echo "root squashfs lacks the internal-disk read-only protection: $MISSING"; exit 2; }
+
 W=$(mktemp -d /tmp/mkimg.XXXXXX)
 trap 'rm -rf "$W"' EXIT
 GRUBDIR=/usr/lib/grub/arm64-efi
