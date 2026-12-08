@@ -6,9 +6,11 @@ The 83N3 kernel exposes CPU/cpuss thermal zones with only a 115 C critical
 trip, no passive trip and no cooling map, and the fan has no driver.  This
 guard therefore does the two safe things userspace can do:
 
-  stage 1  cap every cpufreq policy at its minimum frequency by writing only
+  stage 1  step every cpufreq policy's cap down one frequency level at a time
+           by writing only
            /sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq, then
-           restore the exact previous values with hysteresis;
+           step it back up one level at a time with hysteresis and restore
+           the exact previous values on stop;
   stage 2  run ``systemctl poweroff`` when any readable zone stays at the top
            threshold.
 
@@ -33,6 +35,9 @@ DEFAULT_CONFIG = "/etc/froodzos/thermal-guard.conf"
 DEFAULT_STATE = "/run/froodzos/thermal-guard.state"
 DEFAULT_KMSG = "/dev/kmsg"
 HARD_STAGE2_MAX_C = 110.0
+# When a policy has no scaling_available_frequencies list, each stage 1 step
+# moves the cap by this fraction of the policy's original maximum.
+FALLBACK_STEP_PERCENT = 12.0
 
 # Below -40 C and at or above 150 C a thermal zone is reporting a sentinel or
 # a broken value, not a temperature this laptop can produce.
@@ -47,9 +52,10 @@ CPU_ZONE_RE = re.compile(r"^(?:cpu\d*|cpuss\d*|gpuss\d*)(?:[-_]|$)", re.IGNORECA
 # pmc8380-thermal, ...).  They measure the PMIC die with a coarse stage ADC.
 PMIC_ZONE_RE = re.compile(r"^(?:pm|pmc|pmr|pmx)[0-9a-z]*(?:[-_]|$)", re.IGNORECASE)
 
-_FLOAT_KEYS = ("stage1_temp_c", "release_temp_c", "stage2_temp_c")
+_FLOAT_KEYS = ("stage1_temp_c", "release_temp_c", "fast_step_temp_c",
+               "stage2_temp_c")
 _INT_KEYS = ("stage1_samples", "stage2_samples", "release_seconds",
-             "poll_seconds", "summary_seconds")
+             "poll_seconds", "summary_seconds", "fast_step_levels")
 KNOWN_KEYS = _FLOAT_KEYS + _INT_KEYS
 
 
@@ -59,13 +65,15 @@ class ConfigError(ValueError):
 
 @dataclass
 class Config:
-    stage1_temp_c: float = 95.0
+    stage1_temp_c: float = 90.0
     stage1_samples: int = 2
-    release_temp_c: float = 85.0
-    release_seconds: int = 30
+    release_temp_c: float = 82.0
+    release_seconds: int = 20
+    fast_step_temp_c: float = 93.0
+    fast_step_levels: int = 4
     stage2_temp_c: float = 105.0
     stage2_samples: int = 3
-    poll_seconds: int = 5
+    poll_seconds: int = 2
     summary_seconds: int = 60
 
     @classmethod
@@ -116,9 +124,11 @@ class Config:
         bounds = (
             ("stage1_temp_c", self.stage1_temp_c, 50.0, 109.0),
             ("release_temp_c", self.release_temp_c, 30.0, 104.0),
+            ("fast_step_temp_c", self.fast_step_temp_c, 50.0, 109.0),
             ("stage2_temp_c", self.stage2_temp_c, 80.0, HARD_STAGE2_MAX_C),
             ("stage1_samples", self.stage1_samples, 1, 30),
             ("stage2_samples", self.stage2_samples, 1, 30),
+            ("fast_step_levels", self.fast_step_levels, 1, 12),
             ("release_seconds", self.release_seconds, 1, 3600),
             ("poll_seconds", self.poll_seconds, 1, 15),
             ("summary_seconds", self.summary_seconds, 10, 3600),
@@ -127,6 +137,14 @@ class Config:
             if not (low <= value <= high):
                 raise ConfigError("%s=%g is outside the safe range %g..%g"
                                   % (name, value, low, high))
+        if self.stage1_temp_c >= 95.0:
+            raise ConfigError("stage1_temp_c must be below 95 C")
+        if self.fast_step_temp_c <= self.stage1_temp_c:
+            raise ConfigError("fast_step_temp_c must be above stage1_temp_c")
+        if self.fast_step_temp_c >= 98.0:
+            raise ConfigError("fast_step_temp_c must be below 98 C")
+        if self.fast_step_temp_c >= self.stage2_temp_c:
+            raise ConfigError("fast_step_temp_c must be below stage2_temp_c")
         if self.release_temp_c >= self.stage1_temp_c:
             raise ConfigError("release_temp_c must be below stage1_temp_c")
         if self.stage1_temp_c >= self.stage2_temp_c:
@@ -223,6 +241,7 @@ class ThermalGuard:
         self.saved = {}
         self.hold = False
         self.cap_active = False
+        self.step = 0
         self.below_since = None
         self.hot = {}
         self.stage2_count = 0
@@ -385,6 +404,7 @@ class ThermalGuard:
         if not saved:
             self.cap_active = False
             self.below_since = None
+            self.step = 0
             self.delete_state()
             return
         if self.dry_run:
@@ -394,12 +414,15 @@ class ThermalGuard:
             self.saved = {}
             self.cap_active = False
             self.below_since = None
+            self.step = 0
             return
         self.log("releasing stage 1 (%s)" % reason)
         failed = self.write_previous(saved, reason)
         self.saved = failed
         self.cap_active = bool(failed)
         self.below_since = None
+        if not failed:
+            self.step = 0
         if failed:
             try:
                 self.save_state(failed)
@@ -407,6 +430,252 @@ class ThermalGuard:
                 self.log("cannot write %s: %s" % (self.state_path, exc))
         else:
             self.delete_state()
+
+    def policy_frequencies(self, directory: str):
+        """The policy's real frequencies, ascending, or [] when unreadable."""
+        raw = read_text(os.path.join(directory,
+                                     "scaling_available_frequencies"))
+        if raw is None:
+            return []
+        frequencies = []
+        for token in raw.split():
+            try:
+                value = int(token)
+            except ValueError:
+                continue
+            if value > 0:
+                frequencies.append(value)
+        return sorted(set(frequencies))
+
+    def policy_floor(self, directory: str,
+                     frequencies) -> Optional[int]:
+        """The lowest cap this policy may get, or None when unknown."""
+        minimum_path = os.path.join(directory, "cpuinfo_min_freq")
+        minimum_raw = read_text(minimum_path)
+        floor = None
+        if minimum_raw is not None:
+            try:
+                minimum = int(minimum_raw)
+            except ValueError:
+                self.log("%s is not a number; ignoring it" % minimum_path)
+            else:
+                if minimum > 0:
+                    floor = minimum
+        if floor is None and frequencies:
+            floor = frequencies[0]
+        if floor is None:
+            self.log("cannot read %s and there is no frequency list; "
+                     "skipping this policy" % minimum_path)
+            return None
+        scaling_path = os.path.join(directory, "scaling_min_freq")
+        scaling_raw = read_text(scaling_path)
+        if scaling_raw is not None:
+            try:
+                scaling = int(scaling_raw)
+            except ValueError:
+                self.log("%s is not a number; using the lower floor"
+                         % scaling_path)
+            else:
+                floor = max(floor, scaling)
+        return floor
+
+    @staticmethod
+    def lower_level(current: int, floor: int, frequencies,
+                    reference: Optional[int] = None) -> Optional[int]:
+        """One step down: the next listed frequency, else a fixed fraction."""
+        if current <= floor:
+            return None
+        if frequencies:
+            lower = [value for value in frequencies if value < current]
+            target = max(lower) if lower else floor
+            if target < floor:
+                target = floor
+            return target if target < current else None
+        base = reference if reference else current
+        step = max(1, int(round(base * FALLBACK_STEP_PERCENT / 100.0)))
+        target = max(floor, current - step)
+        return target if target < current else None
+
+    @staticmethod
+    def higher_level(current: int, original: int,
+                     frequencies) -> Optional[int]:
+        """One step up: the next listed frequency, else a fixed fraction."""
+        if current >= original:
+            return None
+        if frequencies:
+            higher = [value for value in frequencies
+                      if current < value <= original]
+            return min(higher) if higher else original
+        step = max(1, int(round(original * FALLBACK_STEP_PERCENT / 100.0)))
+        target = min(original, current + step)
+        return target if target > current else None
+
+    def step_down_cap(self, trigger: Optional[Zone],
+                      phase: str = "stage 1") -> bool:
+        policies = self.policies()
+        if not policies:
+            if not self.no_cpufreq_logged:
+                hot = (" (hottest CPU zone %s at %.1f C)"
+                       % (trigger.type, trigger.temp_c)) if trigger else ""
+                self.log("%s reached%s but there is no cpufreq; cannot "
+                         "cap, continuing" % (phase, hot))
+                self.no_cpufreq_logged = True
+            return False
+        self.no_cpufreq_logged = False
+        was_active = self.cap_active
+        fast = (trigger is not None
+                and trigger.temp_c >= self.config.fast_step_temp_c)
+        levels = self.config.fast_step_levels if fast else 1
+        applied = 0
+        max_moved = 0
+        for directory in policies:
+            maximum_path = os.path.join(directory, "scaling_max_freq")
+            previous = read_text(maximum_path)
+            if previous is None:
+                self.log("cannot read %s; skipping this policy" % maximum_path)
+                continue
+            try:
+                previous_freq = int(previous)
+            except ValueError:
+                self.log("%s is not a number; skipping this policy"
+                         % maximum_path)
+                continue
+            frequencies = self.policy_frequencies(directory)
+            floor = self.policy_floor(directory, frequencies)
+            if floor is None:
+                continue
+            if floor > previous_freq:
+                self.log("%s: minimum %d is above the current maximum "
+                         "%d; not raising it" % (maximum_path, floor,
+                                                 previous_freq))
+                continue
+            reference_freq = previous_freq
+            recorded_raw = self.saved.get(maximum_path)
+            if recorded_raw is not None:
+                try:
+                    reference_freq = int(recorded_raw)
+                except ValueError:
+                    pass
+            target_freq = previous_freq
+            moved = 0
+            for _ in range(levels):
+                next_freq = self.lower_level(target_freq, floor, frequencies,
+                                             reference_freq)
+                if next_freq is None:
+                    break
+                target_freq = next_freq
+                moved += 1
+            if not moved:
+                continue
+            step = self.step + moved
+            suffix = ", fast" if fast else ""
+            if self.dry_run:
+                self.log("dry run: would cap %s at %d (was %d), step %d, "
+                         "level %d kHz%s" % (maximum_path, target_freq,
+                                             previous_freq, step, target_freq,
+                                             suffix))
+                self.saved.setdefault(maximum_path, str(previous_freq))
+                applied += 1
+                max_moved = max(max_moved, moved)
+                continue
+            # Record the old value before the write, so even SIGKILL between
+            # these two steps leaves ExecStopPost a value to restore.  A value
+            # already recorded stays: it is from before the first cap.
+            first = maximum_path not in self.saved
+            self.saved.setdefault(maximum_path, str(previous_freq))
+            try:
+                self.save_state(self.saved)
+            except OSError as exc:
+                if first:
+                    self.saved.pop(maximum_path, None)
+                self.log("cannot record the old value in %s (%s); not capping "
+                         "%s" % (self.state_path, exc, maximum_path))
+                continue
+            try:
+                with open(maximum_path, "w", encoding="ascii") as stream:
+                    stream.write(str(target_freq))
+                    stream.write("\n")
+            except OSError as exc:
+                self.log("cannot cap %s: %s" % (maximum_path, exc))
+                continue
+            self.log("capped %s: %d -> %d (step %d, level %d kHz%s)"
+                     % (maximum_path, previous_freq, target_freq, step,
+                        target_freq, suffix))
+            applied += 1
+            max_moved = max(max_moved, moved)
+        if not applied:
+            return False
+        self.step += max_moved
+        self.cap_active = True
+        self.below_since = None
+        if not was_active:
+            source = (" after %s reached %.1f C" % (trigger.type, trigger.temp_c)
+                      if trigger else "")
+            self.log("%s active: capped %d cpufreq policies%s (step %d)"
+                     % (phase, len(self.saved), source, self.step))
+        return True
+
+    def step_up_cap(self) -> bool:
+        policies = self.policies()
+        if not policies:
+            return False
+        applied = 0
+        step = max(0, self.step - 1)
+        for directory in policies:
+            maximum_path = os.path.join(directory, "scaling_max_freq")
+            original_raw = self.saved.get(maximum_path)
+            if original_raw is None:
+                continue
+            previous = read_text(maximum_path)
+            if previous is None:
+                self.log("cannot read %s; skipping this policy" % maximum_path)
+                continue
+            try:
+                previous_freq = int(previous)
+                original_freq = int(original_raw)
+            except ValueError:
+                self.log("%s or its recorded value is not a number; skipping "
+                         "this policy" % maximum_path)
+                continue
+            frequencies = self.policy_frequencies(directory)
+            target_freq = self.higher_level(previous_freq, original_freq,
+                                            frequencies)
+            if target_freq is None:
+                continue
+            if self.dry_run:
+                self.log("dry run: would raise %s to %d (was %d), step %d, "
+                         "level %d kHz" % (maximum_path, target_freq,
+                                          previous_freq, step, target_freq))
+                applied += 1
+                continue
+            try:
+                with open(maximum_path, "w", encoding="ascii") as stream:
+                    stream.write(str(target_freq))
+                    stream.write("\n")
+            except OSError as exc:
+                self.log("cannot raise %s: %s" % (maximum_path, exc))
+                continue
+            self.log("raised %s: %d -> %d (step %d, level %d kHz)"
+                     % (maximum_path, previous_freq, target_freq, step,
+                        target_freq))
+            applied += 1
+        if not applied:
+            return False
+        self.step = step
+        self.below_since = None
+        return True
+
+    def all_policies_restored(self) -> bool:
+        if not self.saved:
+            return True
+        for path, value in self.saved.items():
+            current = read_text(path)
+            try:
+                if current is None or int(current) < int(value):
+                    return False
+            except ValueError:
+                return False
+        return True
 
     def cap_policies(self, trigger: Optional[Zone], only_new: bool = False,
                      phase: str = "stage 1") -> bool:
@@ -513,20 +782,24 @@ class ThermalGuard:
                 del self.hot[name]
 
         trigger = None
+        hot_zone = None
         for zone in cpu_zones:
             if zone.temp_c >= self.config.stage1_temp_c:
                 count = self.hot.get(zone.name, 0) + 1
                 self.hot[zone.name] = count
                 if trigger is None and count >= self.config.stage1_samples:
                     trigger = zone
+                if hot_zone is None or zone.temp_c > hot_zone.temp_c:
+                    hot_zone = zone
             else:
                 self.hot.pop(zone.name, None)
 
         if self.cap_active:
-            self.cap_policies(trigger, only_new=True)
+            if hot_zone is not None:
+                self.step_down_cap(hot_zone)
             self.maybe_release(now)
         elif trigger is not None:
-            self.cap_policies(trigger)
+            self.step_down_cap(hot_zone if hot_zone is not None else trigger)
 
     def maybe_release(self, now: float):
         if not self.cap_active or self.poweroff_issued:
@@ -541,10 +814,22 @@ class ThermalGuard:
             return
         if self.below_since is None:
             self.below_since = now
-        if now - self.below_since >= self.config.release_seconds:
-            self.release_cap("all CPU zones below %.0f C for %d s"
-                             % (self.config.release_temp_c,
-                                self.config.release_seconds), cooled=True)
+        if now - self.below_since < self.config.release_seconds:
+            return
+        reason = ("all CPU zones below %.0f C for %d s"
+                  % (self.config.release_temp_c,
+                     self.config.release_seconds))
+        if self.hold:
+            self.release_cap(reason, cooled=True)
+            return
+        if self.step_up_cap():
+            if self.all_policies_restored():
+                self.release_cap(reason)
+            else:
+                self.below_since = now
+            return
+        # Nothing left to raise: the saved values are already back in place.
+        self.release_cap(reason)
 
     def write_kmsg(self, message: str):
         line = "fz-thermal-guard: " + message
@@ -663,7 +948,8 @@ class ThermalGuard:
             return
         hottest = max(self.last_zones, key=lambda zone: zone.temp_c)
         if self.cap_active:
-            cap = "stage1 cap active (%d policies)" % len(self.saved)
+            cap = ("stage1 cap active (%d policies, step %d)"
+                   % (len(self.saved), self.step))
         else:
             cap = "stage1 cap off"
         self.log("summary: max %.1f C at %s [%s]; %d zones readable, %d bad, "

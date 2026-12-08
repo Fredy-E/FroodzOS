@@ -95,7 +95,8 @@ class Harness:
         (self.sys / ("class/thermal/thermal_zone%d/temp" % index)).write_text(
             str(int(round(temp_c * 1000))) + "\n", encoding="utf-8")
 
-    def policy(self, index, maximum, minimum, scaling_min=None):
+    def policy(self, index, maximum, minimum, scaling_min=None,
+               frequencies=None):
         directory = self.sys / ("devices/system/cpu/cpufreq/policy%d" % index)
         directory.mkdir(parents=True)
         (directory / "scaling_max_freq").write_text(str(maximum) + "\n",
@@ -105,6 +106,10 @@ class Harness:
         if scaling_min is not None:
             (directory / "scaling_min_freq").write_text(str(scaling_min) + "\n",
                                                         encoding="utf-8")
+        if frequencies is not None:
+            (directory / "scaling_available_frequencies").write_text(
+                " ".join(str(value) for value in frequencies) + "\n",
+                encoding="utf-8")
         return directory
 
     def max_freq(self, index=0):
@@ -128,40 +133,103 @@ class ThermalGuardRuntime(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.h = Harness(self.tmp.name)
 
-    def test_stage1_needs_two_samples_and_caps_at_cpuinfo_min(self):
-        self.h.zone(0, "cpu0-0-top-thermal", 96.0)
-        self.h.policy(0, 2800000, 400000)
+    def test_stage1_needs_two_samples_then_steps_down_one_level(self):
+        self.h.zone(0, "cpu0-0-top-thermal", 90.0)
+        self.h.policy(0, 2800000, 400000,
+                      frequencies=[2800000, 2600000, 2400000, 400000])
         self.h.tick()
         self.assertEqual(self.h.max_freq(), 2800000)
         self.assertFalse(self.h.state.exists())
-        self.h.tick(5)
-        self.assertEqual(self.h.max_freq(), 400000)
+        self.h.tick(2)
+        self.assertEqual(self.h.max_freq(), 2600000)
         self.assertTrue(self.h.state.exists())
         saved = json.loads(self.h.state.read_text(encoding="utf-8"))
         self.assertEqual(saved["policies"][
             str(self.h.sys / "devices/system/cpu/cpufreq/policy0/scaling_max_freq")
         ]["max_freq"], "2800000")
         self.assertTrue(any("stage 1 active" in line for line in self.h.lines))
+        self.assertTrue(any("(step 1, level 2600000 kHz)" in line
+                            for line in self.h.lines))
+
+    def test_stage1_steps_down_one_level_per_poll_while_hot(self):
+        self.h.zone(0, "cpuss0-btm-thermal", 92.0)
+        self.h.policy(0, 2800000, 400000,
+                      frequencies=[2800000, 2600000, 2400000, 2200000, 400000])
+        self.h.tick()
+        self.h.tick(2)  # trigger, step 1
+        self.assertEqual(self.h.max_freq(), 2600000)
+        self.h.tick(2)
+        self.assertEqual(self.h.max_freq(), 2400000)
+        self.h.tick(2)
+        self.assertEqual(self.h.max_freq(), 2200000)
+        self.h.tick(2)
+        self.assertEqual(self.h.max_freq(), 400000)  # the floor, then stop
+        self.h.tick(2)
+        self.assertEqual(self.h.max_freq(), 400000)
+
+    def test_fast_step_moves_four_levels_at_93_c(self):
+        self.h.zone(0, "cpu0-0-top-thermal", 93.0)
+        self.h.policy(0, 2800000, 400000,
+                      frequencies=[2800000, 2600000, 2400000, 2200000,
+                                   2000000, 1800000, 400000])
+        self.h.tick()
+        self.h.tick(2)
+        self.assertEqual(self.h.max_freq(), 2000000)
+        self.assertTrue(any("(step 4, level 2000000 kHz, fast)" in line
+                            for line in self.h.lines))
+
+    def test_below_fast_step_moves_one_level(self):
+        self.h.zone(0, "cpu0-0-top-thermal", 91.0)
+        self.h.policy(0, 2800000, 400000,
+                      frequencies=[2800000, 2600000, 2400000, 2200000,
+                                   2000000, 1800000, 400000])
+        self.h.tick()
+        self.h.tick(2)
+        self.assertEqual(self.h.max_freq(), 2600000)
+        self.assertFalse(any("fast" in line for line in self.h.lines))
+
+    def test_fast_step_respects_the_floor(self):
+        self.h.zone(0, "cpu0-0-top-thermal", 93.0)
+        self.h.policy(0, 2800000, 400000,
+                      frequencies=[2800000, 2600000, 2400000, 400000])
+        self.h.tick()
+        self.h.tick(2)
+        self.assertEqual(self.h.max_freq(), 400000)
+        self.assertTrue(any("(step 3, level 400000 kHz, fast)" in line
+                            for line in self.h.lines))
+
+    def test_fast_step_fallback_without_a_list(self):
+        self.h.zone(0, "cpu0-0-top-thermal", 93.0)
+        self.h.policy(0, 2800000, 400000)
+        self.h.tick()
+        self.h.tick(2)
+        self.assertEqual(self.h.max_freq(), 1456000)
+        self.assertTrue(any("(step 4, level 1456000 kHz, fast)" in line
+                            for line in self.h.lines))
 
     def test_stage1_waits_for_the_configured_sample_count(self):
         self.h.config = tg.Config(stage1_samples=4)
         self.h.reset()
-        self.h.zone(0, "cpuss0-btm-thermal", 96.0)
-        self.h.policy(0, 2600000, 300000)
+        self.h.zone(0, "cpuss0-btm-thermal", 92.0)
+        self.h.policy(0, 2600000, 300000,
+                      frequencies=[2600000, 2300000, 300000])
         for _ in range(3):
-            self.h.tick(5)
+            self.h.tick(2)
         self.assertEqual(self.h.max_freq(), 2600000)
-        self.h.tick(5)
-        self.assertEqual(self.h.max_freq(), 300000)
+        self.h.tick(2)
+        self.assertEqual(self.h.max_freq(), 2300000)
 
     def test_a_capped_policy_that_goes_back_up_is_capped_again(self):
-        self.h.zone(0, "cpu0-0-top-thermal", 96.0)
-        directory = self.h.policy(0, 2800000, 400000)
+        self.h.zone(0, "cpu0-0-top-thermal", 92.0)
+        directory = self.h.policy(0, 2800000, 400000,
+                                  frequencies=[2800000, 2600000, 2400000,
+                                               400000])
         self.h.tick()
-        self.h.tick(5)
-        (directory / "scaling_max_freq").write_text("2400000\n", encoding="utf-8")
-        self.h.tick(5)
-        self.assertEqual(self.h.max_freq(), 400000)
+        self.h.tick(2)
+        self.assertEqual(self.h.max_freq(), 2600000)
+        (directory / "scaling_max_freq").write_text("2800000\n", encoding="utf-8")
+        self.h.tick(2)
+        self.assertEqual(self.h.max_freq(), 2600000)
         self.h.guard.release_cap("test")
         self.assertEqual(self.h.max_freq(), 2800000)
 
@@ -239,36 +307,79 @@ class ThermalGuardRuntime(unittest.TestCase):
         self.assertEqual(sum("no CPU zone" in line for line in self.h.lines), 1)
 
     def test_below_stage1_never_caps(self):
-        self.h.zone(0, "cpu1-0-top-thermal", 94.9)
+        self.h.zone(0, "cpu1-0-top-thermal", 89.9)
         self.h.policy(0, 2600000, 300000)
         for _ in range(20):
-            self.h.tick(5)
+            self.h.tick(2)
         self.assertEqual(self.h.max_freq(), 2600000)
         self.assertFalse(self.h.cap_active)
 
-    def test_hysteresis_releases_only_after_the_full_time(self):
-        self.h.zone(0, "cpu0-0-top-thermal", 96.0)
-        self.h.policy(0, 2800000, 400000)
+    def test_hysteresis_steps_up_one_level_per_hold(self):
+        self.h.zone(0, "cpu0-0-top-thermal", 92.0)
+        self.h.policy(0, 3000000, 400000,
+                      frequencies=[3000000, 2700000, 2400000, 2100000, 400000])
         self.h.tick()
-        self.h.tick(5)
-        self.assertEqual(self.h.max_freq(), 400000)
-        self.h.set_temp(0, 84.0)
-        self.h.tick(10)
-        self.h.tick(29)
-        self.assertEqual(self.h.max_freq(), 400000)  # 29 s below 85 C
-        self.h.tick(1)
-        self.assertEqual(self.h.max_freq(), 2800000)
+        self.h.tick(2)  # trigger, step 1
+        self.h.tick(2)  # step 2
+        self.assertEqual(self.h.max_freq(), 2400000)
+        self.h.set_temp(0, 81.0)
+        self.h.tick(2)
+        self.h.tick(19)  # 19 s below 82 C
+        self.assertEqual(self.h.max_freq(), 2400000)
+        self.h.tick(1)  # 20 s: one level up
+        self.assertEqual(self.h.max_freq(), 2700000)
+        self.h.tick(20)  # another hold: back to the original and released
+        self.assertEqual(self.h.max_freq(), 3000000)
+        self.assertFalse(self.h.cap_active)
         self.assertFalse(self.h.state.exists())
+        self.assertTrue(any("raised" in line and "(step 0, level 3000000 kHz)"
+                            in line for line in self.h.lines))
+
+    def test_one_cool_sample_does_not_step_up(self):
+        self.h.zone(0, "cpu0-0-top-thermal", 92.0)
+        self.h.policy(0, 3000000, 400000,
+                      frequencies=[3000000, 2700000, 2400000, 2100000, 400000])
+        self.h.tick()
+        self.h.tick(2)  # trigger, step 1
+        self.h.tick(2)  # step 2
+        self.assertEqual(self.h.max_freq(), 2400000)
+        self.h.set_temp(0, 81.0)
+        self.h.tick(19)  # one cool sample, still inside the hold
+        self.h.set_temp(0, 92.0)
+        self.h.tick(2)  # hot again: step down, no step up
+        self.assertEqual(self.h.max_freq(), 2100000)
 
     def test_release_restores_the_exact_previous_value(self):
-        self.h.zone(0, "cpu0-1-btm-thermal", 100.0)
-        self.h.policy(0, 2833000, 400000)
+        self.h.zone(0, "cpu0-1-btm-thermal", 92.0)
+        self.h.policy(0, 2833000, 400000,
+                      frequencies=[2833000, 2500000, 400000])
         self.h.tick()
-        self.h.tick(5)
-        self.assertEqual(self.h.max_freq(), 400000)
+        self.h.tick(2)
+        self.assertEqual(self.h.max_freq(), 2500000)
         self.h.guard.release_cap("test")
         self.assertEqual(self.h.max_freq(), 2833000)
         self.assertFalse(self.h.state.exists())
+
+    def test_missing_frequency_list_uses_percentage_steps(self):
+        self.h.zone(0, "cpu0-0-top-thermal", 92.0)
+        self.h.policy(0, 2800000, 400000)
+        self.h.tick()
+        self.h.tick(2)
+        self.assertEqual(self.h.max_freq(), 2464000)  # 12 percent of the maximum
+        self.h.tick(2)
+        self.assertEqual(self.h.max_freq(), 2128000)
+
+    def test_step_down_never_goes_below_the_floor(self):
+        self.h.zone(0, "cpu0-0-top-thermal", 92.0)
+        self.h.policy(0, 2800000, 400000, scaling_min=800000,
+                      frequencies=[2800000, 2000000, 1600000, 1200000,
+                                   800000, 400000])
+        self.h.tick()
+        for _ in range(10):
+            self.h.tick(2)
+        self.assertEqual(self.h.max_freq(), 800000)
+        self.h.guard.release_cap("test")
+        self.assertEqual(self.h.max_freq(), 2800000)
 
     def test_stop_after_sigterm_releases_the_cap(self):
         self.h.zone(0, "cpu0-0-top-thermal", 96.0)
@@ -283,8 +394,8 @@ class ThermalGuardRuntime(unittest.TestCase):
         self.h.zone(0, "cpu0-0-top-thermal", 96.0)
         self.h.policy(0, 2800000, 400000)
         self.h.tick()
-        self.h.tick(5)
-        self.assertEqual(self.h.max_freq(), 400000)
+        self.h.tick(2)
+        self.assertLess(self.h.max_freq(), 2800000)
         self.h.reset()  # new process after a crash: same sysfs and state file
         self.h.guard.restore_leftover_cap()
         self.assertEqual(self.h.max_freq(), 2800000)
@@ -294,7 +405,7 @@ class ThermalGuardRuntime(unittest.TestCase):
         self.h.zone(0, "cpu0-0-top-thermal", 96.0)
         self.h.policy(0, 2800000, 400000)
         self.h.tick()
-        self.h.tick(5)
+        self.h.tick(2)
         environment = dict(os.environ, FZ_THERMAL_SYSFS=str(self.h.sys),
                            FZ_THERMAL_STATE=str(self.h.state),
                            PYTHONDONTWRITEBYTECODE="1")
@@ -328,11 +439,12 @@ class ThermalGuardRuntime(unittest.TestCase):
         self.assertFalse(self.h.cap_active)
         self.assertTrue(any("not raising it" in line for line in self.h.lines))
 
-    def test_cap_never_goes_below_either_minimum(self):
+    def test_cap_never_goes_below_either_minimum_without_a_list(self):
         self.h.zone(0, "cpu0-0-top-thermal", 96.0)
         self.h.policy(0, 2800000, 400000, scaling_min=800000)
         self.h.tick()
-        self.h.tick(5)
+        for _ in range(15):
+            self.h.tick(2)
         self.assertEqual(self.h.max_freq(), 800000)
         self.h.guard.release_cap("test")
         self.assertEqual(self.h.max_freq(), 2800000)
@@ -444,7 +556,7 @@ class ThermalGuardRuntime(unittest.TestCase):
         self.h.policy(0, 2800000, 400000)
         self.h.tick()
         self.h.tick(5)
-        self.assertEqual(self.h.max_freq(), 400000)
+        self.assertLess(self.h.max_freq(), 2800000)
         self.h.zone(1, "pm8550-thermal", 106.0)
         self.h.tick(10)
         self.h.tick(15)
@@ -510,7 +622,7 @@ class ThermalGuardRuntime(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("outside the safe range", result.stdout)
         self.assertIn("using built-in defaults", result.stdout)
-        self.assertIn("stage 1 95 C", result.stdout)
+        self.assertIn("stage 1 90 C", result.stdout)
 
     def test_pmic_zone_never_throttles_but_counts_for_stage2(self):
         self.h.zone(0, "pm8550-thermal", 96.0)
@@ -622,9 +734,49 @@ class ThermalGuardConfig(unittest.TestCase):
 
     def test_thresholds_must_be_ordered(self):
         with self.assertRaises(tg.ConfigError):
-            self.load("stage1_temp_c = 96\nstage2_temp_c = 95\n")
+            self.load("stage1_temp_c = 94\nstage2_temp_c = 93\n")
         with self.assertRaises(tg.ConfigError):
-            self.load("release_temp_c = 95\nstage1_temp_c = 95\n")
+            self.load("release_temp_c = 92\nstage1_temp_c = 91\n")
+
+    def test_stage1_trigger_must_stay_below_95(self):
+        for text in ("stage1_temp_c = 95\n", "stage1_temp_c = 96\n"):
+            with self.assertRaises(tg.ConfigError):
+                self.load(text)
+        self.assertEqual(self.load("stage1_temp_c = 94\n"
+                                   "fast_step_temp_c = 94.5\n").stage1_temp_c,
+                         94.0)
+
+    def test_new_defaults_are_gradual(self):
+        config = tg.Config()
+        self.assertEqual(config.stage1_temp_c, 90.0)
+        self.assertEqual(config.stage1_samples, 2)
+        self.assertEqual(config.release_temp_c, 82.0)
+        self.assertEqual(config.release_seconds, 20)
+        self.assertEqual(config.fast_step_temp_c, 93.0)
+        self.assertEqual(config.fast_step_levels, 4)
+        self.assertEqual(config.poll_seconds, 2)
+        self.assertEqual(config.stage2_temp_c, 105.0)
+        self.assertEqual(config.stage2_samples, 3)
+
+    def test_fast_step_settings_are_validated(self):
+        for text in ("fast_step_temp_c = 90\n", "fast_step_temp_c = 89\n"):
+            with self.assertRaises(tg.ConfigError):
+                self.load(text)
+        for text in ("fast_step_temp_c = 98\n", "fast_step_temp_c = 99\n"):
+            with self.assertRaises(tg.ConfigError):
+                self.load(text)
+        with self.assertRaises(tg.ConfigError):
+            self.load("stage2_temp_c = 96\nfast_step_temp_c = 96\n")
+        self.assertEqual(self.load("fast_step_temp_c = 94\n").fast_step_temp_c,
+                         94.0)
+        for text in ("fast_step_levels = 0\n", "fast_step_levels = 13\n",
+                     "fast_step_levels = 2.5\n"):
+            with self.assertRaises(tg.ConfigError):
+                self.load(text)
+        self.assertEqual(self.load("fast_step_levels = 1\n").fast_step_levels,
+                         1)
+        self.assertEqual(self.load("fast_step_levels = 12\n").fast_step_levels,
+                         12)
 
     def test_sample_and_time_bounds_are_enforced(self):
         for text in ("stage1_samples = 0\n", "stage2_samples = 31\n",
