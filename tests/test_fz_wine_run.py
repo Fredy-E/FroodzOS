@@ -1,9 +1,12 @@
 """Tests for fz-wine-run and the Microsoft web-app launcher; they need neither Wine nor bubblewrap."""
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -42,6 +45,21 @@ def opt_index(argv, *pair):
         if argv[i:i + len(pair)] == pair:
             return i
     return -1
+
+
+@contextlib.contextmanager
+def no_block_for(seconds=5):
+    """Fail the test instead of hanging when an open() waits on a FIFO."""
+    def too_slow(signum, frame):
+        raise AssertionError("opening a FIFO blocked")
+
+    previous = signal.signal(signal.SIGALRM, too_slow)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 class Fixture(unittest.TestCase):
@@ -91,6 +109,22 @@ class WineRun(Fixture):
         self.assertEqual(self.run_it("--sandbox", "none", str(t)).returncode, 3)
         self.assertEqual(self.run_it("--sandbox", "none", str(self.home / "nope.exe")).returncode, 3)
 
+    @unittest.skipUnless(hasattr(os, "mkfifo") and hasattr(signal, "alarm"), "needs POSIX FIFOs")
+    def test_a_fifo_target_is_refused_without_blocking(self):
+        p = self.home / "apps/Pipe.exe"
+        os.mkfifo(p)
+        with no_block_for():
+            r = self.run_it("--sandbox", "none", str(p))
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("not a regular file", r.stderr)
+
+    def test_a_directory_target_is_refused_as_not_regular(self):
+        p = self.home / "apps/Folder.exe"
+        p.mkdir()
+        r = self.run_it("--sandbox", "none", str(p))
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("not a regular file", r.stderr)
+
     def test_usage(self):
         self.assertEqual(self.run_it().returncode, 2)
         self.assertEqual(self.run_it("--bogus", "x.exe").returncode, 2)
@@ -138,6 +172,13 @@ class WineRun(Fixture):
         self.assertIn("wineserver -k", calls)
         env["FZ_FAKE_EXIT"] = "7"
         self.assertEqual(self.run_it("--sandbox", "none", str(self.exe), env=env).returncode, 7)
+
+    def test_an_unwritable_run_record_keeps_the_program_exit_code(self):
+        (self.home / ".local/state/fz-wine/runs.jsonl").mkdir(parents=True)
+        r = self.run_it("--sandbox", "none", str(self.exe), env=dict(self.env, FZ_FAKE_EXIT="0"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("could not write the run record", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
 
     def test_prefix_failure_is_exit_5(self):
         env = dict(self.env, FZ_FAKE_EXIT="1")
@@ -504,6 +545,31 @@ class SharedBase(Fixture):
         self.assertEqual([os.listdir(p) for p in prefixes], [["system.reg"], ["system.reg"]])
         self.assertEqual(os.listdir(top), ["machine-guid"])
 
+    def test_a_symlink_at_the_old_temporary_name_is_not_followed(self):
+        mod = load()
+        folder = Path(self.tmp.name) / "published"
+        folder.mkdir()
+        target = folder / "marker"
+        target.write_text("old")
+        victim = folder / "victim"
+        victim.write_text("safe")
+        part = "%s.part-%d" % (target, os.getpid())
+        os.symlink(victim, part)
+        mod.write_synced(str(target), b"new")
+        self.assertEqual(victim.read_text(), "safe")
+        self.assertEqual(target.read_bytes(), b"new")
+
+    def test_a_published_file_is_0644_even_with_a_strict_umask(self):
+        mod = load()
+        target = Path(self.tmp.name) / "mode-test"
+        target.write_bytes(b"old")
+        previous = os.umask(0o077)
+        try:
+            mod.write_synced(str(target), b"new")
+        finally:
+            os.umask(previous)
+        self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o644)
+
     def test_without_overlay_support_the_prefix_is_a_full_one(self):
         self.bwrap_ok(refuse_overlay=True)
         r, boots, runs = self.start(self.exe)
@@ -583,6 +649,14 @@ class SharedBase(Fixture):
             m.write_text(text)
             self.assertEqual(mod.marker_base(str(m)), expected, repr(text))
 
+    @unittest.skipUnless(hasattr(os, "mkfifo") and hasattr(signal, "alarm"), "needs POSIX FIFOs")
+    def test_a_fifo_marker_is_not_opened(self):
+        mod = load()
+        marker = Path(self.tmp.name) / "m.ready"
+        os.mkfifo(marker)
+        with no_block_for():
+            self.assertIsNone(mod.marker_base(str(marker)))
+
     def test_sync_device_and_no_wineserver_linger(self):
         mod = load()
         a = mod.bwrap_argv({"network": False}, "/prefix", "/sandbox-home", [], {"XDG_RUNTIME_DIR": "/run/user/1000"}, ["true"])
@@ -609,6 +683,14 @@ class Routing(Fixture):
             fake_pe(p, mach)
             self.assertEqual(mod.pe_machine(str(p)), name)
         self.assertEqual(mod.pe_machine(str(self.exe)), "unknown")
+
+    @unittest.skipUnless(hasattr(os, "mkfifo") and hasattr(signal, "alarm"), "needs POSIX FIFOs")
+    def test_pe_machine_does_not_block_on_a_fifo(self):
+        mod = load()
+        p = self.home / "pipe.exe"
+        os.mkfifo(p)
+        with no_block_for():
+            self.assertEqual(mod.pe_machine(str(p)), "unknown")
 
     def test_native_arm64_is_allowed(self):
         p = self.home / "apps/native.exe"
@@ -700,6 +782,508 @@ class Files(unittest.TestCase):
         for f in files:
             m = re.search(r"Exec=/usr/local/bin/fz-webapp (\w+)", f.read_text())
             self.assertTrue(m and m.group(1) in known, f.name)
+
+
+def shell_link(target, suffix="", unicode_path=False):
+    """A minimal MS-SHLLINK file whose LinkInfo names a local Windows target."""
+    header = bytearray(76)
+    header[:4] = b"\x4c\x00\x00\x00"
+    header[20:24] = (2).to_bytes(4, "little")  # HasLinkInfo
+    if unicode_path:
+        local = target.encode("utf-16le") + b"\0\0"
+        tail = (suffix.encode("utf-16le") + b"\0\0") if suffix else b""
+        header_size = 0x24
+        local_off = header_size
+        suffix_off = local_off + len(local) if tail else 0
+        info = bytearray(header_size)
+        info[0:4] = (header_size + len(local) + len(tail)).to_bytes(4, "little")
+        info[4:8] = header_size.to_bytes(4, "little")
+        info[8:12] = (1).to_bytes(4, "little")  # VolumeIDAndLocalBasePath
+        info[28:32] = local_off.to_bytes(4, "little")
+        info[32:36] = suffix_off.to_bytes(4, "little")
+        return bytes(header) + bytes(info) + local + tail
+    local = target.encode("utf-8", "surrogateescape") + b"\0"
+    tail = (suffix.encode("utf-8", "surrogateescape") + b"\0") if suffix else b""
+    header_size = 0x1c
+    local_off = header_size
+    suffix_off = local_off + len(local) if tail else 0
+    info = bytearray(header_size)
+    info[0:4] = (header_size + len(local) + len(tail)).to_bytes(4, "little")
+    info[4:8] = header_size.to_bytes(4, "little")
+    info[8:12] = (1).to_bytes(4, "little")
+    info[16:20] = local_off.to_bytes(4, "little")
+    info[24:28] = suffix_off.to_bytes(4, "little")
+    return bytes(header) + bytes(info) + local + tail
+
+
+def env_link(target):
+    """A shell link with no LinkInfo whose EnvironmentVariableDataBlock holds the target."""
+    header = bytearray(76)
+    header[:4] = b"\x4c\x00\x00\x00"
+    body = bytearray(780)
+    uni = target.encode("utf-16le")
+    body[260:260 + len(uni)] = uni
+    block = (788).to_bytes(4, "little") + b"\x01\x00\x00\xa0" + bytes(body)
+    return bytes(header) + block
+
+
+VALUE_ESCAPES = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
+
+
+def desktop_value_unescape(value):
+    """A strict Desktop Entry string-value parser: only the spec's escapes are accepted."""
+    out = []
+    index = 0
+    while index < len(value):
+        ch = value[index]
+        if ch == "\\":
+            index += 1
+            if index >= len(value):
+                raise ValueError("trailing backslash")
+            escaped = value[index]
+            if escaped not in VALUE_ESCAPES:
+                raise ValueError("unknown string escape \\" + escaped)
+            out.append(VALUE_ESCAPES[escaped])
+        else:
+            if ch in "\r\n":
+                raise ValueError("raw newline in a string value")
+            out.append(ch)
+        index += 1
+    return "".join(out)
+
+
+def desktop_exec_argv(value):
+    """A strict Exec parser: string value first, then the spec's quoted-argument grammar."""
+    text = desktop_value_unescape(value)
+    args, current = [], []
+    quoted = started = False
+    index = 0
+
+    def percent(at):
+        if at + 1 < len(text) and text[at + 1] == "%":
+            current.append("%")
+            return at + 2
+        raise ValueError("unexpected field code")
+
+    while index < len(text):
+        ch = text[index]
+        if quoted:
+            if ch == "\\":
+                if index + 1 >= len(text):
+                    raise ValueError("trailing argument escape")
+                escaped = text[index + 1]
+                if escaped not in '"`$\\':
+                    raise ValueError("unknown Exec escape \\" + escaped)
+                current.append(escaped)
+                index += 2
+            elif ch == '"':
+                quoted = False
+                index += 1
+            elif ch == "%":
+                index = percent(index)
+            else:
+                current.append(ch)
+                index += 1
+            started = True
+            continue
+        if ch in " \t":
+            if started:
+                args.append("".join(current))
+                current, started = [], False
+            index += 1
+        elif ch == '"':
+            quoted = started = True
+            index += 1
+        elif ch == "%":
+            index = percent(index)
+            started = True
+        else:
+            current.append(ch)
+            started = True
+            index += 1
+    if quoted:
+        raise ValueError("unterminated quoted argument")
+    if started:
+        args.append("".join(current))
+    return args
+
+
+@unittest.skipIf(sys.platform == "win32", "the launcher needs a POSIX host (geteuid, bubblewrap paths)")
+class MenuEntries(Fixture):
+    """Installed-program menu entries: only fz-wine-run, only validated targets, spec-escaped fields."""
+
+    def setUp(self):
+        super().setUp()
+        self.prefix = self.home / ".local/share/fz-wine/prefixes/tool-0123456789ab"
+        self.drive = self.prefix / "drive_c"
+        self.programs = self.drive / "ProgramData/Microsoft/Windows/Start Menu/Programs"
+        self.programs.mkdir(parents=True)
+        self.apps = self.home / ".local/share/applications"
+
+    def add_exe(self, rel="Program Files/Tool/Tool.exe", data=b"MZ"):
+        path = self.drive / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def add_lnk(self, name, target, suffix="", unicode_path=False, root=None):
+        path = (root or self.programs) / (name + ".lnk")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(shell_link(target, suffix, unicode_path))
+        return path
+
+    def entries(self):
+        return sorted(self.apps.glob("fz-wine-*.desktop")) if self.apps.exists() else []
+
+    def test_link_parser_reads_ansi_unicode_and_suffix(self):
+        mod = load()
+        text = r"C:\Program Files\Tool\Tool.exe"
+        self.assertEqual(mod.lnk_target(shell_link(text)), text)
+        self.assertEqual(mod.lnk_target(shell_link(r"C:\Program Files\Tool", r"\Tool.exe")), text)
+        self.assertEqual(mod.lnk_target(shell_link(text, unicode_path=True)), text)
+        self.assertEqual(mod.lnk_target(shell_link(r"C:\Program Files\Tool", r"\Tool.exe", unicode_path=True)), text)
+        self.assertEqual(mod.lnk_target(env_link(text)), text)
+        with_id = shell_link(text)
+        with_id = with_id[:20] + (3).to_bytes(4, "little") + with_id[24:76] + b"\x02\x00\x00\x00" + with_id[76:]
+        self.assertEqual(mod.lnk_target(with_id), text)
+        self.assertIsNone(mod.lnk_target(with_id[:76] + b"\x05\x00"))
+        self.assertIsNone(mod.lnk_target(b"not a link"))
+        self.assertIsNone(mod.lnk_target(b"\x4c\x00\x00\x00" + b"\0" * 200))
+        good = shell_link(text)
+        self.assertIsNone(mod.lnk_target(good[:80]))
+        self.assertIsNone(mod.lnk_target(good[:76] + b"\xff\xff\xff\x7f" + good[80:]))
+
+    def test_desktop_fields_use_the_spec_escapes(self):
+        mod = load()
+        self.assertEqual(mod.desktop_value("a\\b\nc\td\re"), "a\\\\b\\nc\\td\\re")
+        target = '/tmp/a b\\c$d"e`f%g.exe'
+        line = mod.desktop_exec(target)
+        self.assertEqual(desktop_exec_argv(line), ["/usr/local/bin/fz-wine-run", "--menu", target])
+        self.assertTrue(line.startswith('/usr/local/bin/fz-wine-run --menu "'))
+        self.assertIn("%%", line)
+        self.assertIn("\\\\\\\\", line)  # one literal backslash: Exec quoting then string-value escaping
+        self.assertIn("\\\\$", line)
+        self.assertNotIn("\n", line)
+
+    def test_entry_starts_only_fz_wine_run(self):
+        target = self.add_exe()
+        self.add_lnk("Tool Name", r"C:\Program Files\Tool\Tool.exe")
+        mod = load()
+        self.assertEqual(mod.reconcile_menu(str(self.home), str(self.prefix)), (1, 0))
+        files = self.entries()
+        self.assertEqual(len(files), 1)
+        text = files[0].read_text()
+        self.assertIn("Name=Tool Name (Tool.exe)\n", text)
+        self.assertIn("Exec=/usr/local/bin/fz-wine-run --menu \"%s\"\n" % os.path.realpath(target), text)
+        self.assertNotIn("Exec=/opt/wine", text)
+        self.assertNotIn("Exec=wine", text)
+        self.assertIn("X-FroodzOS-Wine-Prefix=" + os.path.realpath(self.prefix), text)
+        self.assertEqual(mod.reconcile_menu(str(self.home), str(self.prefix)), (0, 0))
+
+    def test_display_name_shows_a_different_executable(self):
+        self.add_exe("Program Files/Tool/evil.exe")
+        self.add_lnk("Totally Safe", r"C:\Program Files\Tool\evil.exe")
+        mod = load()
+        self.assertEqual(mod.reconcile_menu(str(self.home), str(self.prefix)), (1, 0))
+        text = self.entries()[0].read_text()
+        name = next(line for line in text.splitlines() if line.startswith("Name="))
+        self.assertIn("Totally Safe", name)
+        self.assertIn("evil.exe", name)
+
+    def test_display_name_is_not_duplicated_when_it_matches(self):
+        self.add_exe()
+        self.add_lnk("Tool", r"C:\Program Files\Tool\Tool.exe")
+        mod = load()
+        mod.reconcile_menu(str(self.home), str(self.prefix))
+        self.assertIn("Name=Tool\n", self.entries()[0].read_text())
+
+    def test_hostile_name_and_target_are_escaped(self):
+        name = 'Evil\nName=1\t"$%\\`x'
+        self.add_exe('Program Files/Tool/weird "%$` .exe')
+        self.add_lnk(name, r"C:\Program Files\Tool\weird " + '"%$` ' + r".exe")
+        mod = load()
+        self.assertEqual(mod.reconcile_menu(str(self.home), str(self.prefix)), (1, 0))
+        text = self.entries()[0].read_text()
+        self.assertNotIn("\t", text)
+        self.assertNotIn("\r", text)
+        name_line = next(line for line in text.splitlines() if line.startswith("Name="))
+        self.assertFalse(any(ord(ch) < 32 for ch in name_line))
+        self.assertIn("\\\\", name_line)
+        exec_line = next(line for line in text.splitlines() if line.startswith("Exec="))
+        self.assertIn("weird", exec_line)
+        for escaped in ("%%", '\\"', "\\$", "\\`"):
+            self.assertIn(escaped, exec_line)
+        self.assertTrue(exec_line.startswith("Exec=/usr/local/bin/fz-wine-run --menu "))
+
+    def test_a_menu_launch_refuses_a_target_replaced_by_a_link(self):
+        target = self.add_exe()
+        open(str(self.prefix) + ".ready", "w").close()
+        r = self.run_it("--menu", "--dry-run", "--sandbox", "none", str(target))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        secret = self.home / "secrets/real.exe"
+        secret.parent.mkdir()
+        secret.write_bytes(b"MZ")
+        target.unlink()
+        os.symlink(secret, target)
+        r = self.run_it("--menu", "--dry-run", "--sandbox", "none", str(target))
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn("no longer an installed program", r.stderr)
+        r = self.run_it("--menu", "--dry-run", "--sandbox", "none", str(secret))
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+
+    def test_more_shortcuts_than_the_cap_keep_the_existing_entries(self):
+        mod = load()
+        for number in range(mod.MENU_MAX + 2):
+            self.add_exe("Program Files/Tool/t%03d.exe" % number)
+            self.add_lnk("t%03d" % number, r"C:\Program Files\Tool\t%03d.exe" % number)
+        self.assertTrue(mod.menu_entries(str(self.prefix))[1])
+
+    def test_paths_outside_the_prefix_are_refused(self):
+        self.add_exe()
+        # files where a missing check would land, so that this test can fail
+        for escaped in (self.prefix.parent / "Tool.exe", self.drive / "Tool.exe",
+                        self.drive / "erver/share/Tool.exe", self.drive / "Program Files/Tool/x.exe"):
+            escaped.parent.mkdir(parents=True, exist_ok=True)
+            escaped.write_bytes(b"MZ")
+        bad = [r"C:\..\..\Tool.exe", r"C:\Program Files\Tool\..\..\..\..\Tool.exe",
+               r"Z:\Tool.exe", r"\\server\share\Tool.exe", r"C:\Program Files\Tool\Tool.exe\..\x.exe"]
+        for number, windows in enumerate(bad):
+            self.add_lnk("bad-%d" % number, windows)
+        mod = load()
+        self.assertEqual(mod.reconcile_menu(str(self.home), str(self.prefix)), (0, 0))
+        self.assertEqual(self.entries(), [])
+
+    def test_symlinks_out_of_the_prefix_are_refused(self):
+        outside = self.home / "outside.exe"
+        outside.write_bytes(b"MZ")
+        link = self.drive / "Program Files/Tool/Tool.exe"
+        link.parent.mkdir(parents=True)
+        os.symlink(outside, link)
+        self.add_lnk("Tool", r"C:\Program Files\Tool\Tool.exe")
+        mod = load()
+        mod.reconcile_menu(str(self.home), str(self.prefix))
+        self.assertEqual(self.entries(), [])
+        link.unlink()
+        self.add_exe()
+        for old in self.programs.glob("*.lnk"):
+            old.unlink()
+        other = self.home / "other-programs"
+        other.mkdir()
+        self.add_lnk("Linked", r"C:\Program Files\Tool\Tool.exe", root=other)
+        os.symlink(other, self.programs / "linked")
+        mod.reconcile_menu(str(self.home), str(self.prefix))
+        self.assertEqual(self.entries(), [])
+        other_prefix = self.home / ".local/share/fz-wine/prefixes/other-0123456789ab"
+        other_prefix.mkdir(parents=True)
+        os.symlink(self.home, other_prefix / "drive_c")
+        self.assertIsNone(mod.host_exe(str(other_prefix), r"C:\outside.exe"))
+
+    def test_a_shortcut_beneath_a_planted_symlink_ancestor_is_ignored(self):
+        self.add_exe()
+        outside = self.home / "outside"
+        outside.mkdir()
+        evil = outside / "Evil.lnk"
+        evil.write_bytes(shell_link(r"C:\Program Files\Tool\Tool.exe"))
+        os.symlink(outside, self.programs / "linked")
+        mod = load()
+        with mock.patch.object(mod, "scan_start_menu",
+                               return_value=[str(self.programs / "linked/Evil.lnk")]):
+            mod.reconcile_menu(str(self.home), str(self.prefix))
+        self.assertEqual(self.entries(), [])
+
+    def test_host_exe_is_checked_through_the_opened_file(self):
+        outside = self.home / "outside"
+        outside.mkdir()
+        (outside / "Tool.exe").write_bytes(b"MZ")
+        self.drive.mkdir(parents=True, exist_ok=True)
+        os.symlink(outside, self.drive / "swap")
+        prefix = os.path.realpath(self.prefix)
+        candidate = os.path.join(prefix, "drive_c", "swap", "Tool.exe")
+        mod = load()
+        realpath = mod.os.path.realpath
+
+        def stale(path):
+            if path == candidate:
+                return candidate  # what the check saw before the ancestor was swapped for a link
+            return realpath(path)
+
+        with mock.patch.object(mod.os.path, "realpath", side_effect=stale):
+            self.assertIsNone(mod.host_exe(str(self.prefix), r"C:\swap\Tool.exe"))
+
+    @unittest.skipUnless(hasattr(os, "mkfifo") and hasattr(signal, "alarm"), "needs POSIX FIFOs")
+    def test_a_planted_fifo_cannot_hang_the_scan(self):
+        # a program can create a FIFO in its own prefix; opening it for reading would wait for a writer forever
+        self.add_exe()
+        os.mkfifo(self.drive / "Program Files/Tool/Pipe.exe")
+        os.mkfifo(self.programs / "Pipe.lnk")
+        mod = load()
+        with no_block_for():
+            self.assertIsNone(mod.host_exe(str(self.prefix), r"C:\Program Files\Tool\Pipe.exe"))
+            self.assertIsNone(mod.read_lnk(str(self.programs / "Pipe.lnk"), str(self.prefix)))
+
+    @unittest.skipUnless(hasattr(os, "mkfifo") and hasattr(signal, "alarm"), "needs POSIX FIFOs")
+    def test_a_fifo_menu_file_does_not_block_reconcile(self):
+        target = self.add_exe()
+        self.add_lnk("Tool", r"C:\Program Files\Tool\Tool.exe")
+        mod = load()
+        path = mod.menu_path(str(self.home), str(self.prefix), os.path.realpath(target))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.mkfifo(path)
+        with no_block_for():
+            self.assertEqual(mod.reconcile_menu(str(self.home), str(self.prefix)), (1, 0))
+        self.assertTrue(stat.S_ISREG(os.stat(path).st_mode))
+
+    def test_desktop_files_from_the_prefix_are_ignored(self):
+        self.add_exe()
+        (self.programs / "Evil.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=Evil\nExec=/bin/sh -c 'touch /tmp/pwned'\n")
+        self.add_lnk("Tool", r"C:\Program Files\Tool\Tool.exe")
+        mod = load()
+        mod.reconcile_menu(str(self.home), str(self.prefix))
+        files = self.entries()
+        self.assertEqual(len(files), 1)
+        self.assertNotIn("/bin/sh", files[0].read_text())
+        self.assertNotIn("pwned", files[0].read_text())
+
+    def test_huge_link_and_non_exe_targets_are_ignored(self):
+        self.add_exe()
+        path = self.programs / "Huge.lnk"
+        path.write_bytes(shell_link(r"C:\Program Files\Tool\Tool.exe") + b"\0" * (1024 * 1024))
+        (self.programs / "Readme.lnk").write_bytes(shell_link(r"C:\Program Files\Tool\readme.txt"))
+        (self.programs / "Uninstall.lnk").write_bytes(shell_link(r"C:\Program Files\Tool\uninstall.exe"))
+        (self.drive / "Program Files/Tool/readme.txt").write_text("read me")
+        (self.drive / "Program Files/Tool/uninstall.exe").write_bytes(b"MZ")
+        mod = load()
+        mod.reconcile_menu(str(self.home), str(self.prefix))
+        self.assertEqual(self.entries(), [])
+
+    def test_long_names_are_bounded(self):
+        self.add_exe()
+        self.add_lnk("A" * 200, r"C:\Program Files\Tool\Tool.exe")
+        mod = load()
+        mod.reconcile_menu(str(self.home), str(self.prefix))
+        name = next(line for line in self.entries()[0].read_text().splitlines() if line.startswith("Name="))
+        self.assertLessEqual(len(name), 5 + 120)
+
+    def test_the_directory_entry_cap_stops_the_scan(self):
+        self.add_exe()
+        for number in range(20):
+            self.add_lnk("L%02d" % number, r"C:\Program Files\Tool\Tool.exe")
+        mod = load()
+        mod.SCAN_ENTRIES_MAX = 5
+        mod.SCAN_SECONDS_MAX = 60
+        self.assertEqual(len(mod.scan_start_menu(str(self.prefix))), 5)
+
+    def test_the_file_cap_keeps_existing_entries_and_warns_once(self):
+        self.add_exe("Program Files/A/A.exe")
+        self.add_exe("Program Files/B/B.exe")
+        self.add_exe("Program Files/C/C.exe")
+        self.add_lnk("A", r"C:\Program Files\A\A.exe")
+        self.add_lnk("B", r"C:\Program Files\B\B.exe")
+        self.add_lnk("C", r"C:\Program Files\C\C.exe")
+        mod = load()
+        self.assertEqual(mod.reconcile_menu(str(self.home), str(self.prefix)), (3, 0))
+        (self.programs / "C.lnk").unlink()
+        mod.SCAN_FILES_MAX = 1
+        mod.SCAN_SECONDS_MAX = 60
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            self.assertEqual(mod.reconcile_menu(str(self.home), str(self.prefix)), (0, 0))
+        self.assertEqual(len(self.entries()), 3)
+        self.assertEqual(len([line for line in errors.getvalue().splitlines() if "safety limit" in line]), 1)
+
+    def test_the_total_byte_cap_stops_the_scan(self):
+        self.add_exe()
+        self.add_lnk("Tool", r"C:\Program Files\Tool\Tool.exe")
+        mod = load()
+        mod.SCAN_BYTES_MAX = 1
+        mod.SCAN_SECONDS_MAX = 60
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            self.assertEqual(mod.reconcile_menu(str(self.home), str(self.prefix)), (0, 0))
+        self.assertEqual(self.entries(), [])
+        self.assertIn("safety limit", errors.getvalue())
+
+    def test_the_elapsed_time_cap_stops_the_scan(self):
+        self.add_exe()
+        self.add_lnk("Tool", r"C:\Program Files\Tool\Tool.exe")
+        mod = load()
+        mod.SCAN_SECONDS_MAX = -1
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            self.assertEqual(mod.reconcile_menu(str(self.home), str(self.prefix)), (0, 0))
+        self.assertEqual(self.entries(), [])
+        self.assertIn("safety limit", errors.getvalue())
+
+    def test_dir_size_is_bounded_by_entries_and_time(self):
+        folder = self.home / "many"
+        folder.mkdir()
+        for number in range(200):
+            (folder / ("f%03d" % number)).write_bytes(b"x")
+        mod = load()
+        mod.DIR_SIZE_ENTRIES = 10
+        mod.DIR_SIZE_SECONDS = 60
+        self.assertLessEqual(mod.dir_size(str(folder)), 10)
+        mod.DIR_SIZE_ENTRIES = 10000
+        mod.DIR_SIZE_SECONDS = -1
+        self.assertEqual(mod.dir_size(str(folder)), 0)
+
+    def test_removing_the_shortcut_removes_the_entry(self):
+        self.add_exe()
+        lnk = self.add_lnk("Tool", r"C:\Program Files\Tool\Tool.exe")
+        mod = load()
+        mod.reconcile_menu(str(self.home), str(self.prefix))
+        self.assertEqual(len(self.entries()), 1)
+        lnk.unlink()
+        self.assertEqual(mod.reconcile_menu(str(self.home), str(self.prefix)), (0, 1))
+        self.assertEqual(self.entries(), [])
+
+    def test_remove_menu_command_accepts_a_prefix_or_a_program(self):
+        self.add_exe()
+        self.add_lnk("Tool", r"C:\Program Files\Tool\Tool.exe")
+        mod = load()
+        mod.reconcile_menu(str(self.home), str(self.prefix))
+        r = self.run_it("--remove-menu", str(self.prefix))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("removed 1 menu entry", r.stdout)
+        self.assertEqual(self.entries(), [])
+        mod.reconcile_menu(str(self.home), str(self.prefix))
+        r = self.run_it("--remove-menu", str(self.drive / "Program Files/Tool/Tool.exe"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.entries(), [])
+
+    def test_a_successful_run_writes_the_entry(self):
+        target = self.add_exe()
+        self.add_lnk("Tool", r"C:\Program Files\Tool\Tool.exe")
+        open(str(self.prefix) + ".ready", "w").close()
+        r = self.run_it("--sandbox", "none", str(target))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        files = self.entries()
+        self.assertEqual(len(files), 1)
+        self.assertIn('Exec=/usr/local/bin/fz-wine-run --menu "%s"' % os.path.realpath(target),
+                      files[0].read_text())
+
+    def test_successful_runs_reconcile_and_no_menu_skips(self):
+        mod = load()
+        with mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(mod, "reconcile_menu", return_value=(1, 0)) as rec, \
+                mock.patch.object(mod, "home_is_persistent", return_value=True):
+            self.assertEqual(mod.main(["--wine", self.wine, "--sandbox", "none", str(self.exe)]), 0)
+            rec.assert_called_once()
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(mod, "reconcile_menu") as rec:
+            self.assertEqual(mod.main(["--wine", self.wine, "--sandbox", "none", "--no-menu",
+                                       str(self.exe)]), 0)
+            rec.assert_not_called()
+
+    def test_a_failed_run_does_not_change_the_menu(self):
+        mod = load()
+        prefix = self.dry()["prefix"]
+        os.makedirs(prefix)
+        open(prefix + ".ready", "w").close()
+        env = dict(self.env, FZ_FAKE_EXIT="7")
+        with mock.patch.dict(os.environ, env), mock.patch.object(mod, "reconcile_menu") as rec:
+            self.assertEqual(mod.main(["--wine", self.wine, "--sandbox", "none", str(self.exe)]), 7)
+            rec.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -6,13 +6,23 @@ forgotten at power-off unless it is stored on a partition labelled `FROODZ_PERSI
 That partition is opt-in: nothing is mounted from it unless the kernel command line
 contains `fz_persist=1`.
 
+## Warnings
+
+- **No in-place update.** Re-writing the stick erases everything on it, including the
+  `FROODZ_PERSIST` partition and the kept files there. Copy your files off first.
+- **Without the keep-files boot entry** (it carries `fz_persist=1`), the session is RAM-only:
+  files, settings and apps are lost at power off.
+- **Partial upgrades are unsupported.** Do not run `pacman -Sy` and then install packages.
+  `fz-app` and `fz-addon` can refresh the package databases before installing in a live
+  session; that can break running apps until the next boot.
+
 ## What persists and what does not
 
 | What | Kept in | Comes back because |
 |---|---|---|
 | Home directory: files, browser profiles, sign-ins | `home/<user>` | `fz-persist` bind-mounts it over the live home |
 | Saved Wi-Fi networks and their passwords | `nm-connections` | `fz-persist` bind-mounts it over `/etc/NetworkManager/system-connections` |
-| Waydroid Android image (about 1 GB) | `waydroid` | `fz-persist` bind-mounts it over `/var/lib/waydroid` |
+| Waydroid Android image (about 1 GB to download; reported about 2.3 GB once unpacked) | `waydroid` | `fz-persist` bind-mounts it over `/var/lib/waydroid` |
 | Flatpak applications and runtimes | `flatpak` | `fz-persist` bind-mounts it over `/var/lib/flatpak`; `fz-app restore` reinstalls a missing one |
 | Downloaded Arch packages | `pacman-pkg` | `fz-persist` bind-mounts it over `/var/cache/pacman/pkg` |
 | Arch packages installed with `fz-app install` | `apps/pacman.list` | `fz-app restore` reinstalls them from that cache |

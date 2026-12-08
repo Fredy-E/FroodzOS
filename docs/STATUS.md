@@ -2,6 +2,12 @@
 
 > **Superseded for current status (2026-11-10).** This page reflects the 28 October state. For the
 > current release status, evidence boundaries and blockers see [docs/releases/CURRENT.md](releases/CURRENT.md).
+>
+> **Later evidence (2026-11-14 to 2026-12-03).** Battery percentage, charge state and USB-C power data work (owner-tested;
+> [hardware-dsp-battery.md](hardware-dsp-battery.md)); the touchpad interrupt is TLMM GPIO 19 and the kernel driver is
+> owner-tested ([CHANGELOG.md](../CHANGELOG.md)); built-in speakers play through the sound-setup entry (owner-tested;
+> [SUPPORT-MATRIX-0.1.md](releases/SUPPORT-MATRIX-0.1.md)); and `v0.1.0-alpha.1`, `v0.2.0-alpha.1` and `v0.2.0-alpha.2` are
+> published ([CURRENT.md](releases/CURRENT.md)). Statements below that call these open or unpublished are historical.
 
 This page, the [timeline](TIMELINE.md) and [current task list](TASKS.md)
 supersede older top-level status descriptions. Historical reports and failed

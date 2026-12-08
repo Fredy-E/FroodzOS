@@ -1,20 +1,47 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 # fz-waydroid: first steps for running Android apps with Waydroid on a FroodzOS live stick (EXPERIMENTAL, untested on the laptop before dev.8).
+#   sudo fz-waydroid selftest [--report FILE]
+#                            read-only preflight: page size, binder, PSI, cgroup v2, tools, kernel config/modules,
+#                            persistence and free space, expected Android arch and whether images are initialised.
+#                            It never downloads, initialises, starts a session or changes the system.
+#                            Exit 0 ready, 1 blocker, 2 usage. --report writes the same lines to FILE.
 #   sudo fz-waydroid check   read-only report: kernel binder support, tools, session type, memory and the persistent partition
 #                            (it only loads the kernel module binder_linux); prints READY or the list of problems
 #   sudo fz-waydroid report  while Android runs: container state, boot_completed, Android error log lines, kernel lines (also logged to the journal)
 #   sudo fz-waydroid init    keeps Waydroid's data on the FROODZ_PERSIST partition (bind mount over /var/lib/waydroid; with
 #                            --ram it stays in memory instead), starts the container service and runs `waydroid init`, which
-#                            DOWNLOADS the Android system image (about 1 GB) from the Waydroid project's servers
+#                            DOWNLOADS the Android system image (about 1 GB) from the Waydroid project's servers.
+#                            It refuses to init with less than 4 GB free on the persistent partition.
 # The Android image is not part of FroodzOS and is never uploaded anywhere by this script. Everything is logged to /run/fz-waydroid.log.
-export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+# Test hooks (used by tests/test_fz_waydroid.py): FZ_WAYDROID_PATH, FZ_WAYDROID_PROC, FZ_WAYDROID_SYSFS,
+# FZ_WAYDROID_MODDIR, FZ_WAYDROID_DIR, FZ_WAYDROID_CONFIG, FZ_WAYDROID_RUNUSER and FZ_PERSIST_MNT.
+export PATH=${FZ_WAYDROID_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin}
 LOG=${FZ_WAYDROID_LOG:-/run/fz-waydroid.log}
 P=${FZ_PERSIST_MNT:-/run/fz-persist}
+PROC=${FZ_WAYDROID_PROC:-/proc}
+SYSFS=${FZ_WAYDROID_SYSFS:-/sys}
+MODDIR=${FZ_WAYDROID_MODDIR:-/lib/modules/$(uname -r 2>/dev/null)}
+W=${FZ_WAYDROID_DIR:-/var/lib/waydroid}
+RUNUSER=${FZ_WAYDROID_RUNUSER:-/run/user}
+MIN_FREE=${FZ_WAYDROID_MIN_FREE:-4294967296}
 say() { echo "fz-waydroid: $*" | tee -a "$LOG"; logger -t fz-waydroid -- "$*" 2>/dev/null || true; }   # the journal is saved to the stick's Logs folder by fz-smartlog
-[ "$(id -u)" = 0 ] || { echo "fz-waydroid: run it with sudo"; exit 1; }
 cmd=${1:-help}; shift || true
-RAM=0; for a in "$@"; do [ "$a" = --ram ] && RAM=1; done
+if [ "$cmd" != selftest ]; then [ "$(id -u)" = 0 ] || { echo "fz-waydroid: run it with sudo"; exit 1; }; fi
+RAM=0; REPORT=; POS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --ram) RAM=1 ;;
+    --report) [ $# -ge 2 ] && [ -n "$2" ] || { echo "fz-waydroid: --report needs a file" >&2; exit 2; }; REPORT=$2; shift ;;
+    --report=*) REPORT=${1#--report=}; [ -n "$REPORT" ] || { echo "fz-waydroid: --report needs a file" >&2; exit 2; } ;;
+    *) POS+=("$1") ;;
+  esac
+  shift
+done
+set -- "${POS[@]}"
+free_bytes() { local b; b=$(df -B1 --output=avail "$1" 2>/dev/null | tail -n 1 | tr -d ' '); case "$b" in ''|*[!0-9]*) b=$(df -B1 "$1" 2>/dev/null | awk 'NR==2 {print $4}');; esac; case "$b" in ''|*[!0-9]*) echo "";; *) echo "$b";; esac; }
+gib() { awk -v b="${1:-0}" 'BEGIN {printf "%.1f", b/1073741824}'; }
+config_text() { local t; case "$1" in *.gz) t=$(zcat "$1" 2>/dev/null) || return 1;; *) t=$(cat "$1" 2>/dev/null) || return 1;; esac; printf '%s\n' "$t"; }
 
 check() {
   local bad=()
@@ -36,11 +63,17 @@ check() {
 
 init() {
   command -v waydroid >/dev/null 2>&1 || { say "waydroid is not installed in this image"; exit 1; }
-  modprobe binder_linux 2>>"$LOG"; grep -qw binder /proc/filesystems || { say "no binder support: run 'sudo fz-waydroid check' and send me $LOG"; exit 1; }
-  mkdir -p /var/lib/waydroid
+  modprobe binder_linux 2>>"$LOG"; grep -qw binder "$PROC/filesystems" || { say "no binder support: run 'sudo fz-waydroid check' and send me $LOG"; exit 1; }
+  mkdir -p "$W"
+  local space=$P avail
   if mountpoint -q "$P" 2>/dev/null; then
-    if mountpoint -q /var/lib/waydroid 2>/dev/null; then say "Waydroid data is persistent ($P/waydroid, bound at boot)"
-    else mkdir -p "$P/waydroid" && mount --bind "$P/waydroid" /var/lib/waydroid && say "Waydroid data is persistent ($P/waydroid)" || { say "could not bind $P/waydroid"; exit 1; }; fi
+    mountpoint -q "$W" 2>/dev/null && space=$W
+    avail=$(free_bytes "$space")
+    if [ -z "$avail" ] || [ "$avail" -lt "$MIN_FREE" ]; then
+      say "not enough free space on $space ($(gib "${avail:-0}") GB free): at least 4.0 GB is needed before init; free some space or use a larger FROODZ_PERSIST partition"; exit 1
+    fi
+    if mountpoint -q "$W" 2>/dev/null; then say "Waydroid data is persistent ($P/waydroid, bound at boot)"
+    else mkdir -p "$P/waydroid" && mount --bind "$P/waydroid" "$W" && say "Waydroid data is persistent ($P/waydroid)" || { say "could not bind $P/waydroid"; exit 1; }; fi
   elif [ "$RAM" = 1 ]; then
     say "WARNING: no persistent partition; the Android image will use memory and be lost at power-off"
   else
@@ -51,6 +84,124 @@ init() {
   say "downloading the Android image (about 1 GB); this can take a while"
   waydroid init -s VANILLA 2>&1 | tee -a "$LOG"
   say "next, as the desktop user (not root):  waydroid session start &   then   waydroid show-full-ui   (log: $LOG)"
+}
+
+selftest() {
+  [ $# -eq 0 ] || { echo "fz-waydroid: usage: fz-waydroid selftest [--report FILE]" >&2; return 2; }
+  local bad=0 warn=0 first tmp=
+  if [ -n "$REPORT" ]; then
+    if [ -L "$REPORT" ]; then echo "fz-waydroid: refusing report file $REPORT: it is a symlink" >&2; return 2; fi
+    if [ -e "$REPORT" ]; then
+      [ -f "$REPORT" ] || { echo "fz-waydroid: refusing report file $REPORT: not a regular file" >&2; return 2; }
+      if [ -s "$REPORT" ]; then
+        first=$(sed -n '1p' "$REPORT" 2>/dev/null)
+        case "$first" in "fz-waydroid selftest:"*) ;; *) echo "fz-waydroid: refusing report file $REPORT: first line is not an fz-waydroid selftest report" >&2; return 2;; esac
+      fi
+    fi
+    # written beside the report and renamed over it, so a link swapped in meanwhile is replaced, never followed
+    tmp=$(mktemp -- "$REPORT.XXXXXX" 2>/dev/null) && exec 3>"$tmp" || { echo "fz-waydroid: cannot write report file: $REPORT" >&2; return 2; }
+    trap 'rm -f -- "$tmp"' EXIT
+  fi
+  line() { local s="fz-waydroid selftest: $*"; printf '%s\n' "$s"; [ -z "$tmp" ] || printf '%s\n' "$s" >&3; }
+  line "read-only preflight; nothing is downloaded, initialised, started or changed"
+
+  local page; page=$(getconf PAGESIZE 2>/dev/null)
+  if [ "$page" = 4096 ]; then line "page size: 4096 [ok]"; else line "page size: ${page:-unknown} (need 4096) [BLOCKER]"; bad=$((bad+1)); fi
+
+  local binder="" bmod=""
+  if grep -qw binder "$PROC/filesystems" 2>/dev/null || grep -qw binderfs "$PROC/filesystems" 2>/dev/null; then binder="present"
+  else
+    for bmod in "$MODDIR/kernel/drivers/android/binder_linux.ko" "$MODDIR/kernel/drivers/android/binder_linux.ko.zst" "$MODDIR/kernel/drivers/android/binder_linux.ko.xz" "$MODDIR/kernel/drivers/android/binder_linux.ko.gz"; do
+      [ -s "$bmod" ] && { binder="module ready ($bmod; not loaded by this test)"; break; }
+    done
+  fi
+  if [ -n "$binder" ]; then line "binder: $binder [ok]"; else line "binder: MISSING from $PROC/filesystems and $MODDIR [BLOCKER]"; bad=$((bad+1)); fi
+
+  if [ -e "$PROC/pressure/memory" ]; then line "PSI: $PROC/pressure/memory present [ok]"; else line "PSI: $PROC/pressure/memory missing [BLOCKER]"; bad=$((bad+1)); fi
+
+  if [ -r "$SYSFS/fs/cgroup/cgroup.controllers" ]; then
+    local controllers missing="" c
+    controllers=$(tr '\n' ' ' < "$SYSFS/fs/cgroup/cgroup.controllers" | sed 's/ *$//')
+    for c in memory pids cpuset; do case " $controllers " in *" $c "*) ;; *) missing="$missing $c";; esac; done
+    if [ -n "$missing" ]; then line "cgroup v2: controllers '$controllers' missing:$missing [BLOCKER]"; bad=$((bad+1)); else line "cgroup v2: memory pids cpuset [ok]"; fi
+  else line "cgroup v2: $SYSFS/fs/cgroup/cgroup.controllers missing [BLOCKER]"; bad=$((bad+1)); fi
+
+  local t missing_tools=""
+  for t in waydroid lxc-start dnsmasq nft python3; do command -v "$t" >/dev/null 2>&1 || missing_tools="$missing_tools $t"; done
+  if [ -n "$missing_tools" ]; then line "tools: MISSING$missing_tools [BLOCKER]"; bad=$((bad+1)); else line "tools: waydroid lxc-start dnsmasq nft python3 [ok]"; fi
+
+  local u uid
+  u=$(getent passwd 2>/dev/null | awk -F: '$3>=1000 && $3<60000 && $7 !~ /nologin|false/ {print $1; exit}')
+  uid=$(id -u "$u" 2>/dev/null)
+  if [ -n "$uid" ] && ls "$RUNUSER/$uid"/wayland-* >/dev/null 2>&1; then line "Wayland socket: present for $u [ok]"
+  else line "Wayland socket: none found in $RUNUSER (Waydroid needs a Wayland session) [warn]"; warn=$((warn+1)); fi
+
+  local kc="" f text="" opt missing_opts=""
+  for f in "${FZ_WAYDROID_CONFIG:-}" "$PROC/config.gz" "/boot/config-$(uname -r 2>/dev/null)"; do
+    [ -n "$f" ] && [ -r "$f" ] && { kc=$f; break; }
+  done
+  if [ -n "$kc" ]; then text=$(config_text "$kc") || text=; fi
+  if [ -n "$text" ]; then
+    for opt in CONFIG_ARM64_4K_PAGES CONFIG_ANDROID_BINDER_IPC CONFIG_ANDROID_BINDERFS CONFIG_PSI CONFIG_MEMFD_CREATE CONFIG_CGROUPS CONFIG_MEMCG CONFIG_CGROUP_PIDS CONFIG_CPUSETS CONFIG_CGROUP_FREEZER CONFIG_USER_NS CONFIG_PID_NS CONFIG_NET_NS CONFIG_FUSE_FS CONFIG_BLK_DEV_LOOP CONFIG_OVERLAY_FS CONFIG_IPV6 CONFIG_VETH CONFIG_BRIDGE CONFIG_SECCOMP_FILTER CONFIG_NETFILTER CONFIG_NF_TABLES CONFIG_IP_NF_NAT; do
+      printf '%s\n' "$text" | grep -qE "^$opt=(y|m)$" || missing_opts="$missing_opts ${opt#CONFIG_}"
+    done
+    if [ -n "$missing_opts" ]; then line "kernel config ($kc): missing$missing_opts [BLOCKER]"; bad=$((bad+1)); else line "kernel config ($kc): 23/23 required options [ok]"; fi
+  else
+    line "kernel config: NOT verified (no readable kernel config; run 'sudo modprobe configs' and re-run this selftest to check the kernel's build options) [warn]"; warn=$((warn+1))
+  fi
+
+  local space="" data="" avail initialised=0
+  [ -s "$W/images/system.img" ] && [ -s "$W/images/vendor.img" ] && initialised=1
+  if mountpoint -q "$P" 2>/dev/null; then
+    space=$P; data="$P/waydroid (not bound yet; init binds it)"
+    if mountpoint -q "$W" 2>/dev/null; then space=$W; data="$P/waydroid (already bound)"; fi
+    line "persistence: $data [ok]"
+    if [ "$space" = "$P" ] && [ -e "$P/waydroid/images/system.img" ]; then
+      line "persistence: Android images on the keep-files partition are not bound over $W [warn]"; warn=$((warn+1))
+    fi
+    if [ ! -w "$space" ]; then line "free space: $space is not writable [BLOCKER]"; bad=$((bad+1))
+    else
+      avail=$(free_bytes "$space")
+      if [ -z "$avail" ]; then line "free space: cannot read $space [BLOCKER]"; bad=$((bad+1))
+      elif [ "$avail" -ge "$MIN_FREE" ]; then line "free space: $(gib "$avail") GB on $space (need 4.0 GB before init) [ok]"
+      elif [ "$initialised" = 1 ]; then line "free space: $(gib "$avail") GB on $space, need 4.0 GB before init but the images are already initialised [warn]"; warn=$((warn+1))
+      else line "free space: $(gib "$avail") GB on $space, need 4.0 GB before init [BLOCKER]"; bad=$((bad+1)); fi
+    fi
+  else
+    line "persistence: no keep-files partition at $P (boot with fz_persist=1) [BLOCKER]"; bad=$((bad+1))
+    line "free space: not checked without a keep-files partition [info]"
+  fi
+
+  local cfg="$W/waydroid.cfg" arch="" src=""
+  if [ -r "$cfg" ]; then
+    arch=$(sed -n 's/^[[:space:]]*arch[[:space:]]*=[[:space:]]*//p' "$cfg" | head -n 1 | tr -d '\r ' )
+    [ -n "$arch" ] && src="waydroid.cfg"
+  fi
+  if [ -z "$arch" ]; then
+    src="predicted"
+    if command -v python3 >/dev/null 2>&1; then
+      if python3 -c 'import ctypes, sys; libc = ctypes.CDLL(None, use_errno=True); libc.personality.argtypes = [ctypes.c_ulong]; sys.exit(0 if libc.personality(0x0008) != -1 else 1)' >/dev/null 2>&1; then arch=arm64; else arch=arm64_only; fi
+    elif command -v setarch >/dev/null 2>&1; then
+      if setarch linux32 true >/dev/null 2>&1; then arch=arm64; else arch=arm64_only; fi
+    else arch=unknown; fi
+  fi
+  if [ "$arch" = arm64_only ]; then line "arch=$arch ($src; expected) [ok]"
+  elif [ "$arch" = arm64 ]; then line "arch=$arch ($src; expected arm64_only) [BLOCKER]"; bad=$((bad+1)); line "STOP: init would choose the larger normal arm64 image; ask the owner before any larger download"
+  else line "arch=$arch ($src; cannot confirm arm64_only) [BLOCKER]"; bad=$((bad+1)); fi
+
+  if [ -s "$W/images/system.img" ] && [ -s "$W/images/vendor.img" ]; then line "images: initialised ($W/images/system.img and vendor.img) [ok]"
+  elif [ -e "$cfg" ] || [ -e "$W/images" ]; then line "images: present but incomplete in $W/images (re-run fz-waydroid init) [warn]"; warn=$((warn+1))
+  else line "images: not initialised yet (fz-waydroid init downloads them only on request) [info]"; fi
+
+  local rc=0
+  if [ "$bad" -gt 0 ]; then line "RESULT: BLOCKED ($bad blocker(s))"; rc=1
+  elif [ "$warn" -gt 0 ]; then line "RESULT: READY ($warn warning(s))"
+  else line "RESULT: READY"; fi
+  if [ -n "$tmp" ]; then
+    exec 3>&-
+    chmod 644 -- "$tmp" && mv -fT -- "$tmp" "$REPORT" || { echo "fz-waydroid: cannot write report file: $REPORT" >&2; return 2; }
+  fi
+  return $rc
 }
 
 report() {
@@ -65,8 +216,9 @@ report() {
 }
 
 case "$cmd" in
+  selftest) selftest "$@"; exit $? ;;
   check) check ;;
   init) init ;;
   report) report ;;
-  *) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac

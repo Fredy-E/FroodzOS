@@ -1,6 +1,6 @@
 [Unit]
-Description=FroodzOS: start with the panel backlight at maximum
-After=systemd-udev-settle.service multi-user.target
+Description=FroodzOS: restore the saved panel backlight, or start at maximum
+After=systemd-udev-settle.service multi-user.target fz-persist.service
 
 [Service]
 Type=simple

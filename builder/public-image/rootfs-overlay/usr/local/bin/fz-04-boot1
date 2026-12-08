@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-04-boot1 - one command for B1: stage 1, power/thermal/disk checks, human checks, 10-minute load.
+
+The fz-accept stage and fz-powercheck run into private folders; this wrapper writes the one
+JSON and one text report for the boot to the stick (fsync before it returns).  The optional
+load runs last and fails at or above the abort temperature.
+
+The load heats the processor past the desktop's 80 C safety stop (kestrel-graphics.service),
+which would close the desktop session and this shell with it.  Inside the desktop the load is
+therefore skipped; run `fz-04-boot1 --load-only` from the text-console boot entry instead.  A
+partial report is saved just before the load starts, and the final report replaces it.
+"""
+import argparse
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "lib", "fz-diag")))
+import fz_diag  # noqa: E402
+
+TOOL = "fz-04-boot1"
+PLANNED_MINUTES = 10.0
+QUESTIONS = (
+    ("human-touchpad-gestures", "Touchpad gestures",
+     "Touchpad: tap-to-click, two-finger scroll, natural scrolling and three-finger gestures all work?"),
+    ("human-brightness", "Brightness keys", "Brightness keys (or the panel slider) change the screen brightness?"),
+    ("human-volume", "Volume and mute keys", "Volume and mute keys change the level and mute it?"),
+    ("human-mic", "Microphone capture (level only)", "Microphone: speak and watch a level meter move (no listening)?"),
+    ("human-jack", "Headphone jack", "Plug in headphones: the jack is detected and output switches to them?"),
+    ("human-bluetooth", "Bluetooth pairing", "One Bluetooth device pairs successfully?"),
+    ("human-camera", "Camera frame", "Camera: one captured frame shows a picture?"),
+    ("human-video", "Software video playback", "A video plays with a moving picture (no audio judgement)?"),
+)
+
+
+Interrupted = fz_diag.Interrupted
+
+
+def accept_tool():
+    return os.environ.get("FZ_ACCEPT_TOOL") or fz_diag.tool_path("fz-accept", HERE)
+
+
+def powercheck_tool():
+    return os.environ.get("FZ_POWERCHECK_TOOL") or fz_diag.tool_path("fz-powercheck", HERE)
+
+
+def ask_humans(results, prompts):
+    for cid, title, question in QUESTIONS:
+        fz_diag.ask_yes_no(results, cid, title, question, prompts=prompts, source=TOOL)
+
+
+def load_allowed(results):
+    return (fz_diag.result_status(results, "thermal", source="fz-powercheck") == fz_diag.PASS
+            and fz_diag.result_status(results, "ac", source="fz-powercheck") == fz_diag.PASS)
+
+
+def write_partial(results, args, started, stamp, boot_entry):
+    """Save what is known before the load starts, so a power-off or a closed session cannot lose it.
+
+    The final report uses the same stamp and replaces this file; a failure here never stops the test.
+    """
+    partial = list(results) + [{"id": "load-pending", "title": "Partial report", "status": fz_diag.SKIP,
+                                "detail": "written before the load; the final report replaces this file",
+                                "required": True}]
+    try:
+        dirs = fz_diag.report_dirs(args.report_dir, create=not args.report_dir)
+        fz_diag.write_reports(TOOL, partial, dirs, started, extra={"boot_entry": boot_entry}, stamp=stamp)
+    except Exception:  # noqa: BLE001 - a failed early save must not hide the test itself
+        pass
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="FroodzOS 0.4 B1 one-command diagnostics.")
+    parser.add_argument("--no-prompts", action="store_true", help="record human checks as skipped")
+    parser.add_argument("--no-load", action="store_true", help="skip the opt-in CPU load")
+    parser.add_argument("--load-only", action="store_true",
+                        help="run only the AC/thermal precheck and the CPU load (use the text-console boot entry)")
+    parser.add_argument("--minutes", type=float, default=10.0, help="load duration in minutes (default 10)")
+    parser.add_argument("--abort-c", type=float, default=95.0, help="load abort/fail temperature (default 95)")
+    parser.add_argument("--report-dir", default="", help="write the report here instead of the stick")
+    args = parser.parse_args(argv)
+    if args.load_only and args.no_load:
+        parser.error("--load-only and --no-load cannot be used together")
+    boot_entry = "B1-load" if args.load_only else "B1"
+    started = time.time()
+    stamp = fz_diag.utc_stamp()
+    results = []
+    staging = tempfile.mkdtemp(prefix="fz-04-boot1-")
+    written = []
+    load_body = None
+    desktop_skip = False
+    print("FroodzOS 0.4 %s diagnostics\n" % ("B1 load" if args.load_only else "B1"), flush=True)
+    try:
+        os.chmod(staging, 0o777)
+        accept_dir = os.path.join(staging, "accept")
+        power_dir = os.path.join(staging, "power")
+        load_dir = os.path.join(staging, "load")
+        for directory in (accept_dir, power_dir, load_dir):
+            os.makedirs(directory)
+            os.chmod(directory, 0o777)
+
+        with fz_diag.report_even_if_stopped(results, TOOL, boot_entry):
+            if args.load_only:
+                fz_diag.run_and_collect(powercheck_tool(), ["--ac", "--thermal"], power_dir, 900, results,
+                                        "fz-powercheck")
+            else:
+                fz_diag.run_and_collect(accept_tool(), ["--stage1", "--no-flatpak", "--no-prompts"],
+                                        accept_dir, 7200, results, "fz-accept-stage1")
+                fz_diag.run_and_collect(powercheck_tool(),
+                                        ["--battery", "--ac", "--cpu", "--thermal", "--disk", "--expect-disk"],
+                                        power_dir, 900, results, "fz-powercheck")
+                ask_humans(results, not args.no_prompts)
+            if args.no_load:
+                fz_diag.add(results, "load", "Opt-in CPU load", fz_diag.SKIP, "skipped (--no-load)",
+                            source=TOOL)["required"] = True
+            elif fz_diag.desktop_thermal_stop_active():
+                if args.load_only:
+                    fz_diag.add(results, "load", "Opt-in CPU load", fz_diag.FAIL,
+                                "not started: " + fz_diag.DESKTOP_STOP_TEXT, source=TOOL)
+                else:
+                    desktop_skip = True
+                    fz_diag.add(results, "load", "Opt-in CPU load", fz_diag.SKIP,
+                                "skipped: " + fz_diag.DESKTOP_STOP_TEXT, source=TOOL)["required"] = True
+            elif not load_allowed(results):
+                fz_diag.add(results, "load", "Opt-in CPU load", fz_diag.FAIL,
+                            "not started: thermal or AC precheck did not pass", source=TOOL)
+            else:
+                if args.minutes < PLANNED_MINUTES:
+                    fz_diag.add(results, "load-duration", "Planned load duration", fz_diag.SKIP,
+                                "shorter than the planned %g minutes" % PLANNED_MINUTES, source=TOOL)["required"] = True
+                write_partial(results, args, started, stamp, boot_entry)
+                timeout = max(180, int(args.minutes * 60) + 180)
+                load_body = fz_diag.run_and_collect(
+                    powercheck_tool(), ["--load", "--minutes", str(args.minutes), "--abort-c", str(args.abort_c)],
+                    load_dir, timeout, results, "fz-powercheck-load")
+        value, counts = fz_diag.verdict(results)
+        extra = {"boot_entry": boot_entry}
+        if isinstance(load_body, dict) and isinstance(load_body.get("load"), dict):
+            extra["load"] = load_body["load"]
+        dirs = fz_diag.report_dirs(args.report_dir, create=not args.report_dir)
+        written = fz_diag.write_reports(TOOL, results, dirs, started, extra=extra, stamp=stamp)
+        if not written:
+            print("WARNING: no report destination (no stick Logs folder and no --report-dir)", flush=True)
+        print("\n%s verdict: %s (%s)" % (boot_entry, value, ", ".join("%s %d" % (k, n) for k, n in counts.items())))
+        if written:
+            print("Report: " + ", ".join(written))
+        if args.load_only:
+            print("NEXT: shut down (systemctl poweroff) and carry on with the steps on the stick.")
+        else:
+            if desktop_skip:
+                print("The load was not run here. For it, boot the text-console entry and run: sudo fz-04-boot1 --load-only")
+            print("NEXT: shut down normally (Start menu > Shut down), then boot the same entry for fz-04-boot2.")
+        return 0 if value == "PASS" else 1
+    finally:
+        if written:
+            shutil.rmtree(staging, ignore_errors=True)
+        else:  # the child reports in here are then the only copy
+            print("WARNING: kept staging reports at %s" % staging, flush=True)
+
+
+if __name__ == "__main__":
+    fz_diag.catch_stop_signals()
+    sys.exit(main())

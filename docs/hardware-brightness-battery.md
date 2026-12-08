@@ -1,6 +1,12 @@
 # Brightness and battery on the Lenovo 83N3: analysis and experiment plan (2026-11-11)
 
-Status: **brightness keys change the on-screen indicator but not the panel; no battery or AC adapter appears.** Both are
+> **Superseded (2026-11-14 and 2026-12-02).** Later owner tests found the ADSP/NoC cause and battery percentage, charge state
+> and USB-C power data work without vendor firmware ([hardware-dsp-battery.md](hardware-dsp-battery.md)); the owner answered
+> yes to brightness control on the 0.1.0-alpha.1 candidate ([releases/CURRENT.md](releases/CURRENT.md),
+> [releases/SUPPORT-MATRIX-0.1.md](releases/SUPPORT-MATRIX-0.1.md)). The analysis and experiment plan below are retained as
+> history.
+
+Status (2026-11-11; superseded, see note above): **brightness keys change the on-screen indicator but not the panel; no battery or AC adapter appears.** Both are
 open hardware items, not release claims. This page is an analysis of the board device tree and kernel configuration plus a plan of
 safe experiments; nothing here has been run yet. Line numbers refer to `boards/lenovo-83n3/x126100-lenovo-ideapad-slim3.dts`
 and `boards/lenovo-83n3/kernel.config` at the time of writing.

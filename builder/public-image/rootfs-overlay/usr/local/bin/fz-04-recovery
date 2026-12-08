@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-04-recovery - one command for B3: recovery text console, NVMe read-only and USB writable.
+
+It reuses the read-only fz-powercheck disk check, verifies that this is a text console and
+that the stick accepts a write, then writes the one JSON and one text report to the stick
+with fsync.  It never powers the machine off by itself; the normal poweroff is the last
+owner step and is confirmed by the next boot's shutdown record.
+"""
+import argparse
+import os
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "lib", "fz-diag")))
+import fz_diag  # noqa: E402
+
+TOOL = "fz-04-recovery"
+
+
+def powercheck_tool():
+    return os.environ.get("FZ_POWERCHECK_TOOL") or fz_diag.tool_path("fz-powercheck", HERE)
+
+
+def check_console(results):
+    rc, active = fz_diag.run(["systemctl", "is-active", "graphical.target"], 20)
+    rc2, getty = fz_diag.run(["systemctl", "is-active", "getty@tty1.service"], 20)
+    detail = ("graphical.target=%s getty@tty1=%s TERM=%s"
+              % (active.strip() or "?", getty.strip() or "?", os.environ.get("TERM", "")))
+    if active.strip() == "active":
+        status = fz_diag.FAIL
+    elif getty.strip() == "active" or os.environ.get("TERM"):
+        status = fz_diag.PASS
+    else:
+        status = fz_diag.SKIP
+    item = fz_diag.add(results, "recovery-console", "Recovery runs on a text console", status, detail, source=TOOL)
+    item["required"] = True
+
+
+def check_usb(results):
+    bootmnt = fz_diag.BOOTMNT
+    rc, options = fz_diag.run(["findmnt", "-n", "-o", "OPTIONS", "--mountpoint", bootmnt], 20)
+    if rc != 0 or not os.path.isdir(bootmnt):
+        fz_diag.add(results, "recovery-usb", "USB stick is mounted and writable", fz_diag.FAIL,
+                    "nothing is mounted at %s" % bootmnt, source=TOOL)
+        return
+    problem = ""
+    if "rw" not in options.replace(",", " ").split():
+        problem = "mount options say read-only (%s)" % options
+    probe = None
+    try:
+        fd, probe = tempfile.mkstemp(prefix=".fz-recovery-write-", dir=bootmnt)
+        os.write(fd, b"fz-04-recovery write probe\n")
+        os.fsync(fd)
+        os.close(fd)
+        os.unlink(probe)
+    except OSError as exc:
+        problem = str(exc)
+        if probe:
+            try:
+                os.unlink(probe)
+            except OSError:
+                pass
+    fz_diag.add(results, "recovery-usb", "USB stick is mounted and writable",
+                fz_diag.FAIL if problem else fz_diag.PASS,
+                problem or "write probe, fsync and removal succeeded on %s" % bootmnt, source=TOOL)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="FroodzOS 0.4 B3 recovery diagnostics.")
+    parser.add_argument("--report-dir", default="", help="write the report here instead of the stick")
+    args = parser.parse_args(argv)
+    started = time.time()
+    results = []
+    print("FroodzOS 0.4 recovery diagnostics\n", flush=True)
+    with tempfile.TemporaryDirectory(prefix="fz-04-recovery-") as staging:
+        os.chmod(staging, 0o777)
+        power_dir = os.path.join(staging, "power")
+        os.makedirs(power_dir)
+        os.chmod(power_dir, 0o777)
+        with fz_diag.report_even_if_stopped(results, TOOL, "B3"):
+            check_console(results)
+            check_usb(results)
+            fz_diag.run_and_collect(powercheck_tool(), ["--disk", "--expect-disk"],
+                                    power_dir, 900, results, "fz-powercheck")
+    fz_diag.add(results, "recovery-poweroff", "Normal poweroff", fz_diag.INFO,
+                "power off normally now (Start menu or systemctl poweroff); the next boot's shutdown record confirms it",
+                source=TOOL)
+    value, counts = fz_diag.verdict(results)
+    dirs = fz_diag.report_dirs(args.report_dir, create=not args.report_dir)
+    written = fz_diag.write_reports(TOOL, results, dirs, started, extra={"boot_entry": "B3"})
+    if not written:
+        print("WARNING: no report destination (no stick Logs folder and no --report-dir)", flush=True)
+    print("\nRecovery verdict: %s (%s)" % (value, ", ".join("%s %d" % (k, n) for k, n in counts.items())))
+    if written:
+        print("Report: " + ", ".join(written))
+    print("NEXT: power off normally; this completes B3.")
+    return 0 if value == "PASS" else 1
+
+
+if __name__ == "__main__":
+    fz_diag.catch_stop_signals()
+    sys.exit(main())

@@ -1,0 +1,17 @@
+[Unit]
+Description=FroodzOS 0.4 test: carry on with the one-boot test after the restart (only when "sudo fz-04-all" asked for it)
+ConditionKernelCommandLine=fz_persist=1
+ConditionPathExists=/run/fz-persist/accept/fz-04-all.json
+After=fz-persist.service fz-smartlog.service NetworkManager.service systemd-user-sessions.service
+Wants=fz-persist.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/fz-04-all --resume
+StandardOutput=journal+console
+StandardError=journal+console
+# the second half waits for the desktop, runs the checks and, with --load, the load; it ends by itself
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

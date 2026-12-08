@@ -35,7 +35,16 @@ if [ "$(id -u 2>/dev/null || echo 0)" != 0 ] && command -v sudo >/dev/null 2>&1;
 say() { echo "fz-app: $*"; }
 warn() { echo "fz-app: $*" >&2; }
 die() { code=$1; shift; warn "$*"; exit "$code"; }
-usage() { echo "usage: fz-app status | list | install [--ram] pacman:NAME... flatpak:APPID... | remove KIND:NAME | restore [--quiet] | appimage FILE" >&2; exit 2; }
+usage() {
+  cat >&2 <<'EOF'
+usage: fz-app status | list | install [--ram] pacman:NAME... flatpak:APPID... | remove KIND:NAME | restore [--quiet] | appimage FILE
+Warnings:
+  - Without the keep-files boot entry (fz_persist=1), nothing is kept: apps and changes are lost at power-off.
+  - Re-writing the stick erases everything on it, including kept files and the recorded apps.
+  - Partial upgrades are unsupported: do not run pacman -Sy and then install packages. fz-app may do this as a retry in a live session.
+EOF
+  exit 2
+}
 is_mount() { command -v mountpoint >/dev/null 2>&1 && mountpoint -q "$1" 2>/dev/null; }
 is_persistent() { [ -n "${FZ_APP_FORCE_PERSISTENT:-}" ] && return 0; is_mount "$PERSIST"; }
 exec_pm() {

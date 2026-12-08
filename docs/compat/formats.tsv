@@ -48,41 +48,41 @@ vdi	disk-image	native	1	qemu-img qemu-nbd libguestfs	no	mount or convert; runnin
 dmg	disk-image	limited	1	dmg2img hfsprogs apfs-fuse 7zip	partial	compressed HFS+ images work; APFS and encrypted images are limited
 sparseimage	disk-image	limited	1	dmg2img hfsprogs apfs-fuse 7zip	partial	compressed HFS+ images work; APFS and encrypted images are limited
 sparsebundle	disk-image	limited	1	dmg2img hfsprogs apfs-fuse 7zip	partial	compressed HFS+ images work; APFS and encrypted images are limited
-docx	document	native	1	libreoffice onlyoffice	partial	layout fidelity varies, fonts are substituted
-doc	document	native	1	libreoffice onlyoffice	partial	layout fidelity varies, fonts are substituted
-docm	document	native	1	libreoffice onlyoffice	partial	layout fidelity varies, fonts are substituted
-dotx	document	native	1	libreoffice onlyoffice	partial	layout fidelity varies, fonts are substituted
-dot	document	native	1	libreoffice onlyoffice	partial	layout fidelity varies, fonts are substituted
-rtf	document	native	1	libreoffice onlyoffice	partial	layout fidelity varies, fonts are substituted
-odt	document	native	1	libreoffice onlyoffice	partial	layout fidelity varies, fonts are substituted
-ott	document	native	1	libreoffice onlyoffice	partial	layout fidelity varies, fonts are substituted
-fodt	document	native	1	libreoffice onlyoffice	partial	layout fidelity varies, fonts are substituted
-wps	document	native	1	libreoffice onlyoffice	partial	layout fidelity varies, fonts are substituted
-wpd	document	native	1	libreoffice onlyoffice	partial	layout fidelity varies, fonts are substituted
-xlsx	document	native	1	libreoffice onlyoffice	partial	macros and some functions differ
-xls	document	native	1	libreoffice onlyoffice	partial	macros and some functions differ
-xlsm	document	native	1	libreoffice onlyoffice	partial	macros and some functions differ
-xlsb	document	native	1	libreoffice onlyoffice	partial	macros and some functions differ
-xltx	document	native	1	libreoffice onlyoffice	partial	macros and some functions differ
-ods	document	native	1	libreoffice onlyoffice	partial	macros and some functions differ
-ots	document	native	1	libreoffice onlyoffice	partial	macros and some functions differ
-fods	document	native	1	libreoffice onlyoffice	partial	macros and some functions differ
-numbers	document	native	1	libreoffice onlyoffice	partial	macros and some functions differ
-pptx	document	native	1	libreoffice onlyoffice	partial	animations and embedded fonts can differ; .key is Apple Keynote here (also used for private keys)
-ppt	document	native	1	libreoffice onlyoffice	partial	animations and embedded fonts can differ; .key is Apple Keynote here (also used for private keys)
-pptm	document	native	1	libreoffice onlyoffice	partial	animations and embedded fonts can differ; .key is Apple Keynote here (also used for private keys)
-potx	document	native	1	libreoffice onlyoffice	partial	animations and embedded fonts can differ; .key is Apple Keynote here (also used for private keys)
-ppsx	document	native	1	libreoffice onlyoffice	partial	animations and embedded fonts can differ; .key is Apple Keynote here (also used for private keys)
-odp	document	native	1	libreoffice onlyoffice	partial	animations and embedded fonts can differ; .key is Apple Keynote here (also used for private keys)
-otp	document	native	1	libreoffice onlyoffice	partial	animations and embedded fonts can differ; .key is Apple Keynote here (also used for private keys)
-fodp	document	native	1	libreoffice onlyoffice	partial	animations and embedded fonts can differ; .key is Apple Keynote here (also used for private keys)
-key	document	native	1	libreoffice onlyoffice	partial	animations and embedded fonts can differ; .key is Apple Keynote here (also used for private keys)
-odg	document	native	1	libreoffice inkscape	partial	Visio, Publisher, Pages and CorelDRAW import is best-effort
-otg	document	native	1	libreoffice inkscape	partial	Visio, Publisher, Pages and CorelDRAW import is best-effort
-vsd	document	native	1	libreoffice inkscape	partial	Visio, Publisher, Pages and CorelDRAW import is best-effort
-vsdx	document	native	1	libreoffice inkscape	partial	Visio, Publisher, Pages and CorelDRAW import is best-effort
-pub	document	native	1	libreoffice inkscape	partial	Visio, Publisher, Pages and CorelDRAW import is best-effort
-pages	document	native	1	libreoffice inkscape	partial	Visio, Publisher, Pages and CorelDRAW import is best-effort
+docx	document	native	1	libreoffice onlyoffice	no	layout fidelity varies, fonts are substituted
+doc	document	native	1	libreoffice onlyoffice	no	layout fidelity varies, fonts are substituted
+docm	document	native	1	libreoffice onlyoffice	no	layout fidelity varies, fonts are substituted
+dotx	document	native	1	libreoffice onlyoffice	no	layout fidelity varies, fonts are substituted
+dot	document	native	1	libreoffice onlyoffice	no	layout fidelity varies, fonts are substituted
+rtf	document	native	1	libreoffice onlyoffice	no	layout fidelity varies, fonts are substituted
+odt	document	native	1	libreoffice onlyoffice	no	layout fidelity varies, fonts are substituted
+ott	document	native	1	libreoffice onlyoffice	no	layout fidelity varies, fonts are substituted
+fodt	document	native	1	libreoffice onlyoffice	no	layout fidelity varies, fonts are substituted
+wps	document	native	1	libreoffice onlyoffice	no	layout fidelity varies, fonts are substituted
+wpd	document	native	1	libreoffice onlyoffice	no	layout fidelity varies, fonts are substituted
+xlsx	document	native	1	libreoffice onlyoffice	no	macros and some functions differ
+xls	document	native	1	libreoffice onlyoffice	no	macros and some functions differ
+xlsm	document	native	1	libreoffice onlyoffice	no	macros and some functions differ
+xlsb	document	native	1	libreoffice onlyoffice	no	macros and some functions differ
+xltx	document	native	1	libreoffice onlyoffice	no	macros and some functions differ
+ods	document	native	1	libreoffice onlyoffice	no	macros and some functions differ
+ots	document	native	1	libreoffice onlyoffice	no	macros and some functions differ
+fods	document	native	1	libreoffice onlyoffice	no	macros and some functions differ
+numbers	document	native	1	libreoffice onlyoffice	no	macros and some functions differ
+pptx	document	native	1	libreoffice onlyoffice	no	animations and embedded fonts can differ; .key is Apple Keynote here (also used for private keys)
+ppt	document	native	1	libreoffice onlyoffice	no	animations and embedded fonts can differ; .key is Apple Keynote here (also used for private keys)
+pptm	document	native	1	libreoffice onlyoffice	no	animations and embedded fonts can differ; .key is Apple Keynote here (also used for private keys)
+potx	document	native	1	libreoffice onlyoffice	no	animations and embedded fonts can differ; .key is Apple Keynote here (also used for private keys)
+ppsx	document	native	1	libreoffice onlyoffice	no	animations and embedded fonts can differ; .key is Apple Keynote here (also used for private keys)
+odp	document	native	1	libreoffice onlyoffice	no	animations and embedded fonts can differ; .key is Apple Keynote here (also used for private keys)
+otp	document	native	1	libreoffice onlyoffice	no	animations and embedded fonts can differ; .key is Apple Keynote here (also used for private keys)
+fodp	document	native	1	libreoffice onlyoffice	no	animations and embedded fonts can differ; .key is Apple Keynote here (also used for private keys)
+key	document	native	1	libreoffice onlyoffice	no	animations and embedded fonts can differ; .key is Apple Keynote here (also used for private keys)
+odg	document	native	1	libreoffice inkscape	no	Visio, Publisher, Pages and CorelDRAW import is best-effort
+otg	document	native	1	libreoffice inkscape	no	Visio, Publisher, Pages and CorelDRAW import is best-effort
+vsd	document	native	1	libreoffice inkscape	no	Visio, Publisher, Pages and CorelDRAW import is best-effort
+vsdx	document	native	1	libreoffice inkscape	no	Visio, Publisher, Pages and CorelDRAW import is best-effort
+pub	document	native	1	libreoffice inkscape	no	Visio, Publisher, Pages and CorelDRAW import is best-effort
+pages	document	native	1	libreoffice inkscape	no	Visio, Publisher, Pages and CorelDRAW import is best-effort
 pdf	document	native	1	okular poppler mupdf	partial	-
 ps	document	native	1	okular poppler mupdf	partial	-
 eps	document	native	1	okular poppler mupdf	partial	-
@@ -158,12 +158,12 @@ psd	image	native	1	gimp krita	no	Photoshop import is best-effort
 xcf	image	native	1	gimp krita	no	Photoshop import is best-effort
 kra	image	native	1	gimp krita	no	Photoshop import is best-effort
 ora	image	native	1	gimp krita	no	Photoshop import is best-effort
-svg	image	native	1	inkscape librsvg	no	Illustrator and Windows metafile import is best-effort
-svgz	image	native	1	inkscape librsvg	no	Illustrator and Windows metafile import is best-effort
-ai	image	native	1	inkscape librsvg	no	Illustrator and Windows metafile import is best-effort
-cdr	image	native	1	inkscape librsvg	no	Illustrator and Windows metafile import is best-effort
-wmf	image	native	1	inkscape librsvg	no	Illustrator and Windows metafile import is best-effort
-emf	image	native	1	inkscape librsvg	no	Illustrator and Windows metafile import is best-effort
+svg	image	native	1	inkscape librsvg	partial	Illustrator and Windows metafile import is best-effort
+svgz	image	native	1	inkscape librsvg	partial	Illustrator and Windows metafile import is best-effort
+ai	image	native	1	inkscape librsvg	partial	Illustrator and Windows metafile import is best-effort
+cdr	image	native	1	inkscape librsvg	partial	Illustrator and Windows metafile import is best-effort
+wmf	image	native	1	inkscape librsvg	partial	Illustrator and Windows metafile import is best-effort
+emf	image	native	1	inkscape librsvg	partial	Illustrator and Windows metafile import is best-effort
 mp3	audio	native	1	ffmpeg vlc mpv elisa	partial	ffmpeg is already in the image
 flac	audio	native	1	ffmpeg vlc mpv elisa	partial	ffmpeg is already in the image
 ogg	audio	native	1	ffmpeg vlc mpv elisa	partial	ffmpeg is already in the image
@@ -286,9 +286,9 @@ deb	package	native	2	dpkg rpm-tools libarchive	partial	extraction and inspection
 rpm	package	native	2	dpkg rpm-tools libarchive	partial	extraction and inspection; installing foreign packages is not the aim
 pkg.tar.zst	package	native	2	pacman libarchive	partial	native package format of the base system
 pkg.tar.xz	package	native	2	pacman libarchive	partial	native package format of the base system
-appimage	package	native	2	appimage-runtime flatpak snapd	no	must be an ARM64 build
-flatpak	package	native	2	appimage-runtime flatpak snapd	no	must be an ARM64 build
-snap	package	native	2	appimage-runtime flatpak snapd	no	must be an ARM64 build
+appimage	package	native	2	appimage-runtime flatpak snapd	partial	must be an ARM64 build
+flatpak	package	native	2	appimage-runtime flatpak snapd	partial	must be an ARM64 build
+snap	package	native	2	appimage-runtime flatpak snapd	partial	must be an ARM64 build
 whl	package	native	2	python-pip libarchive	partial	-
 egg	package	native	2	python-pip libarchive	partial	-
 gem	package	native	2	python-pip libarchive	partial	-
@@ -308,33 +308,33 @@ war	executable	native	1	jre-openjdk	no	Java runs natively on ARM64
 nupkg	executable	native	2	dotnet-runtime mono	no	.NET assemblies: see exe/dll for Windows ones
 wasm	executable	native	2	wasmtime wasmer	no	-
 wat	executable	native	2	wasmtime wasmer	no	-
-elf	executable	native	1	binutils	no	Linux ARM64 binaries run directly; Linux x86-64 programs need FEX-Emu, Box64 or qemu-user through binfmt_misc
-so	executable	native	1	binutils	no	Linux ARM64 binaries run directly; Linux x86-64 programs need FEX-Emu, Box64 or qemu-user through binfmt_misc
-ko	executable	native	1	binutils	no	Linux ARM64 binaries run directly; Linux x86-64 programs need FEX-Emu, Box64 or qemu-user through binfmt_misc
-exe	executable	compat	2	wine fex-emu box64 dxvk vkd3d-proton	no	Windows x86-64 programs (Windows ARM64 programs run through Wine directly); no kernel drivers or anti-cheat; GPU translation on Adreno is experimental
-com	executable	compat	2	wine fex-emu box64 dxvk vkd3d-proton	no	Windows x86-64 programs (Windows ARM64 programs run through Wine directly); no kernel drivers or anti-cheat; GPU translation on Adreno is experimental
-scr	executable	compat	2	wine fex-emu box64 dxvk vkd3d-proton	no	Windows x86-64 programs (Windows ARM64 programs run through Wine directly); no kernel drivers or anti-cheat; GPU translation on Adreno is experimental
-msi	executable	compat	2	wine msitools	no	Windows installers; MSIX needs extra work
-msix	executable	compat	2	wine msitools	no	Windows installers; MSIX needs extra work
-appx	executable	compat	2	wine msitools	no	Windows installers; MSIX needs extra work
-appxbundle	executable	compat	2	wine msitools	no	Windows installers; MSIX needs extra work
-msp	executable	compat	2	wine msitools	no	Windows installers; MSIX needs extra work
-dll	executable	compat	2	wine	no	libraries and shortcuts of Windows programs; .sys drivers cannot run
-ocx	executable	compat	2	wine	no	libraries and shortcuts of Windows programs; .sys drivers cannot run
-sys	executable	compat	2	wine	no	libraries and shortcuts of Windows programs; .sys drivers cannot run
-lnk	executable	compat	2	wine	no	libraries and shortcuts of Windows programs; .sys drivers cannot run
-cpl	executable	compat	2	wine	no	libraries and shortcuts of Windows programs; .sys drivers cannot run
-bat	executable	compat	2	wine powershell	no	Windows scripts: PowerShell exists for ARM64 Linux; VBScript is limited
-cmd	executable	compat	2	wine powershell	no	Windows scripts: PowerShell exists for ARM64 Linux; VBScript is limited
-ps1	executable	compat	2	wine powershell	no	Windows scripts: PowerShell exists for ARM64 Linux; VBScript is limited
-vbs	executable	compat	2	wine powershell	no	Windows scripts: PowerShell exists for ARM64 Linux; VBScript is limited
-wsf	executable	compat	2	wine powershell	no	Windows scripts: PowerShell exists for ARM64 Linux; VBScript is limited
-reg	executable	compat	2	wine powershell	no	Windows scripts: PowerShell exists for ARM64 Linux; VBScript is limited
-apk	mobile-app	native	3	waydroid	no	Android apps run in a container; ARM64 apps need no CPU translation; no Google Play, unofficial on Snapdragon X
-xapk	mobile-app	native	3	waydroid	no	Android apps run in a container; ARM64 apps need no CPU translation; no Google Play, unofficial on Snapdragon X
-apks	mobile-app	native	3	waydroid	no	Android apps run in a container; ARM64 apps need no CPU translation; no Google Play, unofficial on Snapdragon X
-apkm	mobile-app	native	3	waydroid	no	Android apps run in a container; ARM64 apps need no CPU translation; no Google Play, unofficial on Snapdragon X
-aab	mobile-app	limited	3	waydroid bundletool	no	Android App Bundles must be converted to APKs first
+elf	executable	native	1	binutils	partial	Linux ARM64 binaries run directly; Linux x86-64 programs need FEX-Emu, Box64 or qemu-user through binfmt_misc
+so	executable	native	1	binutils	partial	Linux ARM64 binaries run directly; Linux x86-64 programs need FEX-Emu, Box64 or qemu-user through binfmt_misc
+ko	executable	native	1	binutils	partial	Linux ARM64 binaries run directly; Linux x86-64 programs need FEX-Emu, Box64 or qemu-user through binfmt_misc
+exe	executable	compat	2	wine fex-emu box64 dxvk vkd3d-proton	partial	Windows x86-64 programs (Windows ARM64 programs run through Wine directly); no kernel drivers or anti-cheat; GPU translation on Adreno is experimental
+com	executable	compat	2	wine fex-emu box64 dxvk vkd3d-proton	partial	Windows x86-64 programs (Windows ARM64 programs run through Wine directly); no kernel drivers or anti-cheat; GPU translation on Adreno is experimental
+scr	executable	compat	2	wine fex-emu box64 dxvk vkd3d-proton	partial	Windows x86-64 programs (Windows ARM64 programs run through Wine directly); no kernel drivers or anti-cheat; GPU translation on Adreno is experimental
+msi	executable	compat	2	wine msitools	partial	Windows installers; MSIX needs extra work
+msix	executable	compat	2	wine msitools	partial	Windows installers; MSIX needs extra work
+appx	executable	compat	2	wine msitools	partial	Windows installers; MSIX needs extra work
+appxbundle	executable	compat	2	wine msitools	partial	Windows installers; MSIX needs extra work
+msp	executable	compat	2	wine msitools	partial	Windows installers; MSIX needs extra work
+dll	executable	compat	2	wine	partial	libraries and shortcuts of Windows programs; .sys drivers cannot run
+ocx	executable	compat	2	wine	partial	libraries and shortcuts of Windows programs; .sys drivers cannot run
+sys	executable	compat	2	wine	partial	libraries and shortcuts of Windows programs; .sys drivers cannot run
+lnk	executable	compat	2	wine	partial	libraries and shortcuts of Windows programs; .sys drivers cannot run
+cpl	executable	compat	2	wine	partial	libraries and shortcuts of Windows programs; .sys drivers cannot run
+bat	executable	compat	2	wine powershell	partial	Windows scripts: PowerShell exists for ARM64 Linux; VBScript is limited
+cmd	executable	compat	2	wine powershell	partial	Windows scripts: PowerShell exists for ARM64 Linux; VBScript is limited
+ps1	executable	compat	2	wine powershell	partial	Windows scripts: PowerShell exists for ARM64 Linux; VBScript is limited
+vbs	executable	compat	2	wine powershell	partial	Windows scripts: PowerShell exists for ARM64 Linux; VBScript is limited
+wsf	executable	compat	2	wine powershell	partial	Windows scripts: PowerShell exists for ARM64 Linux; VBScript is limited
+reg	executable	compat	2	wine powershell	partial	Windows scripts: PowerShell exists for ARM64 Linux; VBScript is limited
+apk	mobile-app	native	3	waydroid	partial	Android apps run in a container; ARM64 apps need no CPU translation; no Google Play, unofficial on Snapdragon X
+xapk	mobile-app	native	3	waydroid	partial	Android apps run in a container; ARM64 apps need no CPU translation; no Google Play, unofficial on Snapdragon X
+apks	mobile-app	native	3	waydroid	partial	Android apps run in a container; ARM64 apps need no CPU translation; no Google Play, unofficial on Snapdragon X
+apkm	mobile-app	native	3	waydroid	partial	Android apps run in a container; ARM64 apps need no CPU translation; no Google Play, unofficial on Snapdragon X
+aab	mobile-app	limited	3	waydroid bundletool	partial	Android App Bundles must be converted to APKs first
 ipa	mobile-app	notfeasible	never	touchhle	no	iOS apps: FairPlay DRM, no UIKit; only a few old 32-bit games run in touchHLE
 app	macos	limited	5	darling xar pbzx 7zip	partial	command-line tools only through Darling; GUI apps and Apple licence terms are blockers
 pkg	macos	limited	5	darling xar pbzx 7zip	partial	command-line tools only through Darling; GUI apps and Apple licence terms are blockers
@@ -363,11 +363,11 @@ adf	emulation	compat	5	dosbox-staging scummvm	no	DOS and legacy games
 ova	other-os	vm	4	qemu-system-aarch64 libvirt virt-manager	no	a whole guest operating system (other CPU architectures too, by slow emulation): needs KVM (EL2 boot path) to be fast
 ovf	other-os	vm	4	qemu-system-aarch64 libvirt virt-manager	no	a whole guest operating system (other CPU architectures too, by slow emulation): needs KVM (EL2 boot path) to be fast
 vbox	other-os	vm	4	qemu-system-aarch64 libvirt virt-manager	no	a whole guest operating system (other CPU architectures too, by slow emulation): needs KVM (EL2 boot path) to be fast
-html	web	native	1	falkon qtwebengine	partial	Falkon (QtWebEngine) is in the image since 0.1.0-dev.2; Firefox was removed for trademark reasons
-htm	web	native	1	falkon qtwebengine	partial	Falkon (QtWebEngine) is in the image since 0.1.0-dev.2; Firefox was removed for trademark reasons
-xhtml	web	native	1	falkon qtwebengine	partial	Falkon (QtWebEngine) is in the image since 0.1.0-dev.2; Firefox was removed for trademark reasons
-mht	web	native	1	falkon qtwebengine	partial	Falkon (QtWebEngine) is in the image since 0.1.0-dev.2; Firefox was removed for trademark reasons
+html	web	native	1	falkon qtwebengine	partial	qt6-webengine is in the image; Falkon was dropped and Helium is the browser; Firefox was removed for trademark reasons
+htm	web	native	1	falkon qtwebengine	partial	qt6-webengine is in the image; Falkon was dropped and Helium is the browser; Firefox was removed for trademark reasons
+xhtml	web	native	1	falkon qtwebengine	partial	qt6-webengine is in the image; Falkon was dropped and Helium is the browser; Firefox was removed for trademark reasons
+mht	web	native	1	falkon qtwebengine	partial	qt6-webengine is in the image; Falkon was dropped and Helium is the browser; Firefox was removed for trademark reasons
 torrent	web	native	2	qbittorrent transmission	no	-
-url	web	native	1	xdg-utils	no	-
-desktop	web	native	1	xdg-utils	no	-
-webloc	web	native	1	xdg-utils	no	-
+url	web	native	1	xdg-utils	partial	-
+desktop	web	native	1	xdg-utils	partial	-
+webloc	web	native	1	xdg-utils	partial	-

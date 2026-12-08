@@ -1,0 +1,82 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Load the internal NVMe driver before udev and flag every NVMe block device
+# read-only. This is the rootfs counterpart of the initramfs udev rule: it
+# runs before systemd-udevd, so the disk is already read-only when udev,
+# udisks2 or the desktop first sees it. Only nvme*
+# devices are touched; the USB boot stick and its persistent partition (sd*)
+# stay writable. It never fails the boot when no NVMe disk is present.
+set -u
+PATH=${FZ_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}
+PCI=${FZ_PCI_DEVICES:-/sys/bus/pci/devices}
+DEV=${FZ_DEV_DIR:-/dev}
+WAIT=${FZ_INTERNAL_DISK_RO_WAIT:-5}
+
+log() {
+    echo "fz-internal-disk-ro: $*"
+}
+
+# systemd-udevd waits for this script, so do not wait for a disk that cannot
+# come: without an NVMe controller (PCI class 01 08) and without an NVMe node
+# leave at once. The PCIe host and PHY are built into this kernel, so the
+# controller is listed by now.
+found=
+for file in "$PCI"/*/class; do
+    [ -r "$file" ] || continue
+    # The file can vanish between the test and the read. Initialise class so
+    # set -u cannot abort before any disk is flagged; read also returns
+    # nonzero for a value without a trailing newline, so keep that value.
+    class=
+    read -r class < "$file" || :
+    case "$class" in 0x0108*) found=1 ;; esac
+done
+set -- "$DEV"/nvme[0-9]*n[0-9]*
+if [ -z "$found" ] && [ ! -e "$1" ]; then
+    log "no NVMe controller"
+    exit 0
+fi
+
+# Built-in or already loaded is fine; a missing module is not fatal: the
+# rootfs udev rule still applies when the disk appears.
+modprobe nvme 2>/dev/null || log "modprobe nvme failed or module is built in"
+
+# The node of the whole disk can show up a moment before its partitions, so
+# wait until the same list has been seen three times in a row (looked at five
+# times a second).
+seen=
+stable=0
+i=0
+while [ "$i" -lt "$((WAIT * 5))" ]; do
+    set -- "$DEV"/nvme[0-9]*n[0-9]*
+    if [ -e "$1" ]; then
+        list=$*
+    else
+        list=
+    fi
+    if [ "$list" = "$seen" ]; then
+        stable=$((stable + 1))
+    else
+        seen=$list
+        stable=1
+    fi
+    [ -n "$list" ] && [ "$stable" -ge 3 ] && break
+    i=$((i + 1))
+    sleep 0.2
+done
+
+set -- "$DEV"/nvme[0-9]*n[0-9]*
+if [ ! -e "$1" ]; then
+    log "no NVMe block device yet; the udev rule applies if one appears later"
+    exit 0
+fi
+
+rc=0
+for dev in "$@"; do
+    if blockdev --setro "$dev" 2>/dev/null; then
+        log "$dev read-only"
+    else
+        log "WARNING: $dev could not be set read-only" >&2
+        rc=1
+    fi
+done
+exit "$rc"

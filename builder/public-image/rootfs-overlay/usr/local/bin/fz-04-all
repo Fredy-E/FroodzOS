@@ -1,0 +1,648 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-04-all - the whole 0.4 laptop test in one go: B1 checks, one automatic restart, B2 checks, optional CPU load.
+
+Run it once from the first test menu entry (record log), with the charger plugged in:
+
+    sudo fz-04-all             checks, restart by itself, checks again, power off
+    sudo fz-04-all --load      the same, plus the 10-minute all-core load at the end (stay with the laptop)
+
+What it does, in order, without anything to type in between:
+  1. fz-04-boot1 --no-prompts --no-load   (the desktop checks of boot 1)
+  2. the laptop restarts by itself; the file that carries on lives on the persistent partition
+  3. fz-04-all-resume.service starts this tool again after the restart and waits for the desktop
+  4. fz-04-boot2 --no-prompts             (the persistence checks of boot 2)
+  5. with --load only: the desktop is closed on purpose (its 80 C safety stop would end the test
+     otherwise) and fz-04-boot1 --load-only runs the load on the text screen
+  6. one summary report is written next to the others and the laptop powers off
+
+The restart in step 2 cannot be left out: boot 2 proves that files and installed programs survive a
+restart.  Every step writes its own report to the stick as before; this tool adds fz-04-all-<time>.json/.txt.
+
+How the run ends is a choice:  --then poweroff (default), --then windows (restart into the internal disk's
+Windows: the firmware does it by itself when Windows is first in its boot order, otherwise through the stick's own
+menu; only the stick is written), or --then stay.
+fz-04-autorun starts this tool by itself (with --auto) when a test was requested from Windows.
+
+One-Shot BootNext: when Windows started the stick through its one-time firmware entry, that start is used up
+by the first boot, so the restart in step 2 would land in Windows.  --rearm-bootnext (passed by fz-04-autorun
+for such a request) makes this tool set the firmware's one-time start (BootNext) once more, for that same entry
+only, right before the restart.  Nothing else in the firmware is written; if it cannot be done the test does not
+restart in the middle, it writes the summary and ends as asked.
+
+Only one run at a time: a second start (by hand while the automatic one is waiting) is refused.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "lib", "fz-diag")))
+import fz_diag  # noqa: E402
+
+TOOL = "fz-04-all"
+STATE_VERSION = 1
+LOCK_PATH = os.environ.get("FZ_04_ALL_LOCK", "/run/fz-04-all.lock")
+MAX_STATE_AGE_S = 6 * 3600       # an old pending run is forgotten instead of surprising a later boot
+SETTLE_MAX_S = 900               # longest wait for the desktop session after the restart
+SETTLE_AFTER_DESKTOP_S = 120     # boot 2's steps: "wait 2 minutes after the desktop appears"
+SETTLE_STEP_S = 5
+GRAPHICS_STOP_WAIT_S = 60
+POWEROFF_GRACE_S = 30
+DEFAULT_MINUTES = 10.0
+DEFAULT_ABORT_C = 100.0          # the guard test: the userspace guard caps at 95 C, powers off at 105 C
+THEN_CHOICES = ("poweroff", "windows", "stay")
+
+
+def resolve_then(requested):
+    """The ending that can really happen: 'windows' needs the stick's menu entry and a writable stick."""
+    if requested != "windows":
+        return requested, ""
+    if not fz_diag.windows_entry_available():
+        return "poweroff", "this stick's menu has no Windows entry; the laptop will power off instead"
+    if not os.access(os.path.join(fz_diag.BOOTMNT, "boot", "grub"), os.W_OK):
+        return "poweroff", "the stick is read-only, so the next-boot setting cannot be saved; the laptop will power off instead"
+    return "windows", ""
+
+
+def boot1_tool():
+    return os.environ.get("FZ_BOOT1_TOOL") or fz_diag.tool_path("fz-04-boot1", HERE)
+
+
+def boot2_tool():
+    return os.environ.get("FZ_BOOT2_TOOL") or fz_diag.tool_path("fz-04-boot2", HERE)
+
+
+def state_path():
+    return os.path.join(fz_diag.PERSIST, "accept", "fz-04-all.json")
+
+
+def is_root():
+    return os.geteuid() == 0
+
+
+def load_state():
+    try:
+        with open(state_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data.get("version") == STATE_VERSION else None
+
+
+def save_state(state):
+    path = state_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, indent=1, sort_keys=True)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def clear_state():
+    try:
+        os.unlink(state_path())
+    except OSError:
+        pass
+
+
+def state_age(state):
+    """Seconds since the pending run was saved; None when the state has no usable time."""
+    try:
+        return time.time() - float(state["created_epoch"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def state_is_stale(state):
+    age = state_age(state)
+    return age is None or age > MAX_STATE_AGE_S or age < 0
+
+
+def acquire_lock():
+    """Take the one-run lock.  Returns (handle, "") or (None, who holds it).  The lock ends with the process; a lock
+    file that cannot be made must not stop a test, so that case carries on without protection."""
+    try:
+        import fcntl
+        os.makedirs(os.path.dirname(LOCK_PATH), exist_ok=True)
+        handle = open(LOCK_PATH, "a+")
+    except (ImportError, OSError):
+        return True, ""
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.seek(0)
+        who = handle.read().strip()
+        handle.close()
+        return None, who or "another fz-04-all"
+    handle.seek(0)
+    handle.truncate()
+    handle.write("pid %d, started %s\n" % (os.getpid(), fz_diag.utc_stamp()))
+    handle.flush()
+    return handle, ""
+
+
+def release_lock(handle):
+    if handle is not None and handle is not True:
+        try:
+            handle.close()
+        except OSError:
+            pass
+
+
+def notify(message, title="FroodzOS test"):
+    """A pop-up on the desktop, so nobody types a second test command into a laptop that is already testing.
+    Best effort: no desktop, no notify-send or any error just means no pop-up."""
+    uid = desktop_user_uid()
+    if uid is None or not os.path.exists("/run/user/%d/bus" % uid):
+        return False
+    import pwd
+    try:
+        user = pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return False
+    rc, _ = fz_diag.run(["runuser", "-u", user, "--", "env", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%d/bus" % uid,
+                         "notify-send", "-a", "FroodzOS test", "-t", "60000", title, message], timeout=15)
+    return rc == 0
+
+
+def run_tool(tool, args, timeout):
+    """Run one wrapper, show its output as it comes, and return (exit code, text)."""
+    try:
+        proc = subprocess.Popen([tool] + list(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, errors="replace")
+    except OSError as exc:
+        return 127, "cannot start %s: %s" % (tool, exc)
+    watchdog = threading.Timer(timeout, proc.terminate)
+    watchdog.daemon = True
+    watchdog.start()
+    lines = []
+    try:
+        for line in proc.stdout:
+            print(line, end="", flush=True)
+            lines.append(line)
+        proc.wait()
+    except BaseException:
+        proc.terminate()
+        raise
+    finally:
+        watchdog.cancel()
+    return proc.returncode, "".join(lines)
+
+
+def parse_stage(text):
+    """The wrapper prints '<B1|B2|B1-load> verdict: X (...)' and 'Report: a, b'."""
+    # the wrapper echoes its children's lines first ("Stage 1 verdict: ..."); its own line is the last one
+    verdicts = list(re.finditer(r"^(?:B1|B2|B1-load) verdict: (PASS|FAIL|INCOMPLETE)\b(?: \(([^)]*)\))?", text, re.M))
+    reports = list(re.finditer(r"^Report: (.+)$", text, re.M))
+    last = verdicts[-1] if verdicts else None
+    return {"verdict": last.group(1) if last else None,
+            "counts": last.group(2) if last and last.group(2) else "",
+            "report": reports[-1].group(1).strip() if reports else ""}
+
+
+def systemctl(*args):
+    return fz_diag.run(["systemctl"] + list(args), timeout=90)
+
+
+def desktop_user_uid():
+    import pwd  # POSIX only; imported here so the module also loads on a Windows test host
+    for entry in sorted(pwd.getpwall(), key=lambda x: x.pw_uid):
+        if 1000 <= entry.pw_uid < 60000 and not entry.pw_shell.endswith(("nologin", "false")):
+            return entry.pw_uid
+    return None
+
+
+def desktop_up():
+    uid = desktop_user_uid()
+    return uid is not None and os.path.exists("/run/user/%d/bus" % uid)
+
+
+def restore_finished():
+    rc, out = systemctl("is-active", "fz-app-restore.service")
+    return rc == 127 or out.strip() not in ("activating", "reloading")
+
+
+def settle(sleep=time.sleep, clock=time.time, notice=None):
+    """After the restart: wait for the desktop session and the app restore, then let the desktop settle.
+    notice() is called once the desktop is up: the settle is silent for two minutes, so this is where a pop-up
+    tells whoever sits at the laptop that the test is already running by itself."""
+    deadline = clock() + SETTLE_MAX_S
+    while clock() < deadline:
+        if desktop_up() and restore_finished():
+            print("Desktop session is up; waiting %d s for it to settle." % SETTLE_AFTER_DESKTOP_S, flush=True)
+            if notice:
+                notice()
+            sleep(SETTLE_AFTER_DESKTOP_S)
+            return True
+        sleep(SETTLE_STEP_S)
+    print("No desktop session after %d s; carrying on without it." % SETTLE_MAX_S, flush=True)
+    return False
+
+
+def stage_result(results, cid, title, info, ran=True):
+    if not ran:
+        fz_diag.add(results, cid, title, fz_diag.SKIP, "not run", source=TOOL)
+        return
+    verdict = info.get("verdict")
+    if verdict == "FAIL" or verdict is None:
+        detail = ("verdict %s" % verdict if verdict else "no verdict found in the output (the step did not finish)")
+        status = fz_diag.FAIL
+    else:
+        detail = "verdict %s" % verdict
+        status = fz_diag.PASS if verdict == "PASS" else fz_diag.INFO
+    if info.get("counts"):
+        detail += " (%s)" % info["counts"]
+    if info.get("report"):
+        detail += "; report: %s" % info["report"]
+    fz_diag.add(results, cid, title, status, detail, source=TOOL)
+
+
+def write_summary(results, started, extra):
+    value, counts = fz_diag.verdict(results)
+    dirs = fz_diag.report_dirs("", create=True)
+    written = fz_diag.write_reports(TOOL, results, dirs, started, extra=extra)
+    print("\nOne-boot test verdict: %s (%s)" % (value, ", ".join("%s %d" % (k, n) for k, n in counts.items())), flush=True)
+    if written:
+        print("Report: " + ", ".join(written), flush=True)
+    else:
+        print("WARNING: no report destination (no stick Logs folder)", flush=True)
+    return value, written
+
+
+def countdown(seconds, message, sleep=time.sleep):
+    for left in range(int(seconds), 0, -1):
+        if left % 10 == 0 or left <= 5:
+            print("%s in %d s (Ctrl+C cancels)" % (message, left), flush=True)
+        sleep(1)
+
+
+def start(args, sleep=time.sleep):
+    if not is_root():
+        print("Run it with sudo:  sudo fz-04-all", file=sys.stderr)
+        return 2
+    if not os.path.ismount(fz_diag.PERSIST):
+        print("No persistent partition is mounted (%s). The second half needs it to carry on after the restart.\n"
+              "Boot the first test menu entry (record log), or run fz-04-boot1 and fz-04-boot2 by hand." % fz_diag.PERSIST,
+              file=sys.stderr)
+        return 2
+    lock, holder = acquire_lock()
+    if lock is None:
+        print("Another fz-04-all is already running (%s).\n"
+              "If Windows started the test, it runs by itself: it checks, restarts once, checks again and ends as asked.\n"
+              "Do not start it a second time; wait for it to finish." % holder, file=sys.stderr)
+        return 2
+    try:
+        return _start(args, sleep)
+    finally:
+        release_lock(lock)
+
+
+def _start(args, sleep):
+    old = load_state()
+    if old and (state_is_stale(old) or args.auto):
+        # a request from Windows is the newer wish: it replaces an unfinished earlier test instead of being refused
+        print("NOTE: an earlier unfinished test (%s, started %s) was set aside: %s.\n"
+              % (old.get("stage"), old.get("created"),
+                 "it is more than %d hours old" % (MAX_STATE_AGE_S // 3600) if state_is_stale(old)
+                 else "Windows asked for a new one"), flush=True)
+        clear_state()
+        old = None
+    if old:
+        print("A one-boot test is already pending (%s, started %s).\n"
+              "  sudo fz-04-all --status   to see it\n  sudo fz-04-all --cancel   to forget it and start again"
+              % (old.get("stage"), old.get("created")), file=sys.stderr)
+        return 2
+    started = time.time()
+    then, note = resolve_then("stay" if args.no_poweroff else args.then)
+    plan = "checks, restart, checks again" + (", %g-minute load" % args.minutes if args.load else "")
+    ending = {"poweroff": "power off", "windows": "restart into Windows", "stay": "stay on"}[then]
+    print("FroodzOS 0.4 one-boot test: %s, then %s.\nKeep the charger plugged in%s.\n"
+          % (plan, ending, " and stay with the laptop for the last part" if args.load else ""), flush=True)
+    if note:
+        print("NOTE: " + note + ".\n", flush=True)
+    if args.auto:
+        # started by fz-04-autorun right after the boot: the checks need the desktop session
+        print("This test was started by itself (from Windows). Do not type test commands: a second start is refused.\n",
+              flush=True)
+        settle(sleep, notice=lambda: notify("The test is running by itself (started from Windows). Do not type test "
+                                            "commands. It checks, restarts the laptop once, checks again and then will %s."
+                                            % ending))
+    try:
+        rc, text = run_tool(boot1_tool(), ["--no-prompts", "--no-load"], 7500)
+    except (KeyboardInterrupt, fz_diag.Interrupted):
+        print("\nStopped. Nothing was scheduled; no restart.", flush=True)
+        return 130
+    info = parse_stage(text)
+    if info["verdict"] is None:
+        print("\nThe first half did not finish (exit %s). Nothing was scheduled; no restart." % rc, file=sys.stderr)
+        return 1
+    state = {"version": STATE_VERSION, "stage": "boot1-done", "created": fz_diag.utc_stamp(),
+             "created_epoch": time.time(), "boot_id": fz_diag.boot_id(), "load": bool(args.load),
+             "minutes": args.minutes, "abort_c": args.abort_c, "poweroff": then != "stay", "then": then,
+             "rearm_bootnext": bool(args.rearm_bootnext), "boot1": info}
+    save_state(state)
+    again = "powers off" if args.cold else "restarts"
+    if args.no_reboot:
+        print("\nFirst half done (%s). Restart or shut down yourself; the second half starts by itself on the next "
+              "boot of the first test entry." % info["verdict"], flush=True)
+        return 0
+    print("\nFirst half done (%s). The laptop %s by itself and carries on; do not touch anything after it comes back."
+          % (info["verdict"], again), flush=True)
+    notify("First half done (%s). The laptop %s in %d s and carries on by itself." % (info["verdict"], again, args.delay))
+    try:
+        countdown(args.delay, "Restart" if not args.cold else "Power off", sleep)
+    except (KeyboardInterrupt, fz_diag.Interrupted):
+        clear_state()
+        print("\nCancelled. Nothing will run after the next boot.", flush=True)
+        return 130
+    armed = False
+    try:
+        if args.rearm_bootnext:
+            armed, why = fz_diag.arm_one_shot_restart()
+            if not armed:
+                return second_half_impossible(args, info, then, why, started, sleep)
+            print("The firmware's one-time start is set once more (BootNext), for the stick's one-shot entry only.",
+                  flush=True)
+        rc, out = systemctl("--no-block", "poweroff" if args.cold else "reboot")
+    except (KeyboardInterrupt, fz_diag.Interrupted):
+        withdraw_one_shot(armed)
+        clear_state()
+        print("\nStopped. Nothing is pending any more.", flush=True)
+        return 130
+    if rc != 0:
+        withdraw_one_shot(armed)
+        clear_state()
+        print("\nThe %s command failed (%s). Nothing is pending any more." % ("power-off" if args.cold else "restart", out),
+              file=sys.stderr)
+        return 1
+    return 0
+
+
+def withdraw_one_shot(armed):
+    """Take the second one-time start back (the restart did not happen); say so when it cannot be removed."""
+    if not armed:
+        return
+    fz_diag.disarm_one_shot_restart()
+    if fz_diag.boot_next_set():
+        print("WARNING: the firmware's one-time start could not be removed. The next restart starts the stick once more.\n"
+              "From Windows: tools\\fz-stick-test.ps1 Cancel  withdraws it.", file=sys.stderr, flush=True)
+
+
+def second_half_impossible(args, info, then, why, started, sleep):
+    """The stick cannot be started again after this restart, so there is no restart in the middle: write the summary
+    with the first half, say why the second did not run, and end the way the run was asked to end."""
+    clear_state()
+    print("\nThe second half cannot follow a restart: %s.\nNo restart in the middle. The first half's reports are on the "
+          "stick; the summary says the second half did not run." % why, flush=True)
+    results = []
+    fz_diag.add(results, "note", "How to read this", fz_diag.INFO,
+                "the second half did not run: %s" % why, source=TOOL)
+    stage_result(results, "boot1", "First half (fz-04-boot1, before the restart)", info)
+    fz_diag.add(results, "boot2", "Second half (fz-04-boot2, after the restart)", fz_diag.FAIL,
+                "not run: %s" % why, source=TOOL)
+    fz_diag.add(results, "load", "Opt-in CPU load", fz_diag.SKIP, "not run (the second half did not run)", source=TOOL)
+    extra = {"boot_entry": "ALL", "load_requested": bool(args.load), "boot1": info, "then": then,
+             "second_half": "not run: " + why}
+    value, written = write_summary(results, started, extra)
+    finish(then, written, sleep)
+    return 1
+
+
+class Tee:
+    """Write to several streams; a stream that fails is dropped (a missing tty must never stop the test)."""
+
+    def __init__(self, *streams):
+        self.streams = list(streams)
+
+    def write(self, text):
+        for stream in list(self.streams):
+            try:
+                stream.write(text)
+                stream.flush()
+            except (OSError, ValueError):
+                self.streams.remove(stream)
+        return len(text)
+
+    def flush(self):
+        for stream in list(self.streams):
+            try:
+                stream.flush()
+            except (OSError, ValueError):
+                self.streams.remove(stream)
+
+    def close_extra(self):
+        """Close everything but the first stream (the original stdout)."""
+        for stream in self.streams[1:]:
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
+        del self.streams[1:]
+
+
+def show_on_text_screen():
+    """Once the desktop is closed, the text screen is tty2: switch to it and mirror our output there."""
+    path = os.environ.get("FZ_04_ALL_TTY", "/dev/tty2")
+    try:
+        tty = open(path, "w", encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    sys.stdout = Tee(sys.stdout, tty)
+
+
+def graphics_closed(sleep=time.sleep):
+    """Close the desktop's 80 C safety stop (and with it the desktop) so the load can run on the text screen."""
+    if not fz_diag.desktop_thermal_stop_active():
+        return True
+    print("Closing the desktop for the load (its 80 C safety stop would end the test).", flush=True)
+    systemctl("stop", "kestrel-graphics.service")
+    for _ in range(GRAPHICS_STOP_WAIT_S):
+        if not fz_diag.desktop_thermal_stop_active():
+            fz_diag.run(["chvt", "2"], timeout=10)
+            show_on_text_screen()
+            print("The desktop is closed; the load runs here. To stop it: log in (user live) and run:\n"
+                  "  sudo systemctl stop fz-04-all-resume.service\nLast resort: hold the power button.", flush=True)
+            return True
+        sleep(1)
+    return False
+
+
+def _resume(args, sleep=time.sleep):
+    state = load_state()
+    if not state or state.get("stage") != "boot1-done":
+        print("fz-04-all: nothing pending.", flush=True)
+        return 0
+    if state_is_stale(state):
+        print("fz-04-all: the pending test is older than %d hours; forgotten." % (MAX_STATE_AGE_S // 3600), flush=True)
+        clear_state()
+        return 0
+    if state.get("boot_id") == fz_diag.boot_id():
+        print("fz-04-all: still the boot that started the test; the second half waits for the next boot.", flush=True)
+        return 0
+    state["stage"] = "boot2-running"
+    save_state(state)
+    started = time.time()
+    results = []
+    extra = {"boot_entry": "ALL", "load_requested": bool(state.get("load"))}
+    print("FroodzOS 0.4 one-boot test, second half. Do not touch anything.\n", flush=True)
+    fz_diag.add(results, "note", "How to read this", fz_diag.INFO,
+                "INCOMPLETE on a half is expected: no questions are asked, and without --load the load is skipped", source=TOOL)
+    stage_result(results, "boot1", "First half (fz-04-boot1, before the restart)", state.get("boot1") or {})
+    settle(sleep, notice=lambda: notify("The second half of the test is running by itself. Do not type test commands."))
+    boot2 = {}
+    boot3 = {}
+    with fz_diag.report_even_if_stopped(results, TOOL, "One-boot test"):
+        rc, text = run_tool(boot2_tool(), ["--no-prompts"], 4000)
+        boot2 = parse_stage(text)
+        stage_result(results, "boot2", "Second half (fz-04-boot2, after the restart)", boot2)
+        if state.get("load"):
+            if not graphics_closed(sleep):
+                fz_diag.add(results, "load", "Opt-in CPU load", fz_diag.FAIL,
+                            "the desktop did not close within %d s; load not started" % GRAPHICS_STOP_WAIT_S, source=TOOL)
+            else:
+                rc, text = run_tool(boot1_tool(), ["--load-only", "--minutes", str(state.get("minutes", DEFAULT_MINUTES)),
+                                                   "--abort-c", str(state.get("abort_c", DEFAULT_ABORT_C))],
+                                    int(float(state.get("minutes", DEFAULT_MINUTES)) * 60) + 1200)
+                boot3 = parse_stage(text)
+                stage_result(results, "load", "CPU load on the text screen (fz-04-boot1 --load-only)", boot3)
+        else:
+            fz_diag.add(results, "load", "Opt-in CPU load", fz_diag.SKIP,
+                        "not requested (run sudo fz-04-all --load for it)", source=TOOL)
+    then = state.get("then") or ("poweroff" if state.get("poweroff", True) else "stay")
+    extra.update({"boot1": state.get("boot1"), "boot2": boot2, "load": boot3, "then": then})
+    value, written = write_summary(results, started, extra)
+    clear_state()
+    finish(then, written, sleep)
+    return 0 if value != "FAIL" else 1
+
+
+def finish(then, written, sleep=time.sleep):
+    """The last step: power off, restart into Windows (through the stick's menu), or stay on."""
+    if not written:
+        print("The laptop stays on because no report could be saved to the stick.", flush=True)
+        return "stay"
+    if then == "stay":
+        print("\nAll done. The laptop stays on; read the reports on the stick.", flush=True)
+        return "stay"
+    action, doing, command = "Power off", "Powering off", "poweroff"
+    if then == "windows":
+        if fz_diag.windows_boots_next():
+            # the stick is not in the firmware's boot order and no one-time start is set: the firmware itself starts
+            # Windows after this restart, so the stick's menu is never reached and must not be left set for later
+            fz_diag.clear_next_boot_entry()
+            action, doing, command = "Restart into Windows", "Restarting into Windows", "reboot"
+            print("\nThe firmware starts Windows by itself after the restart.", flush=True)
+        else:
+            then, note = resolve_then("windows")
+            ok, why = (True, "") if then == "windows" else (False, note)
+            if ok:
+                ok, why = fz_diag.set_next_boot_entry(fz_diag.WINDOWS_ENTRY_ID)
+            if ok:
+                action, doing, command = "Restart into Windows", "Restarting into Windows", "reboot"
+            else:
+                print("\nCannot go back to Windows by itself (%s); powering off instead." % why, flush=True)
+                fz_diag.clear_next_boot_entry()
+    print("\nAll done. %s in %d s; read the reports on the stick." % (doing, POWEROFF_GRACE_S), flush=True)
+    notify("All done. %s in %d s. The reports are on the stick." % (doing, POWEROFF_GRACE_S))
+    try:
+        countdown(POWEROFF_GRACE_S, action, sleep)
+    except (KeyboardInterrupt, fz_diag.Interrupted):
+        fz_diag.clear_next_boot_entry()
+        print("\n%s cancelled; the laptop stays on." % action, flush=True)
+        return "stay"
+    rc, out = systemctl("--no-block", command)
+    if rc != 0:
+        fz_diag.clear_next_boot_entry()   # never leave the menu's one-shot setting for some later start of the stick
+        print("\nThe %s command failed (%s). The laptop stays on." % (command, out), file=sys.stderr, flush=True)
+        return "stay"
+    return command
+
+
+def resume(args, sleep=time.sleep):
+    original = sys.stdout
+    lock, holder = acquire_lock()
+    if lock is None:
+        print("fz-04-all: another run is active (%s); the second half is not started twice." % holder, flush=True)
+        return 2
+    try:
+        return _resume(args, sleep)
+    finally:
+        release_lock(lock)
+        mirrored = sys.stdout
+        sys.stdout = original
+        if isinstance(mirrored, Tee):
+            mirrored.close_extra()
+
+
+def status():
+    state = load_state()
+    if not state:
+        print("fz-04-all: nothing pending.")
+        return 0
+    age = int(state_age(state) or 0)
+    then = state.get("then") or ("poweroff" if state.get("poweroff", True) else "stay")
+    print("fz-04-all: %s since %s (%d min ago); load %s; at the end: %s"
+          % (state.get("stage"), state.get("created"), age // 60,
+             "yes (%g min, abort %g C)" % (state.get("minutes", 0), state.get("abort_c", 0)) if state.get("load") else "no",
+             {"poweroff": "power off", "windows": "restart into Windows", "stay": "stay on"}.get(then, then)))
+    if state.get("stage") == "boot2-running":
+        print("The second half started and did not finish. Run it by hand: sudo fz-04-boot2 --no-prompts, "
+              "then sudo fz-04-all --cancel.")
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="FroodzOS 0.4 whole laptop test in one go (checks, automatic restart, checks, optional load).")
+    parser.add_argument("--load", action="store_true", help="add the all-core CPU load at the end (on the text screen)")
+    parser.add_argument("--minutes", type=float, default=DEFAULT_MINUTES, help="load duration (default 10)")
+    parser.add_argument("--abort-c", type=float, default=DEFAULT_ABORT_C,
+                        help="load abort/fail temperature (default 100: lets the thermal guard act at 95)")
+    parser.add_argument("--cold", action="store_true", help="power off instead of restarting between the halves "
+                        "(press the power button and boot the same entry; the second half still starts by itself)")
+    parser.add_argument("--no-reboot", action="store_true", help="stop after the first half without restarting")
+    parser.add_argument("--no-poweroff", action="store_true", help="stay on at the end (same as --then stay)")
+    parser.add_argument("--then", choices=THEN_CHOICES, default="poweroff",
+                        help="how the run ends: power off (default), restart into the internal disk's Windows "
+                        "through the stick's menu, or stay on")
+    parser.add_argument("--rearm-bootnext", action="store_true",
+                        help="One-Shot BootNext: before the restart, set the firmware's one-time start once more for "
+                        "the stick's own one-shot entry (only the BootNext variable is written; without the entry the "
+                        "test does not restart in the middle)")
+    parser.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)  # started by fz-04-autorun
+    parser.add_argument("--delay", type=int, default=20, help="seconds before the restart (default 20)")
+    parser.add_argument("--status", action="store_true", help="show a pending test")
+    parser.add_argument("--cancel", action="store_true", help="forget a pending test")
+    parser.add_argument("--resume", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    if args.status:
+        return status()
+    if args.cancel:
+        lock, holder = acquire_lock()
+        if lock is None:
+            print("fz-04-all: a run is active right now (%s), so it is not cancelled from here.\n"
+                  "Press Ctrl+C in its window, or:  sudo systemctl stop fz-04-autorun.service fz-04-all-resume.service"
+                  % holder, file=sys.stderr)
+            return 2
+        try:
+            clear_state()
+        finally:
+            release_lock(lock)
+        print("fz-04-all: pending test forgotten.")
+        return 0
+    if args.resume:
+        return resume(args)
+    return start(args)
+
+
+if __name__ == "__main__":
+    fz_diag.catch_stop_signals()
+    sys.exit(main())

@@ -1,0 +1,12 @@
+# FroodzOS: Plasma 6/KWin libinput defaults for the touchpad.
+#
+# KWin's libinput backend reads kcminputrc. For a touchpad it first loads
+# [Libinput][Defaults][Touchpad] (Connection::applyDeviceConfig), then the
+# per-device [Libinput][<vendor>][<product>][<name>] group written by the
+# Touchpad KCM. The per-device group wins, so a user change in System
+# Settings still overrides these image defaults.
+#
+# Keys are the upstream KWin input keys: TapToClick and NaturalScroll.
+[Libinput][Defaults][Touchpad]
+TapToClick=true
+NaturalScroll=true

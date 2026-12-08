@@ -1,5 +1,10 @@
 # Built-in touchpad on the Lenovo IdeaPad Slim 3 15Q8X10 (83N3)
 
+> **Superseded in part (2026-11-18).** The interrupt line was later identified as TLMM GPIO 19 (level-low), and a device-tree
+> patch makes the kernel `i2c_hid_of` driver bind at address `0x38`; owner-tested on the laptop, gestures unconfirmed. The
+> user-space driver described below remains the fallback. See [CHANGELOG.md](../CHANGELOG.md) and
+> `builder/public-image/fz-board-touchpad.py`.
+
 Status (2026-11-11): **works in basic mouse mode** in the private `0.1.0-dev` Maverick development candidate, owner-tested
 on the laptop. Tap-to-click, gestures and natural scrolling are not available yet.
 

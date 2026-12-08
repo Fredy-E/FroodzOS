@@ -8,6 +8,13 @@ The file is never executed. Kind detection uses magic bytes, then the extension,
 xdg-mime; the first installed handler wins. Files are grouped per handler. AppImage, Debian and RPM
 packages are only explained (exit 8). Exit codes: 0 started, 2 usage, 3 missing/unreadable, 4 root
 refused, 5 no handler, 6 handler failed to start, 8 hint only.
+
+Warnings:
+- Without the keep-files boot entry (fz_persist=1), apps installed from a file and other
+  changes are kept in RAM and lost at power off.
+- Re-writing the stick erases everything on it, including the FROODZ_PERSIST partition and
+  kept files (there is no in-place update).
+- Partial upgrades are unsupported: do not run pacman -Sy followed by installing packages.
 """
 import html, json, os, shlex, shutil, subprocess, sys, time, zipfile
 
@@ -71,7 +78,10 @@ HINTS = {
                "again with {name}.",
 }
 
-USAGE = "usage: fz-open [--explain] [--dry-run] [--json] [--gui] [--yes] FILE..."
+USAGE = ("usage: fz-open [--explain] [--dry-run] [--json] [--gui] [--yes] FILE...\n"
+         "Warnings: without the keep-files boot entry (fz_persist=1), installed apps and other "
+         "changes are lost at power off; re-writing the stick erases everything on it, "
+         "including kept files; partial upgrades (pacman -Sy then installing) are unsupported.")
 
 
 def die(code, msg):

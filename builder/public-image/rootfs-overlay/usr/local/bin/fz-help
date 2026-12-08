@@ -1,0 +1,56 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# fz-help: list the FroodzOS fz-* commands in this image and the warnings that matter.
+# The list is static on purpose: the live image has no manual pages and this must work offline.
+case "${1:-}" in
+  ""|-h|--help) ;;
+  *) echo "fz-help: unknown option '$1' (try --help)" >&2; exit 2 ;;
+esac
+# Only the commands present next to this script are listed, so one table serves every build.
+bin=$(dirname "$0")
+have() { if [ -f "$bin/$1" ] || [ -f "$bin/../sbin/$1" ]; then printf '  %-19s %s
+' "$1" "$2"; fi; }
+echo 'FroodzOS fz-* commands:'
+have fz-04-all "the whole 0.4 test in one go: checks, automatic restart, checks, power off; --load adds the CPU load"
+have fz-04-autorun "start the 0.4 test by itself after a Windows request (test menu entries only, runs once)"
+have fz-04-boot1 "first 0.4 record boot: stage 1, power, thermal and disk checks; --load-only runs the CPU load (text console)"
+have fz-04-boot2 "second 0.4 record boot: stage 2, persistence, brightness, Wi-Fi and disk re-check"
+have fz-04-recovery "recovery boot check: text console, internal disk read-only, stick writable"
+have fz-accept "run the two-stage acceptance test; run it again after a reboot for stage 2"
+have fz-addon "install optional extras (COSMIC, Debian container, Nix, distrobox) or enter Debian"
+have fz-app "record and restore apps on a FROODZ_PERSIST partition (status, list, install, remove, restore, appimage)"
+have fz-backlight-max "set the panel backlight at boot (used by its service)"
+have fz-bootmnt-ro "shutdown helper: sync and remount the boot stick read-only"
+have fz-debug "enable or disable bounded kernel debug profiles (wifi, audio, usbc, gpu, nvme, all)"
+have fz-help "show this list of commands and warnings"
+have fz-internal-disk-ro "set the internal NVMe disk read-only early at boot (used by its service)"
+have fz-kexec-uki "stage or kexec into a changed kernel/device tree; experimental and black-screen on the 83N3"
+have fz-mount-image "attach a disk image read-only through udisks and open its file system"
+have fz-open "open a file with the right viewer or helper; it never executes the file"
+have fz-persist "mount FROODZ_PERSIST and bind the kept folders at boot when fz_persist=1 (used by its service)"
+have fz-powercheck "read-only battery, power, thermal and disk checks; optional CPU load with an abort limit"
+have fz-record-journald "write the record-everything journald policy when the boot has fz_record=full"
+have fz-record-on "check or print whether the boot has fz_record=full (--print, --excess, --help)"
+have fz-smartlog "boot recorder: run, once, report, snapshot, status or prune SmartLog data"
+have fz-smartlog-write "append JSON lines from stdin to a SmartLog stream (internal plug-in)"
+have fz-sound-setup "stage the laptop's own Windows audio firmware in RAM and restart the ADSP (83N3 only)"
+have fz-stick-autorun "run FroodzOS-addons/autorun.sh from the stick once when fz_autorun=1"
+have fz-swap-lr "swap the left and right speaker channels; run it again to undo"
+have fz-term-record "run an interactive shell under the terminal recorder when fz_record=full"
+have fz-thermal-guard "slow the CPU, then power off, if it stays too hot (used by its service; --status)"
+have fz-ui-capture "capture desktop, KWin, screenshot and Waydroid data when fz_record=full"
+have fz-waydroid "check or initialise Waydroid Android; keep its image on FROODZ_PERSIST"
+have fz-webapp "open a Microsoft 365 web app in its own Helium window"
+have fz-wine-run "run a Windows program in its own Wine sandbox; it never runs as root or without confirmation"
+cat <<'EOF'
+
+Warnings:
+  - No in-place update: re-writing the stick erases everything on it, including kept files on the
+    FROODZ_PERSIST partition. Copy your files off first.
+  - Without the keep-files boot entry (fz_persist=1), nothing is kept: files, settings and installs
+    are lost at power off.
+  - Partial upgrades are unsupported: do not run pacman -Sy and then install packages. fz-app and
+    fz-addon can refresh the databases before installing in a live session; that can break running
+    apps until the next boot.
+EOF
+exit 0

@@ -14,6 +14,12 @@ files, so nothing seen so far depends on them. The brightness keys change the on
 Battery level and power management were not checked and were not working in the earlier boot either (the battery interface
 never attached). Audio, camera, USB-C power delivery, suspend and GPU acceleration are not claimed.
 
+> **Superseded after 2026-11-11.** Battery percentage, charge state and USB-C power data work on the 83N3 in an owner test
+> without vendor firmware after the ADSP/NoC fix ([hardware-dsp-battery.md](../hardware-dsp-battery.md)); the owner answered
+> yes to brightness control on the 0.1.0-alpha.1 candidate ([CURRENT.md](CURRENT.md)). Audio output through the sound-setup
+> section below is in the 0.1.0 scope ([SUPPORT-MATRIX-0.1.md](SUPPORT-MATRIX-0.1.md)); camera, suspend and GPU acceleration
+> remain unclaimed.
+
 ## How to stage your own firmware (optional)
 
 Only from your own Windows installation on the same laptop, and only for your own use:

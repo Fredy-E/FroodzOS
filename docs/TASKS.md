@@ -4,6 +4,13 @@ Updated 28 October 2026. See the [timeline](TIMELINE.md) for chronology and
 [current status](STATUS.md) for safety limits. Older plans and reports are
 historical inputs, not instructions to erase or rebuild the working USB.
 
+> **Superseded for current state (2026-12-03).** This list records 28 October work. Since then: battery percentage, charge
+> state and USB-C power data work (owner-tested 2026-11-14; [hardware-dsp-battery.md](hardware-dsp-battery.md)); sound output
+> works through the sound-setup entry (owner-tested 2026-11-19/20); the touchpad interrupt is TLMM GPIO 19 and the kernel
+> driver is owner-tested (2026-11-18; [touchpad.md](touchpad.md)); and `v0.1.0-alpha.1`, `v0.2.0-alpha.1` and
+> `v0.2.0-alpha.2` are published ([CHANGELOG.md](../CHANGELOG.md)). The task list and menu snapshot below are historical; see
+> [releases/CURRENT.md](releases/CURRENT.md) and [releases/SUPPORT-MATRIX-0.2.md](releases/SUPPORT-MATRIX-0.2.md).
+
 ## Verified complete
 
 - [x] Native systemd text console and saved typed-command proof.

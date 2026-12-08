@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Runs before udev so the internal NVMe disk is read-only before udev, udisks2
+# or the desktop can act on it. The script loads the nvme
+# module itself; without an NVMe disk it exits 0 and changes nothing.
+[Unit]
+Description=FroodzOS: internal NVMe disk read-only before udev
+Documentation=file:/usr/local/sbin/fz-internal-disk-ro
+DefaultDependencies=no
+Before=systemd-udevd.service systemd-udevd-control.socket systemd-udevd-kernel.socket systemd-udev-trigger.service sysinit.target
+ConditionPathExists=/sys/bus/pci
+ConditionPathExists=/dev
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/fz-internal-disk-ro
+RemainAfterExit=yes
+StandardError=journal+console
+# Worst case a hung modprobe delays systemd-udevd is TimeoutStartSec (20 s)
+# plus TimeoutStopSec (5 s) = 25 s; without TimeoutStopSec a stop would wait
+# the default 90 s.
+TimeoutStartSec=20
+TimeoutStopSec=5
+
+[Install]
+WantedBy=sysinit.target

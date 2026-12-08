@@ -1,0 +1,634 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-powercheck - read-only battery, AC, cpufreq, cpuidle, thermal and disk checks.
+
+By default it only reads sysfs and the block-device read-only flags.  The optional CPU load
+(--load --minutes N --abort-c C) is the only thing that heats the machine; it samples every
+thermal zone, stops every worker at or above the abort temperature, on Ctrl-C, on any error
+and when the program exits.  It never writes a thermal, cooling, EC, hwmon, cpufreq or
+power-state attribute and never writes to the internal disk.
+"""
+import argparse
+import glob
+import multiprocessing
+import os
+import re
+import signal
+import sys
+import time
+import traceback
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+for candidate in (HERE, os.path.normpath(os.path.join(HERE, "..", "lib", "fz-diag"))):
+    if candidate not in sys.path:
+        sys.path.insert(0, candidate)
+import fz_diag  # noqa: E402
+
+PASS, FAIL, SKIP, INFO = fz_diag.PASS, fz_diag.FAIL, fz_diag.SKIP, fz_diag.INFO
+SYSFS = os.environ.get("FZ_POWERCHECK_SYSFS", "")
+
+
+def _sysfs(path):
+    return os.path.join(SYSFS, path.lstrip("/")) if SYSFS else path
+
+
+THERMAL_ROOT = os.environ.get("FZ_POWERCHECK_THERMAL", _sysfs("/sys/class/thermal"))
+POWER_SUPPLY_ROOT = os.environ.get("FZ_POWERCHECK_POWER_SUPPLY", _sysfs("/sys/class/power_supply"))
+CPU_ROOT = os.environ.get("FZ_POWERCHECK_CPU", _sysfs("/sys/devices/system/cpu"))
+BLOCK_ROOT = os.environ.get("FZ_POWERCHECK_BLOCK", _sysfs("/sys/class/block"))
+DEV_ROOT = os.environ.get("FZ_POWERCHECK_DEV", "/dev")
+# Only real NVMe block devices (nvme0n1, nvme0n1p1): /dev also holds the controller nodes (nvme0) and nvme-fabrics.
+NVME_BLOCK_NAME = re.compile(r"^nvme[0-9]+n[0-9]+(p[0-9]+)?$")
+
+REQUIRED_CPU_ZONES = 20
+EXPECTED_ALL_ZONES = 32
+DEFAULT_ABORT_C = 95.0
+MIN_VALID_MC = 5000     # a running CPU sensor never reads this low; 0 means a dead sensor
+MAX_VALID_MC = 150000
+MAX_ABORT_C = 100.0
+DEFAULT_MINUTES = 10.0
+SAMPLE_SECONDS = 1.0
+RESULTS = []
+
+
+def add(cid, title, status, detail="", source=None):
+    return fz_diag.add(RESULTS, cid, title, status, detail, source=source)
+
+
+def _natural_key(text):
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", text)]
+
+
+def battery_percent(base):
+    """Battery charge in percent: capacity, else energy_now/energy_full, else charge_now/charge_full."""
+    capacity = fz_diag.read(os.path.join(base, "capacity"))
+    if capacity.isdigit():
+        value = int(capacity)
+        if 0 < value <= 100:
+            return value
+    for now, full in (("energy_now", "energy_full"), ("charge_now", "charge_full")):
+        try:
+            current = int(fz_diag.read(os.path.join(base, now)))
+            maximum = int(fz_diag.read(os.path.join(base, full)))
+        except ValueError:
+            continue
+        if maximum > 0 and 0 <= current <= maximum:
+            return min(100, round(100.0 * current / maximum))
+    return None
+
+
+def power_supplies(root=None):
+    root = root or POWER_SUPPLY_ROOT
+    found = []
+    for path in sorted(glob.glob(os.path.join(root, "*")), key=_natural_key):
+        if os.path.isdir(path):
+            found.append({"path": path, "name": os.path.basename(path),
+                          "type": fz_diag.read(os.path.join(path, "type"))})
+    return found
+
+
+def check_battery(root=None):
+    batteries = [s for s in power_supplies(root) if s["type"] == "Battery"]
+    rows, readable = [], False
+    for battery in batteries:
+        percent = battery_percent(battery["path"])
+        status = fz_diag.read(os.path.join(battery["path"], "status"), "?")
+        rows.append("%s %s%% status=%s" % (battery["name"], "?" if percent is None else percent, status))
+        readable = readable or percent is not None
+    if not batteries:
+        return add("battery", "Battery readable", FAIL, "no power supply of type Battery")
+    return add("battery", "Battery readable", PASS if readable else FAIL,
+               "; ".join(rows) + ("" if readable else " (no readable charge value)"))
+
+
+def check_ac(root=None):
+    supplies = [s for s in power_supplies(root) if s["type"] != "Battery"]
+    rows, online = [], False
+    for supply in supplies:
+        value = fz_diag.read(os.path.join(supply["path"], "online"))
+        if value == "":
+            continue
+        rows.append("%s(%s)=%s" % (supply["name"], supply["type"] or "?", value))
+        online = online or value == "1"
+    if not rows:
+        return add("ac", "External power (AC/USB-C) online", SKIP, "no AC/USB power supply with an online flag")
+    return add("ac", "External power (AC/USB-C) online", PASS if online else INFO,
+               ", ".join(rows) + ("" if online else " (charger not connected)"))
+
+
+def check_cpufreq(root=None):
+    root = root or CPU_ROOT
+    policies = sorted(glob.glob(os.path.join(root, "cpufreq", "policy*")), key=_natural_key)
+    if not policies:
+        return add("cpufreq", "cpufreq policies and scaling driver readable", FAIL, "no cpufreq policy")
+    rows, ok = [], True
+    for policy in policies:
+        driver = fz_diag.read(os.path.join(policy, "scaling_driver"))
+        governor = fz_diag.read(os.path.join(policy, "scaling_governor"), "?")
+        current = fz_diag.read(os.path.join(policy, "scaling_cur_freq")) or \
+            fz_diag.read(os.path.join(policy, "cpuinfo_cur_freq"))
+        if not driver:
+            ok = False
+        if current and (not current.isdigit() or int(current) <= 0):
+            ok = False
+        rows.append("%s driver=%s governor=%s cur=%s" %
+                    (os.path.basename(policy), driver or "?", governor, current or "?"))
+    return add("cpufreq", "cpufreq policies and scaling driver readable", PASS if ok else FAIL,
+               "; ".join(rows))
+
+
+def check_cpuidle(root=None):
+    root = root or CPU_ROOT
+    driver = fz_diag.read(os.path.join(root, "cpuidle", "current_driver"))
+    states = sorted(glob.glob(os.path.join(root, "cpuidle", "state*")), key=_natural_key)
+    names = [fz_diag.read(os.path.join(state, "name")) for state in states]
+    names = [name for name in names if name]
+    ok = bool(driver) and driver != "none"
+    detail = "current_driver=%s states=%s" % (driver or "?", ", ".join(names) or "none")
+    return add("cpuidle", "cpuidle driver readable", PASS if ok else FAIL, detail)
+
+
+def thermal_zones(root=None):
+    root = root or THERMAL_ROOT
+    zones = []
+    for path in sorted(glob.glob(os.path.join(root, "thermal_zone*")), key=_natural_key):
+        if not os.path.isdir(path):
+            continue
+        zone_type = fz_diag.read(os.path.join(path, "type"), "?")
+        raw = fz_diag.read(os.path.join(path, "temp"))
+        try:
+            temp_mc = int(raw)
+        except ValueError:
+            temp_mc = None
+        trips = []
+        for trip in sorted(glob.glob(os.path.join(path, "trip_point_*_temp")), key=_natural_key):
+            value = fz_diag.read(trip)
+            if value:
+                trips.append(value)
+        zones.append({"zone": os.path.basename(path), "type": zone_type,
+                      "temp_mc": temp_mc, "trips": trips})
+    return zones
+
+
+def is_cpu_zone(zone_type):
+    return zone_type.lower().startswith("cpu")
+
+
+def cpu_readings(zones):
+    """The CPU/cpuss zones with a believable temperature: only these count toward the 20 required."""
+    return [zone for zone in zones
+            if zone["temp_mc"] is not None and is_cpu_zone(zone["type"])
+            and MIN_VALID_MC <= zone["temp_mc"] < MAX_VALID_MC]
+
+
+def is_pmic_zone(zone_type):
+    low = zone_type.lower()
+    return any(low.startswith(prefix) for prefix in ("pm8550", "pmc8380", "pm8010"))
+
+
+def is_aoss_mem_video_zone(zone_type):
+    low = zone_type.lower()
+    return any(word in low for word in ("aoss", "mem", "video"))
+
+
+def check_thermal(root=None):
+    zones = thermal_zones(root)
+    valid = [z for z in zones if z["temp_mc"] is not None]
+    cpu = cpu_readings(valid)
+    pmic = [z for z in valid if is_pmic_zone(z["type"])]
+    aoss = [z for z in valid if is_aoss_mem_video_zone(z["type"])]
+    if zones:
+        listing = ", ".join("%s=%s%s" % (z["type"],
+                                         "?" if z["temp_mc"] is None else "%.1fC" % (z["temp_mc"] / 1000.0),
+                                         " trips=" + ",".join(z["trips"]) if z["trips"] else "")
+                            for z in zones)
+        add("thermal-zones", "Every thermal zone read (read-only)", INFO, listing)
+    if not zones:
+        return add("thermal", "20 CPU/cpuss thermal zones readable", FAIL, "no thermal zones")
+    if len(cpu) < REQUIRED_CPU_ZONES:
+        return add("thermal", "20 CPU/cpuss thermal zones readable", FAIL,
+                   "%d of %d required CPU/cpuss zones have a valid temperature; %d zones total (%d expected)"
+                   % (len(cpu), REQUIRED_CPU_ZONES, len(valid), EXPECTED_ALL_ZONES))
+    hottest = max(cpu, key=lambda z: z["temp_mc"])
+    detail = ("%d CPU/cpuss zones readable (20 required); %d active zones (%d expected when every sensor validates); "
+              "PMIC %d, AOSS/mem/video %d; hottest CPU %s %.1f C"
+              % (len(cpu), len(valid), EXPECTED_ALL_ZONES, len(pmic), len(aoss),
+                 hottest["type"], hottest["temp_mc"] / 1000.0))
+    return add("thermal", "20 CPU/cpuss thermal zones readable", PASS, detail)
+
+
+MAX_IDENTICAL_COOLING = 3
+
+
+def cooling_devices(root=None):
+    root = root or THERMAL_ROOT
+    devices = []
+    for path in sorted(glob.glob(os.path.join(root, "cooling_device*")), key=_natural_key):
+        if not os.path.isdir(path):
+            continue
+        devices.append({"device": os.path.basename(path),
+                        "type": fz_diag.read(os.path.join(path, "type")),
+                        "cur": fz_diag.read(os.path.join(path, "cur_state")),
+                        "max": fz_diag.read(os.path.join(path, "max_state"))})
+    return devices
+
+
+def cooling_bindings(root=None):
+    """Thermal zones with cdev* links, named by link and by the cooling device they point at."""
+    root = root or THERMAL_ROOT
+    bindings = {}
+    for zone in sorted(glob.glob(os.path.join(root, "thermal_zone*")), key=_natural_key):
+        if not os.path.isdir(zone):
+            continue
+        links = sorted(glob.glob(os.path.join(zone, "cdev*")), key=_natural_key)
+        if not links:
+            continue
+        names = []
+        for link in links:
+            name = os.path.basename(link)
+            target = os.path.basename(os.path.realpath(link))
+            names.append(name if target == name else "%s->%s" % (name, target))
+        bindings[os.path.basename(zone)] = names
+    return bindings
+
+
+def _cooling_state(value):
+    return value if value.isdigit() else None
+
+
+def cooling_rows(devices):
+    groups, order = {}, []
+    for device in devices:
+        key = (device["type"] or "unreadable", _cooling_state(device["cur"]), _cooling_state(device["max"]))
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(device["device"])
+    rows = []
+    for key in order:
+        zone_type, cur, maximum = key
+        cur_text = "unreadable" if cur is None else cur
+        max_text = "unreadable" if maximum is None else maximum
+        names = groups[key]
+        if len(names) > MAX_IDENTICAL_COOLING:
+            rows.append("%d x type=%s cur=%s max=%s (%s..%s)"
+                        % (len(names), zone_type, cur_text, max_text, names[0], names[-1]))
+        else:
+            for name in names:
+                rows.append("%s type=%s cur=%s max=%s" % (name, zone_type, cur_text, max_text))
+    return rows
+
+
+def check_cooling(root=None):
+    root = root or THERMAL_ROOT
+    devices = cooling_devices(root)
+    bindings = cooling_bindings(root)
+    if bindings:
+        binding_text = "zone bindings: " + ", ".join(
+            "%s=%s" % (zone, ",".join(links))
+            for zone, links in sorted(bindings.items(), key=lambda item: _natural_key(item[0])))
+    else:
+        binding_text = "zone bindings: none"
+    if not devices:
+        return add("cooling", "Cooling devices and zone bindings (read-only)", INFO,
+                   "no cooling_device* under %s (not yet known what this laptop exposes); %s"
+                   % (root, binding_text))
+    readable = all(device["type"] and _cooling_state(device["cur"]) is not None
+                   and _cooling_state(device["max"]) is not None for device in devices)
+    detail = "devices: " + "; ".join(cooling_rows(devices)) + " | " + binding_text
+    return add("cooling", "Cooling devices and zone bindings (read-only)",
+               PASS if readable else INFO, detail)
+
+
+def _disk_ro(name, block_root=None, dev_root=None):
+    block_root = block_root or BLOCK_ROOT
+    raw = fz_diag.read(os.path.join(block_root, name, "ro"))
+    if raw in ("0", "1"):
+        return int(raw)
+    device = os.path.join(dev_root or DEV_ROOT, name)
+    rc, out = fz_diag.run(["blockdev", "--getro", device], 10)
+    if rc != 0:
+        rc, out = fz_diag.run(["sudo", "-n", "blockdev", "--getro", device], 10)
+    if rc == 0 and out.strip() in ("0", "1"):
+        return int(out.strip())
+    return None
+
+
+def check_disk(block_root=None, dev_root=None, required=False):
+    root = block_root or BLOCK_ROOT
+    names = [os.path.basename(path) for path in sorted(glob.glob(os.path.join(root, "nvme*")), key=_natural_key)
+             if os.path.isdir(path) or os.path.islink(path)]
+    if not names:
+        names = [os.path.basename(path) for path in sorted(glob.glob(os.path.join(dev_root or DEV_ROOT, "nvme*")),
+                                                             key=_natural_key)
+                 if NVME_BLOCK_NAME.match(os.path.basename(path))]
+    if not names:
+        if required:
+            return add("disk", "Internal NVMe disk and partitions are read-only", FAIL,
+                       "no NVMe block device (required on this machine)")
+        return add("disk", "Internal NVMe disk and partitions are read-only", SKIP, "no NVMe block device")
+    rows, ok = [], True
+    for name in names:
+        value = _disk_ro(name, root, dev_root)
+        rows.append("%s=%s" % (name, {1: "ro", 0: "rw"}.get(value, "unknown")))
+        ok = ok and value == 1
+    return add("disk", "Internal NVMe disk and partitions are read-only", PASS if ok else FAIL,
+               ", ".join(rows))
+
+
+def disk_required(expect_disk=False):
+    return bool(expect_disk) or "83N3" in fz_diag.board_name().upper()
+
+
+def _worker_count():
+    env = os.environ.get("FZ_POWERCHECK_WORKERS", "")
+    if env.isdigit() and int(env) > 0:
+        return int(env)
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        return max(1, os.cpu_count() or 1)
+
+
+def busy_worker(stop, parent_pid=None):
+    """One worker: keep the CPU busy until the parent sets the stop event (or dies)."""
+    parent = os.getppid() if parent_pid is None else parent_pid
+    try:
+        import ctypes
+        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+    except Exception:  # noqa: BLE001 - best effort; explicit cleanup still runs
+        pass
+    if os.getppid() != parent:
+        return
+    value = 1
+    while not stop.is_set():
+        for _ in range(50000):
+            value = (value * 1664525 + 1013904223) & 0xFFFFFFFF
+
+
+def start_workers(count, worker=None):
+    methods = multiprocessing.get_all_start_methods()
+    context = multiprocessing.get_context("fork" if "fork" in methods else methods[0])
+    stop = context.Event()
+    workers = []
+    try:
+        for index in range(count):
+            if worker is None:
+                target, args = busy_worker, (stop, os.getpid())
+            else:
+                target, args = worker, (stop,)
+            proc = context.Process(target=target, args=args, daemon=True,
+                                   name="fz-powercheck-load-%d" % index)
+            proc.start()
+            workers.append(proc)
+    except BaseException:
+        stop_workers(stop, workers)
+        raise
+    return stop, workers
+
+
+def stop_workers(stop, workers, grace=2.0):
+    """Stop every worker and return the pids that could not be stopped."""
+    if stop is not None:
+        stop.set()
+    deadline = time.monotonic() + grace
+    for proc in workers:
+        proc.join(max(0.0, deadline - time.monotonic()))
+    for proc in workers:
+        if proc.is_alive():
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+    for proc in workers:
+        proc.join(1.0)
+    left = []
+    for proc in workers:
+        if proc.is_alive():
+            try:
+                proc.kill()
+            except (AttributeError, OSError):
+                try:
+                    os.kill(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            proc.join(1.0)
+        if proc.is_alive():
+            left.append(proc.pid)
+    return left
+
+
+class LoadStop(Exception):
+    """A signal that must stop the load and still write the report."""
+
+
+def run_load(minutes=DEFAULT_MINUTES, abort_c=DEFAULT_ABORT_C, thermal_root=None, workers=None,
+             interval=SAMPLE_SECONDS, results=None):
+    """Run the opt-in all-core load and add one `load` result. Returns the recorded details."""
+    results = RESULTS if results is None else results
+    abort_c = min(float(abort_c), MAX_ABORT_C)
+    abort_mc = int(round(abort_c * 1000))
+    root = thermal_root or THERMAL_ROOT
+    zones = thermal_zones(root)
+    cpu = cpu_readings(zones)
+    if len(cpu) < REQUIRED_CPU_ZONES:
+        detail = ("%d of %d required CPU/cpuss zones readable: the load was not started"
+                  % (len(cpu), REQUIRED_CPU_ZONES))
+        fz_diag.add(results, "load", "Opt-in CPU load below %.1f C" % abort_c, FAIL, detail, source="fz-powercheck-load")
+        return {"minutes": minutes, "abort_c": abort_c, "samples": 0, "workers": 0,
+                "stopped": detail, "max_c": None, "per_zone": []}
+    count = workers or _worker_count()
+    stop = None
+    procs = []
+    per_zone = {}
+    samples = 0
+    hottest_mc = None
+    hottest_zone = None
+    stopped = "completed"
+    leftover = []
+    deadline = time.monotonic() + float(minutes) * 60.0
+    try:
+        stop, procs = start_workers(count)
+        while True:
+            snapshot = thermal_zones(root)
+            valid = [zone for zone in snapshot if zone["temp_mc"] is not None]
+            cpu_valid = cpu_readings(valid)
+            if len(cpu_valid) < REQUIRED_CPU_ZONES:
+                stopped = ("error: %d of %d required CPU/cpuss zones readable during load"
+                           % (len(cpu_valid), REQUIRED_CPU_ZONES))
+                break
+            samples += 1
+            for zone in valid:
+                entry = per_zone.setdefault(zone["zone"], {"zone": zone["zone"], "type": zone["type"],
+                                                           "min_mc": zone["temp_mc"], "max_mc": zone["temp_mc"],
+                                                           "last_mc": zone["temp_mc"], "samples": 0})
+                entry["min_mc"] = min(entry["min_mc"], zone["temp_mc"])
+                entry["max_mc"] = max(entry["max_mc"], zone["temp_mc"])
+                entry["last_mc"] = zone["temp_mc"]
+                entry["samples"] += 1
+                if hottest_mc is None or zone["temp_mc"] > hottest_mc:
+                    hottest_mc = zone["temp_mc"]
+                    hottest_zone = zone
+            if hottest_mc is not None and hottest_mc >= abort_mc:
+                stopped = "abort at or above %.1f C" % abort_c
+                break
+            dead = [proc.pid for proc in procs if not proc.is_alive()]
+            if dead:
+                stopped = "error: worker exited (pid %s)" % ", ".join(str(pid) for pid in dead)
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(interval, remaining))
+    except KeyboardInterrupt:
+        stopped = "interrupted (Ctrl-C)"
+    except LoadStop as exc:
+        stopped = "interrupted (%s)" % exc
+    except BaseException as exc:  # noqa: BLE001 - every error must still stop the workers
+        stopped = "error: %s" % exc
+    finally:
+        leftover = stop_workers(stop, procs)
+
+    max_c = None if hottest_mc is None else hottest_mc / 1000.0
+    max_zone = "%s %s" % (hottest_zone["zone"], hottest_zone["type"]) if hottest_zone else "none"
+    ok = stopped == "completed"
+    if leftover:
+        ok = False
+        stopped += "; workers still alive: %s" % ", ".join(str(pid) for pid in leftover)
+    detail = ("%d worker(s), %d sample(s) in %.2f min; abort %.1f C; max %s at %s; stopped: %s"
+              % (count, samples, float(minutes), abort_c,
+                 "?" if max_c is None else "%.1f C" % max_c, max_zone, stopped))
+    fz_diag.add(results, "load", "Opt-in CPU load below %.1f C" % abort_c,
+                 PASS if ok else FAIL, detail, source="fz-powercheck-load")
+    return {"minutes": float(minutes), "abort_c": float(abort_c), "samples": samples, "workers": count,
+            "max_c": max_c, "max_zone": max_zone, "stopped": stopped,
+            "per_zone": sorted(per_zone.values(), key=lambda item: item["zone"])}
+
+
+def _select(args, flags):
+    any_flag = any(getattr(args, name) for name in flags)
+    if not any_flag and not args.load:
+        return {name: True for name in flags}
+    return {name: bool(getattr(args, name)) for name in flags}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Read-only FroodzOS power, CPU, thermal and disk checks.")
+    parser.add_argument("--battery", action="store_true", help="check the battery")
+    parser.add_argument("--ac", action="store_true", help="check the AC/USB-C power supply")
+    parser.add_argument("--cpu", action="store_true", help="check cpufreq and cpuidle")
+    parser.add_argument("--thermal", action="store_true", help="check every thermal zone")
+    parser.add_argument("--disk", action="store_true", help="check the internal NVMe read-only flags")
+    parser.add_argument("--expect-disk", action="store_true",
+                        help="fail when no NVMe block device is present (automatic on the 83N3)")
+    parser.add_argument("--load", action="store_true", help="opt in to the all-core CPU busy loop")
+    parser.add_argument("--minutes", type=float, default=DEFAULT_MINUTES, help="load duration in minutes (default 10)")
+    parser.add_argument("--abort-c", type=float, default=DEFAULT_ABORT_C, help="stop/fail at this temperature (default 95)")
+    parser.add_argument("--workers", type=int, default=0, help=argparse.SUPPRESS)
+    parser.add_argument("--allow-desktop-stop", action="store_true",
+                        help="start the load even inside the desktop, whose 80 C safety stop then closes the session")
+    parser.add_argument("--report-dir", default="", help="write the report here (default: boot Logs folder and persistence)")
+    parser.add_argument("--no-report", action="store_true", help="print only; write no report")
+    args = parser.parse_args(argv)
+    if args.minutes <= 0:
+        parser.error("--minutes must be greater than zero")
+    if args.abort_c <= 0:
+        parser.error("--abort-c must be greater than zero")
+    if args.abort_c > MAX_ABORT_C:
+        print("fz-powercheck: --abort-c clamped to %.1f C" % MAX_ABORT_C, flush=True)
+        args.abort_c = MAX_ABORT_C
+
+    started = time.time()
+    selected = _select(args, ("battery", "ac", "cpu", "thermal", "disk"))
+    print("fz-powercheck: read-only power/CPU/thermal/disk checks%s\n"
+          % (" (load opted in)" if args.load else ""), flush=True)
+    if selected["battery"]:
+        check_battery()
+    if selected["ac"]:
+        check_ac()
+    if selected["cpu"]:
+        check_cpufreq()
+        check_cpuidle()
+    if selected["thermal"]:
+        check_thermal()
+        check_cooling()
+    if selected["disk"]:
+        check_disk(required=disk_required(args.expect_disk))
+    load_info = None
+    if args.load:
+        power = next((item for item in RESULTS if item["id"] == "ac"), None) or check_ac()
+        if not args.allow_desktop_stop and fz_diag.desktop_thermal_stop_active():
+            add("load", "Opt-in CPU load below %.1f C" % args.abort_c, FAIL,
+                "not started: %s; run it from the text-console boot entry (or add --allow-desktop-stop)"
+                % fz_diag.DESKTOP_STOP_TEXT, source="fz-powercheck-load")
+        elif power["status"] == PASS:
+            load_info = run_load(args.minutes, args.abort_c, workers=args.workers or None)
+        else:
+            add("load", "Opt-in CPU load below %.1f C" % args.abort_c, FAIL,
+                "not started: external power is not online", source="fz-powercheck-load")
+    value, counts = fz_diag.verdict(RESULTS)
+    written = []
+    if not args.no_report:
+        dirs = fz_diag.report_dirs(args.report_dir, create=not args.report_dir)
+        written = fz_diag.write_reports("fz-powercheck", RESULTS, dirs, started,
+                                        extra={"load": load_info} if load_info is not None else None)
+        if not written:
+            print("WARNING: no report destination (no stick Logs folder and no --report-dir)", flush=True)
+    print("\nPowercheck verdict: %s (%s)" % (value, ", ".join("%s %d" % (k, n) for k, n in counts.items())))
+    if written:
+        print("Report: " + ", ".join(written))
+    if load_info and "interrupted" in str(load_info.get("stopped", "")):
+        return 130
+    return 1 if value == "FAIL" else 0
+
+
+def _raise_load_stop(signum, _frame):
+    raise LoadStop("signal %d" % signum)
+
+
+def _report_override(argv):
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--report-dir", default="")
+    known, _ = parser.parse_known_args(argv)
+    return known.report_dir
+
+
+def _write_stop_report(started, override):
+    try:
+        dirs = fz_diag.report_dirs(override, create=not override)
+        fz_diag.write_reports("fz-powercheck", RESULTS, dirs, started)
+    except Exception:  # noqa: BLE001 - a failed stop report must not hide the stop
+        pass
+
+
+def run(argv=None):
+    started = time.time()
+    override = _report_override(argv)
+    for signame in ("SIGTERM", "SIGHUP"):
+        signum = getattr(signal, signame, None)
+        if signum is not None:
+            try:
+                signal.signal(signum, _raise_load_stop)
+            except (ValueError, OSError):
+                pass
+    try:
+        return main(argv)
+    except KeyboardInterrupt:
+        fz_diag.add(RESULTS, "interrupt", "fz-powercheck interrupted", FAIL, "interrupted (Ctrl-C)")
+        _write_stop_report(started, override)
+        return 130
+    except LoadStop as exc:
+        fz_diag.add(RESULTS, "interrupt", "fz-powercheck interrupted", FAIL, "interrupted (%s)" % exc)
+        _write_stop_report(started, override)
+        return 130
+    except Exception:  # noqa: BLE001 - a crash must still leave a FAIL report
+        tb = traceback.format_exc()
+        print(tb, file=sys.stderr, flush=True)
+        fz_diag.add(RESULTS, "crash", "fz-powercheck stopped on an internal error", FAIL,
+                    tb.strip().splitlines()[-1])
+        _write_stop_report(started, override)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(run())

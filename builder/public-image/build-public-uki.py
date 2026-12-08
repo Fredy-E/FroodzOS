@@ -10,7 +10,15 @@ Outputs: froodzos-maverick-tp.efi (touchpad device tree) and froodzos-maverick-b
 import hashlib, importlib.util, json, lzma, os, re, shutil, subprocess, sys, fcntl
 from pathlib import Path
 
+try:
+    from initramfs_edit import add_or_replace, read_file
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from initramfs_edit import add_or_replace, read_file
+
 D = Path('/mnt/d/FroodzOS-ARM64'); C = D / 'maverick-dev-candidate-20261110'
+DISK_RO_NAME = 'etc/udev/rules.d/90-froodzos-internal-ro.rules'
+DISK_RO_RULE = Path(__file__).resolve().parent / 'rootfs-overlay' / DISK_RO_NAME
 spec = importlib.util.spec_from_file_location('dt27uki', D / 'development/dt27-wifi/testing/boot-failure/build-dt27-wifi-uki.py')
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 BASE = C / 'input/kestrel-live-dt27-wifi.efi'; BASE_SHA = '4fb18edfb4ae2f2727658b5c94f43a3ccee78dd33d8e952a1b11a656ddd90867'
@@ -91,6 +99,8 @@ def build():
     assert main_xz[:6] == b'\xfd7zXZ\x00', 'main initramfs is not xz'
     main = lzma.decompress(main_xz)
     new_main, dropped = filter_main(main)
+    rule = DISK_RO_RULE.read_bytes()
+    new_main = add_or_replace(new_main, DISK_RO_NAME, rule)
     new_xz = lzma.compress(new_main, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC32, preset=9 | lzma.PRESET_EXTREME)
     new_initrd = head + new_xz
     # sanity: re-read the new archive
@@ -98,6 +108,12 @@ def build():
     names = [c[0].rstrip('/') for c in chk]
     assert not any(n.startswith('usr/lib/firmware/updates') for n in names)
     assert not any(n in drop for n in names if n != 'TRAILER!!!')
+    # The early rule needs the live-root blockdev in the initramfs. The pinned
+    # candidate has it; fail closed instead of shipping a rule that cannot run.
+    assert DISK_RO_NAME in names, 'early disk read-only rule missing from the initramfs'
+    assert 'usr/bin/blockdev' in names, 'early disk read-only rule has no /usr/bin/blockdev'
+    assert read_file(lzma.decompress(new_xz), DISK_RO_NAME) == rule, 'early disk read-only rule changed'
+    nvme_module = next((n for n in names if Path(n).name.startswith('nvme.ko')), None)
     (WORK / 'initrd.new').write_bytes(new_initrd)
     for name in ('.linux', '.osrel', '.cmdline', '.hwids', '.sbat'):
         m.exclusive(WORK / (name[1:] + '.input'), old[name])
@@ -125,7 +141,14 @@ def build():
                               'header_retained': oldhdr == newhdr}
     report = {'initrd_old_bytes': len(blob), 'initrd_new_bytes': len(new_initrd), 'entries_dropped': len(dropped),
               'dropped_updates': sum(1 for n in dropped if n.startswith('usr/lib/firmware/updates')),
-              'dropped_sample': dropped[:6], 'ukis': results, 'base_uki_sha256': BASE_SHA, 'tp_source_sha256': TP1_SHA}
+              'dropped_sample': dropped[:6], 'disk_ro_rule': DISK_RO_NAME,
+              'disk_ro_rule_sha256': hashlib.sha256(rule).hexdigest(),
+              'disk_ro_rule_nvme_module': nvme_module,
+              'disk_ro_rule_inert_in_initramfs': nvme_module is None,
+              'disk_ro_rule_note': ('the pinned public initramfs has no nvme.ko, so this injected rule is inert there; '
+                                    'the public image protects the internal disk with fz-internal-disk-ro.service '
+                                    'installed by build-root.sh'),
+              'ukis': results, 'base_uki_sha256': BASE_SHA, 'tp_source_sha256': TP1_SHA}
     (OUT / 'build-public-uki.json').write_text(json.dumps(report, indent=2))
     print(json.dumps(report, indent=2))
 

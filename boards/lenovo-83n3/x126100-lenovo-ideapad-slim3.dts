@@ -314,6 +314,8 @@
 				"VA DMIC1", "MIC BIAS3",
 				"VA DMIC0", "VA MIC BIAS1",
 				"VA DMIC1", "VA MIC BIAS1",
+				"VA DMIC0", "vdd-micb",
+				"VA DMIC1", "vdd-micb",
 				"TX SWR_INPUT1", "ADC2_OUTPUT";
 
 		displayport-0-dai-link {

@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-04-autorun - start the 0.4 one-boot test by itself when it was requested from Windows.
+
+fz-04-autorun.service runs this once per boot.  It does nothing unless BOTH are true:
+  * the kernel was started with  fz_test_autorun=1  (only the two test menu entries carry it), and
+  * the stick holds  FroodzOS-autorun/request.json  (written by tools/fz-stick-test.ps1 on Windows).
+
+The request is moved to FroodzOS-autorun/done/ BEFORE anything starts, so it can never run twice; if it cannot
+be moved (a read-only stick) nothing starts.  Then it runs  fz-04-all --auto  with the requested ending:
+power off, restart into Windows (through the stick's menu), or stay on.
+
+    fz-04-autorun --check     show whether a request is pending and whether it is valid; changes nothing
+
+The request is a small JSON file:
+    {"version": 1, "id": "20261207T100000Z", "created_epoch": 1796637600, "load": false, "minutes": 10,
+     "then": "windows", "rearm": true}
+
+"rearm" (optional, default false) lets fz-04-all set the firmware's one-time start once more before its restart in the
+middle of the test (--rearm-bootnext); the tool on Windows sets it because its one-time start is used up by the first
+boot.  Only the stick's own one-shot firmware entry is ever armed (see fz_diag.arm_one_shot_restart).
+"""
+import argparse
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "lib", "fz-diag")))
+import fz_diag  # noqa: E402
+
+TOOL = "fz-04-autorun"
+REQUEST_VERSION = 1
+ALLOWED_KEYS = frozenset(("version", "id", "created_epoch", "load", "minutes", "then", "rearm"))
+MAX_REQUEST_AGE_S = 12 * 3600    # by the clock; the laptop clock can be a few hours off before the network sets it
+THEN_CHOICES = ("poweroff", "windows", "stay")
+ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
+MIN_MINUTES, MAX_MINUTES = 1.0, 60.0
+
+
+def autorun_dir():
+    return os.path.join(fz_diag.BOOTMNT, "FroodzOS-autorun")
+
+
+def request_path():
+    return os.path.join(autorun_dir(), "request.json")
+
+
+def all_tool():
+    return os.environ.get("FZ_04_ALL_TOOL") or fz_diag.tool_path("fz-04-all", HERE)
+
+
+def is_root():
+    return os.geteuid() == 0
+
+
+def validate(raw, now=None):
+    """(request, reason): the cleaned request, or None and why it is refused."""
+    now = time.time() if now is None else now
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        return None, "not valid JSON (%s)" % exc
+    if not isinstance(data, dict):
+        return None, "not a JSON object"
+    unknown = sorted(set(data) - ALLOWED_KEYS)
+    if unknown:
+        return None, "unknown field(s): %s" % ", ".join(repr(name)[:24] for name in unknown[:4])
+    version = data.get("version")
+    if type(version) is not int or version != REQUEST_VERSION:
+        return None, "unknown version %r" % (version,)
+    ident = data.get("id")
+    if not isinstance(ident, str) or not ID_RE.match(ident):
+        return None, "missing or unsafe id"
+    then = data.get("then", "poweroff")
+    if then not in THEN_CHOICES:
+        return None, "unknown ending %r" % (then,)
+    load = data.get("load", False)
+    if not isinstance(load, bool):
+        return None, "load must be true or false"
+    minutes = data.get("minutes", 10)
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or not MIN_MINUTES <= minutes <= MAX_MINUTES:
+        return None, "minutes must be a number from %g to %g" % (MIN_MINUTES, MAX_MINUTES)
+    rearm = data.get("rearm", False)
+    if not isinstance(rearm, bool):
+        return None, "rearm must be true or false"
+    created = data.get("created_epoch")
+    if created is None:
+        return None, "created_epoch is missing (the age of the request cannot be checked)"
+    if isinstance(created, bool) or not isinstance(created, (int, float)) or not math.isfinite(created):
+        return None, "created_epoch must be a number"
+    if abs(now - created) > MAX_REQUEST_AGE_S:
+        return None, "the request is more than %d hours away from the clock; it is stale" % (MAX_REQUEST_AGE_S // 3600)
+    return {"id": ident, "then": then, "load": load, "minutes": float(minutes), "rearm": rearm}, ""
+
+
+def archive(request_id, outcome):
+    """Move the request out of the way (atomic rename on the same stick); returns (ok, why)."""
+    src = request_path()
+    done = os.path.join(autorun_dir(), "done")
+    safe = request_id if request_id and ID_RE.match(request_id) else "invalid-" + fz_diag.utc_stamp()
+    dst = os.path.join(done, "%s-%s.json" % (safe, fz_diag.utc_stamp()))
+    try:
+        os.makedirs(done, exist_ok=True)
+        os.replace(src, dst)
+    except OSError as exc:
+        return False, "cannot move the request out of the way (%s)" % exc
+    try:  # best effort: record what happened to it
+        with open(dst, encoding="utf-8") as fh:
+            body = json.load(fh)
+        if isinstance(body, dict):
+            body["outcome"] = outcome
+            body["boot_id"] = fz_diag.boot_id()
+            with open(dst, "w", encoding="utf-8") as fh:
+                json.dump(body, fh, indent=1, sort_keys=True)
+                fh.flush()
+                os.fsync(fh.fileno())
+    except (OSError, ValueError):
+        pass
+    return True, ""
+
+
+def read_request():
+    try:
+        with open(request_path(), encoding="utf-8") as fh:
+            return fh.read(), ""
+    except FileNotFoundError:
+        return None, "no request"
+    except OSError as exc:
+        return None, "cannot read the request: %s" % exc
+
+
+def check():
+    raw, why = read_request()
+    if raw is None:
+        print("fz-04-autorun: %s pending." % ("no request" if why == "no request" else "no request (%s)" % why))
+        return 0
+    request, why = validate(raw)
+    if request is None:
+        print("fz-04-autorun: a request is on the stick but would be refused: %s." % why)
+        return 0
+    print("fz-04-autorun: a request is pending: id %s, %sload%s, then %s%s."
+          % (request["id"], "" if request["load"] else "no ", " (%g min)" % request["minutes"] if request["load"] else "",
+             request["then"], ", one-time start set again before the restart" if request["rearm"] else ""))
+    return 0
+
+
+def run():
+    if not is_root():
+        print("fz-04-autorun: run as root (it is started by fz-04-autorun.service).", file=sys.stderr)
+        return 2
+    raw, why = read_request()
+    if raw is None:
+        print("fz-04-autorun: nothing to do (%s)." % why, flush=True)
+        return 0
+    request, why = validate(raw)
+    if request is None:
+        archive(None, "refused: " + why)
+        print("fz-04-autorun: the request was refused and set aside: %s." % why, flush=True)
+        return 1
+    ok, why = archive(request["id"], "started")
+    if not ok:
+        print("fz-04-autorun: not starting: %s." % why, flush=True)
+        return 1
+    argv = [all_tool(), "--auto", "--then", request["then"]]
+    if request["load"]:
+        argv += ["--load", "--minutes", "%g" % request["minutes"]]
+    if request["rearm"]:
+        argv.append("--rearm-bootnext")
+    print("fz-04-autorun: request %s accepted; starting %s" % (request["id"], " ".join(argv)), flush=True)
+    return subprocess.call(argv)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Start the 0.4 one-boot test when Windows requested it.")
+    parser.add_argument("--check", action="store_true", help="show a pending request and whether it is valid")
+    args = parser.parse_args(argv)
+    return check() if args.check else run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
