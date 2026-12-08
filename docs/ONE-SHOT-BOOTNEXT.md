@@ -19,6 +19,28 @@ tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Load] [-Minutes N]
 
 Details of each part: [DIAGNOSTICS-0.4.md](DIAGNOSTICS-0.4.md#hands-off-from-windows-and-back-fz-04-autorun-toolsfz-stick-testps1).
 
+## The 0.4 self-test entry on the release menu
+
+The release menu (`builder/public-image/make-menu-release.py`) now carries the entries the 0.4 self-test needs, so
+the exact release image can be tested from its own menu instead of a hand-made test menu:
+
+- `FroodzOS - 0.4 self-test (restarts once)` (id `fz_selftest`): the desktop kernel line with `cow_spacesize=3G`
+  and `fz_sound=1 fz_persist=1 fz_test_autorun=1`. Only a boot with `fz_test_autorun=1` lets `fz-04-autorun` act on
+  a request, so a normal start of the release image does not run the test.
+- `Windows (internal disk)` (id `fz_windows`): the same chain-load entry as the stick menu.
+
+The top of the menu also reads the one-shot `next_entry` from `boot/grub/grubenv` (`insmod loadenv`,
+`load_env next_entry`): a non-empty value becomes the default for one start (timeout 3 s) and is cleared again.
+
+When the stick's menu has `--id fz_selftest`, `tools/fz-stick-test.ps1 Run`/`OneShot` writes
+`next_entry=fz_selftest` when it arms the test, so the first boot after the firmware's one-time start opens the
+self-test entry instead of entry 0. A menu without that id (older test menus) behaves as before: the value is only
+cleared. `Cancel` clears it in both cases, and `Status` shows the value and whether the entry exists.
+
+**Planned, not in this change:** before the restart in the middle, the stick's `fz-04-all` will set
+`next_entry=fz_selftest` itself, so the second boot also opens the self-test entry. Until then a middle restart on a
+release menu lands on the menu default (entry 0, the plain desktop, without `fz_test_autorun=1`).
+
 ## Why it is safe to try
 
 - The firmware boot order, timeout and default are never written. The one extra firmware entry is not added to the display
