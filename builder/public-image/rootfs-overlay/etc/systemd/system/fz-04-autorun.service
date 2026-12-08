@@ -1,0 +1,18 @@
+[Unit]
+Description=FroodzOS 0.4 test: start the one-boot test that Windows requested (once)
+# Runs only on the test menu entries (fz_test_autorun=1) and only when the stick holds a request.
+ConditionKernelCommandLine=fz_test_autorun=1
+ConditionKernelCommandLine=fz_persist=1
+ConditionPathExists=/run/archiso/bootmnt/FroodzOS-autorun/request.json
+After=fz-persist.service fz-smartlog.service NetworkManager.service systemd-user-sessions.service
+Wants=fz-persist.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/fz-04-autorun
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

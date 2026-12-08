@@ -1,0 +1,279 @@
+<#
+.SYNOPSIS
+  One-Shot BootNext: start the FroodzOS 0.4 one-boot test on the test stick from Windows, hands-off, and come back to Windows.
+
+.DESCRIPTION
+  One-Shot BootNext means: start another system exactly ONCE (the firmware's BootNext on the way in, the stick menu's
+  one-shot next_entry on the way back), never changing the normal boot order.
+  The whole thing in one command:   OneShot -Yes -Then windows -Restart   (Setup + Run; the launcher
+  'One-Shot BootNext.cmd' on the stick asks for confirmation and then runs exactly this).
+
+  What it automates (nothing else):
+    1. Setup   creates ONE firmware boot entry named 'FroodzOS test stick (one-shot)' that points at the stick's
+               \EFI\BOOT\BOOTAA64.EFI. It is not added to the normal boot order. Needs -Yes.
+    2. Run     writes a request file on the stick, clears the stick's one-shot menu setting, and tells the firmware
+               to start that entry ONCE on the next restart (BootNext / bootsequence). Needs -Yes.
+               The stick then runs fz-04-all by itself (fz-04-autorun) and, with -Then windows, restarts into this
+               Windows when it is done. The firmware uses up the one-time start at the first boot, so the request also
+               allows the stick to set the one-time start once more (BootNext, for this entry only) before the restart
+               in the middle of the test; -NoRearm leaves that out (the test then does not restart in the middle).
+    3. Report  prints the one-boot summary the stick wrote.
+    4. Cancel  withdraws the request and the one-shot start.
+    5. Remove  deletes the firmware entry that Setup created (only that entry). Needs -Yes.
+    6. Status  shows all of the above; changes nothing.
+
+  Safety:
+    * The firmware's boot order is never changed. The one-shot start is consumed by the firmware at the next start,
+      so after a hung test and a forced power-off the next start is Windows again.
+    * Only the stick is written (a request file, the stick's grubenv). The internal disk and the Windows boot
+      configuration store are not touched; only the firmware boot entry above is created, and only by Setup.
+    * The stick must be exactly the test stick (label KESTREL_A64, Kingston DataTraveler 3.0 on USB, not dirty).
+    * It restarts the computer only with -Restart, after a delay you can cancel with:  shutdown /a
+
+  Needs an elevated PowerShell (bcdedit). Run from the repository folder, for example:
+      .\tools\fz-stick-test.ps1 Status
+      .\tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Load]   (Setup if needed + Run, in one go)
+      .\tools\fz-stick-test.ps1 Setup -Yes
+      .\tools\fz-stick-test.ps1 Run -Yes -Then windows -Restart
+      .\tools\fz-stick-test.ps1 Report
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Position = 0)]
+    [ValidateSet('Status', 'Setup', 'Run', 'OneShot', 'Cancel', 'Report', 'Remove')]
+    [string]$Action = 'Status',
+    [switch]$Yes,
+    [switch]$Load,
+    [ValidateRange(1, 60)]
+    [double]$Minutes = 10,
+    [ValidateSet('windows', 'poweroff', 'stay')]
+    [string]$Then = 'windows',
+    [switch]$Restart,
+    [switch]$NoRearm,
+    [ValidateRange(10, 600)]
+    [int]$Delay = 30
+)
+$ErrorActionPreference = 'Stop'
+$EntryName = 'FroodzOS test stick (one-shot)'
+$StickLabel = 'KESTREL_A64'
+$StickModel = 'Kingston DataTraveler 3.0'
+$EntryPath = '\EFI\BOOT\BOOTAA64.EFI'
+$GrubEnvSize = 1024
+$GrubEnvHeader = "# GRUB Environment Block`n"
+
+function Test-Admin {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    return (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Invoke-Bcdedit {
+    param([string[]]$Arguments)
+    $out = & bcdedit.exe @Arguments 2>&1
+    if ($LASTEXITCODE -ne 0) { throw ("bcdedit {0} failed: {1}" -f ($Arguments -join ' '), (($out | Out-String).Trim())) }
+    return ($out | Out-String)
+}
+
+function Get-TestStick {
+    $vols = @(Get-Volume | Where-Object { $_.FileSystemLabel -eq $StickLabel -and $_.DriveLetter })
+    if ($vols.Count -ne 1) { throw "Expected exactly one volume labelled $StickLabel, found $($vols.Count). Plug in the test stick only." }
+    $letter = [string]$vols[0].DriveLetter
+    $part = Get-Partition -DriveLetter $letter
+    $disk = Get-Disk -Number $part.DiskNumber
+    if ($disk.BusType -ne 'USB' -or $disk.FriendlyName -ne $StickModel) { throw "${letter}: is not the $StickModel test stick." }
+    $dirty = (& fsutil.exe dirty query "${letter}:" 2>&1 | Out-String)
+    if ($dirty -notmatch 'NOT Dirty') { throw "${letter}: is marked dirty; repair it first (chkdsk ${letter}: /f)." }
+    return [pscustomobject]@{ Letter = $letter; Root = "${letter}:\"; Disk = $disk.Number }
+}
+
+function Get-FirmwareEntries {
+    # the blocks of 'bcdedit /enum firmware' as objects: Id, Description
+    $text = Invoke-Bcdedit @('/enum', 'firmware')
+    $entries = @()
+    foreach ($block in ($text -split "(?:\r?\n){2,}")) {
+        $id = $null
+        $desc = $null
+        foreach ($line in ($block -split "\r?\n")) {
+            if ($line -match '^identifier\s+(\{.+\})\s*$') { $id = $Matches[1] }
+            if ($line -match '^description\s+(.+?)\s*$') { $desc = $Matches[1] }
+        }
+        if ($id) { $entries += [pscustomobject]@{ Id = $id; Description = $desc } }
+    }
+    return $entries
+}
+
+function Get-OurEntry {
+    $mine = @(Get-FirmwareEntries | Where-Object { $_.Description -eq $EntryName })
+    if ($mine.Count -gt 1) { throw "More than one firmware entry is named '$EntryName'; remove the extra ones by hand." }
+    if ($mine.Count -eq 1) { return $mine[0] }
+    return $null
+}
+
+function Read-GrubEnv {
+    param([string]$Path)
+    $vars = [ordered]@{}
+    if (-not (Test-Path -LiteralPath $Path)) { return $vars }
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -ne $GrubEnvSize) { return $vars }
+    $text = [Text.Encoding]::ASCII.GetString($bytes)
+    if (-not $text.StartsWith($GrubEnvHeader)) { return $vars }
+    foreach ($line in $text.Substring($GrubEnvHeader.Length).Split("`n")) {
+        $i = $line.IndexOf('=')
+        if ($i -gt 0 -and -not $line.StartsWith('#')) { $vars[$line.Substring(0, $i)] = $line.Substring($i + 1) }
+    }
+    return $vars
+}
+
+function Write-GrubEnv {
+    param([string]$Path, $Vars)
+    $body = ''
+    foreach ($key in $Vars.Keys) { $body += ("{0}={1}`n" -f $key, $Vars[$key]) }
+    $block = $GrubEnvHeader + $body
+    if ($block.Length -gt $GrubEnvSize) { throw 'grubenv variables do not fit one block' }
+    $block = $block + ('#' * ($GrubEnvSize - $block.Length))
+    [IO.File]::WriteAllBytes($Path, [Text.Encoding]::ASCII.GetBytes($block))
+}
+
+function Clear-NextEntry {
+    param($Stick)
+    $path = Join-Path $Stick.Root 'boot\grub\grubenv'
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    $vars = Read-GrubEnv $path
+    if ($vars.Contains('next_entry')) {
+        $vars.Remove('next_entry')
+        Write-GrubEnv $path $vars
+        Write-Output "Cleared the stick's one-shot menu setting."
+    }
+}
+
+function Assert-StickReady {
+    param($Stick)
+    $cfg = Join-Path $Stick.Root 'boot\grub\grub.cfg'
+    $text = Get-Content -LiteralPath $cfg -Raw
+    if ($text -notmatch '--id fz_windows') { throw "The stick's menu has no Windows entry (needs the r51 or newer test build)." }
+    if ($text -notmatch 'fz_test_autorun=1') { throw "The stick's test entries do not start the automatic test (needs the r51 or newer test build)." }
+}
+
+function Show-Status {
+    param($Stick, $Entry)
+    Write-Output ("Stick:           {0}: (disk {1}, {2}, not dirty)" -f $Stick.Letter, $Stick.Disk, $StickModel)
+    Write-Output ("Firmware entry:  {0}" -f $(if ($Entry) { $Entry.Id + '  ' + $Entry.Description } else { 'none (run: Setup -Yes)' }))
+    $order = (Invoke-Bcdedit @('/enum', '{fwbootmgr}')) -split "\r?\n" | Where-Object { $_ -match '^(displayorder|bootsequence)\s' }
+    foreach ($line in $order) { Write-Output ("Firmware boot:   {0}" -f ($line -replace '\s+', ' ')) }
+    $req = Join-Path $Stick.Root 'FroodzOS-autorun\request.json'
+    Write-Output ("Request on stick: {0}" -f $(if (Test-Path -LiteralPath $req) { (Get-Content -LiteralPath $req -Raw).Trim() -replace '\s+', ' ' } else { 'none' }))
+    $grubenv = Read-GrubEnv (Join-Path $Stick.Root 'boot\grub\grubenv')
+    Write-Output ("Stick next_entry: {0}" -f $(if ($grubenv.Contains('next_entry') -and $grubenv['next_entry']) { $grubenv['next_entry'] } else { 'none' }))
+    $cfg = Join-Path $Stick.Root 'boot\grub\grub.cfg'
+    $menu = Get-Content -LiteralPath $cfg -Raw
+    Write-Output ("Stick menu has the Windows entry: {0}; automatic test flag on the test entries: {1}" -f ($menu -match '--id fz_windows'), ($menu -match 'fz_test_autorun=1'))
+}
+
+function Invoke-Setup {
+    param($Stick)
+    if (Get-OurEntry) { Write-Output 'The firmware entry already exists; nothing to do.'; return }
+    $before = (Invoke-Bcdedit @('/enum', '{fwbootmgr}')) -split "\r?\n" | Where-Object { $_ -match '^displayorder\s' }
+    $copied = Invoke-Bcdedit @('/copy', '{bootmgr}', '/d', $EntryName)
+    if ($copied -notmatch '(\{[0-9a-fA-F-]{36}\})') { throw "Could not read the new entry's id from: $copied" }
+    $id = $Matches[1]
+    try {
+        Invoke-Bcdedit @('/set', $id, 'device', ("partition={0}:" -f $Stick.Letter)) | Out-Null
+        Invoke-Bcdedit @('/set', $id, 'path', $EntryPath) | Out-Null
+        # the new entry must never become part of the normal boot order
+        $order = (Invoke-Bcdedit @('/enum', '{fwbootmgr}')) -split "\r?\n" | Where-Object { $_ -match '^displayorder\s' }
+        if ($order -match [regex]::Escape($id)) { Invoke-Bcdedit @('/set', '{fwbootmgr}', 'displayorder', $id, '/remove') | Out-Null }
+    } catch {
+        # never leave a half-made entry behind: it would look like a good one next time
+        $why = $_.Exception.Message
+        try { Invoke-Bcdedit @('/delete', $id) | Out-Null } catch { $why += "  (and the new entry $id could not be removed again: remove it with  bcdedit /delete $id )" }
+        throw "Setup failed, the new entry was rolled back: $why"
+    }
+    Write-Output "Created firmware entry $id ('$EntryName') -> ${EntryPath} on $($Stick.Letter):"
+    $detail = ((Invoke-Bcdedit @('/enum', $id)) -split "\r?\n" | Where-Object { $_ -match '^(device|path|description)\s' }) -replace '\s+', ' '
+    foreach ($line in $detail) { Write-Output ("  {0}" -f $line) }
+    Write-Output ("Boot order before: {0}" -f ($before -replace '\s+', ' '))
+    $after = (Invoke-Bcdedit @('/enum', '{fwbootmgr}')) -split "\r?\n" | Where-Object { $_ -match '^displayorder\s' }
+    Write-Output ("Boot order after:  {0}" -f ($after -replace '\s+', ' '))
+}
+
+function Invoke-Run {
+    param($Stick)
+    Assert-StickReady $Stick
+    $entry = Get-OurEntry
+    if (-not $entry) { throw 'No firmware entry yet: run  Setup -Yes  first (or OneShot -Yes).' }
+    Clear-NextEntry $Stick
+    $dir = Join-Path $Stick.Root 'FroodzOS-autorun'
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
+    $epoch = [int64][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $request = [ordered]@{ version = 1; id = $stamp; created_epoch = $epoch; load = [bool]$Load; minutes = $Minutes; then = $Then; rearm = (-not $NoRearm) }
+    $json = ($request | ConvertTo-Json -Compress)
+    [IO.File]::WriteAllText((Join-Path $dir 'request.json'), $json, (New-Object Text.UTF8Encoding($false)))
+    Write-VolumeCache -DriveLetter $Stick.Letter -ErrorAction SilentlyContinue
+    Invoke-Bcdedit @('/set', '{fwbootmgr}', 'bootsequence', $entry.Id) | Out-Null
+    Write-Output "Request $stamp written to the stick: $json"
+    Write-Output "The firmware will start the stick ONCE on the next restart ($($entry.Id))."
+    if ($Load) { Write-Output 'The load part needs you at the laptop with the charger plugged in.' }
+    if ($Restart) {
+        & shutdown.exe /r /t $Delay /c "FroodzOS stick test starts in $Delay s. Cancel with: shutdown /a" | Out-Null
+        Write-Output "Restarting in $Delay s. Cancel with:  shutdown /a   (then: fz-stick-test.ps1 Cancel)"
+    } else {
+        Write-Output 'Restart when you are ready (nothing happens until then). To withdraw: Cancel.'
+    }
+}
+
+if (-not (Test-Admin)) { throw 'Run this from an elevated PowerShell (Run as administrator): it uses bcdedit.' }
+
+switch ($Action) {
+    'Status' {
+        $stick = Get-TestStick
+        Show-Status $stick (Get-OurEntry)
+    }
+    'Setup' {
+        if (-not $Yes) { throw "Refusing: Setup creates one firmware boot entry ('$EntryName'). Pass -Yes." }
+        Invoke-Setup (Get-TestStick)
+    }
+    'Run' {
+        if (-not $Yes) { throw 'Refusing: Run arms a one-shot start of the stick on the next restart. Pass -Yes.' }
+        Invoke-Run (Get-TestStick)
+    }
+    'OneShot' {
+        # One-Shot BootNext: everything in one go. The checks come first, so nothing is created for a stick that is not ready.
+        if (-not $Yes) { throw "Refusing: OneShot may create the firmware entry '$EntryName' and arms a one-shot start of the stick. Pass -Yes." }
+        $stick = Get-TestStick
+        Assert-StickReady $stick
+        Invoke-Setup $stick
+        Invoke-Run $stick
+    }
+    'Cancel' {
+        & shutdown.exe /a 2>$null | Out-Null
+        $out = & bcdedit.exe /deletevalue '{fwbootmgr}' bootsequence 2>&1
+        if ($LASTEXITCODE -eq 0) { Write-Output 'Removed the one-shot start from the firmware.' } else { Write-Output 'No one-shot start was set.' }
+        $stick = $null
+        try { $stick = Get-TestStick } catch { Write-Output "Stick not checked: $($_.Exception.Message)" }
+        if ($stick) {
+            $req = Join-Path $stick.Root 'FroodzOS-autorun\request.json'
+            if (Test-Path -LiteralPath $req) { Remove-Item -LiteralPath $req; Write-Output 'Removed the request from the stick.' }
+            Clear-NextEntry $stick
+        }
+    }
+    'Report' {
+        $stick = Get-TestStick
+        $logs = Join-Path $stick.Root 'Logs'
+        $latest = Get-ChildItem -LiteralPath $logs -Recurse -Filter 'fz-04-all-*.txt' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if (-not $latest) { Write-Output 'No fz-04-all summary on the stick yet.'; break }
+        Write-Output ("Latest summary: {0}  ({1} UTC file time)" -f $latest.FullName, $latest.LastWriteTimeUtc.ToString('s'))
+        Get-Content -LiteralPath $latest.FullName
+        $done = Get-ChildItem -LiteralPath (Join-Path $stick.Root 'FroodzOS-autorun\done') -Filter '*.json' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if ($done) { Write-Output ("Last request handled: {0}" -f (Get-Content -LiteralPath $done.FullName -Raw).Trim()) }
+    }
+    'Remove' {
+        if (-not $Yes) { throw "Refusing: Remove deletes the firmware entry '$EntryName'. Pass -Yes." }
+        $entry = Get-OurEntry
+        if (-not $entry) { Write-Output 'No such firmware entry; nothing to remove.'; break }
+        try { Invoke-Bcdedit @('/deletevalue', '{fwbootmgr}', 'bootsequence') | Out-Null } catch { Write-Verbose 'no one-shot start was set' }
+        Invoke-Bcdedit @('/delete', $entry.Id) | Out-Null
+        Write-Output "Removed firmware entry $($entry.Id) ('$EntryName')."
+    }
+}

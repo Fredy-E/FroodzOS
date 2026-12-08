@@ -42,6 +42,7 @@ import zipfile
 PERSIST = os.environ.get("FZ_PERSIST_MNT", "/run/fz-persist")
 BOOTMNT = os.environ.get("FZ_ACCEPT_BOOTMNT", "/run/archiso/bootmnt")
 CMDLINE = os.environ.get("FZ_ACCEPT_CMDLINE", "/proc/cmdline")
+KCMINPUT = os.environ.get("FZ_ACCEPT_KCMINPUT", "/etc/xdg/kcminputrc")
 SDW_DEVICES = os.environ.get("FZ_ACCEPT_SDW", "/sys/bus/soundwire/devices")
 ALLOWED_FAILED = {"iio-sensor-proxy.service"}  # known and harmless on this laptop (no sensors hub)
 PASS, FAIL, SKIP, INFO = "pass", "fail", "skip", "info"
@@ -62,6 +63,7 @@ WINDOWS_PREFIXES = "~/.local/share/fz-wine/prefixes"
 WINDOWS_WORK = "~/.local/share/fz-wine/work"
 
 RESULTS = []
+REPORT_DIR = ""  # --report-dir as parsed by main(), so run()'s crash path writes to the same place
 
 
 def add(cid, title, status, detail=""):
@@ -218,6 +220,37 @@ def desktop_exec_commands(text):
     return commands
 
 
+def parse_kde_ini_section(text, section):
+    """Key/value pairs of one KConfig group written as [A][B][C]; `section` is the inner `A][B][C`."""
+    values = {}
+    current = None
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or line.startswith(";"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1]
+        elif current == section and "=" in line:
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip()
+    return values
+
+
+def config_boolean(value):
+    return (value or "").strip().lower() in ("true", "1", "yes", "on")
+
+
+def busctl_strings(text):
+    """The quoted strings of a busctl array reply (`as 2 "..." "..."`)."""
+    return re.findall(r'"([^"]*)"', text or "")
+
+
+def busctl_boolean(text):
+    """The last token of a busctl boolean reply (`b true`)."""
+    parts = (text or "").split()
+    return bool(parts) and parts[-1].lower() == "true"
+
+
 def desktop_action_name(text):
     """The Name= of the first [Desktop Action ...] group (the Dolphin right-click label)."""
     in_action = False
@@ -319,7 +352,7 @@ def check_system():
     taint = read("/proc/sys/kernel/tainted", "?")
     add("kernel", "No kernel oops, BUG, panic or lockup in dmesg", PASS if not probs else FAIL,
         ("taint=%s " % taint) + ("; ".join(probs) if probs else "clean"))
-    rc, ro = sh("for d in /dev/nvme0n1*; do [ -e \"$d\" ] && echo \"$d $(blockdev --getro $d 2>/dev/null || sudo -n blockdev --getro $d)\"; done", 20)
+    rc, ro = sh("for d in /dev/nvme[0-9]*n[0-9]*; do [ -e \"$d\" ] && echo \"$d $(blockdev --getro $d 2>/dev/null || sudo -n blockdev --getro $d)\"; done", 20)
     if not ro.strip():
         add("internal-ro", "Internal disk is read-only", SKIP, "no NVMe device")
     else:
@@ -387,13 +420,80 @@ def check_power_thermal():
     add("uptime", "Uptime", INFO, "%s s" % up.strip())
 
 
+def check_headphone_jack(has_card=True):
+    """Automatic jack check only: the mixer control must exist; no sound output is played or judged."""
+    if not has_card:  # "Sound card present" already fails; a second failure says nothing new
+        add("headphone-jack", "Headphone jack mixer control exists", SKIP, "no sound card")
+        return
+    # `amixer scontents` lists only mixer-interface controls; jack controls belong to the card interface
+    # (`iface=CARD`) and show up in `controls` only, so scontents can never contain one.
+    rc, out = sh("amixer -c 0 controls 2>/dev/null", 20)
+    if rc == 127:
+        add("headphone-jack", "Headphone jack mixer control exists", SKIP, "amixer is not installed")
+        return
+    jacks = re.findall(r"name='([^']*Jack)'", out)
+    found = [name for name in jacks if re.search(r"Headphone|Headset", name, re.I)]
+    add("headphone-jack", "Headphone jack mixer control exists", PASS if found else FAIL,
+        "control '%s' found" % found[0] if found else
+        "no Headphone or Headset jack control; jack controls seen: %s" % (", ".join(jacks) or "none"))
+
+
+def check_touchpad_settings():
+    """Check the shipped Plasma 6 defaults and, when KWin is reachable, the live tap/natural-scroll state."""
+    defaults = parse_kde_ini_section(read(KCMINPUT), "Libinput][Defaults][Touchpad")
+    values = {key: config_boolean(defaults.get(key)) for key in ("TapToClick", "NaturalScroll")}
+    add("touchpad-defaults", "Plasma touchpad defaults enable tap-to-click and natural scrolling",
+        PASS if all(values.values()) else FAIL,
+        "TapToClick=%s NaturalScroll=%s (%s)" % (
+            "true" if values["TapToClick"] else "false",
+            "true" if values["NaturalScroll"] else "false", KCMINPUT))
+    # KWin's own library holds both spellings; the first r48 run on the laptop got no answer from the first.
+    reason = ""
+    for manager in ("/org/kde/KWin/InputDeviceManager", "/org/kde/KWin/InputDevice"):
+        rc, out = sh("busctl --user get-property org.kde.KWin %s org.kde.KWin.InputDeviceManager "
+                     "devicesSysNames 2>&1" % manager, 15)
+        if rc == 127:
+            for cid in ("touchpad-tap", "touchpad-natural-scroll"):
+                add(cid, "Touchpad setting is active in Plasma", SKIP, "busctl is not installed")
+            return
+        if rc == 0:
+            break
+        reason = reason or out.strip()[-160:]
+    else:
+        for cid in ("touchpad-tap", "touchpad-natural-scroll"):
+            add(cid, "Touchpad setting is active in Plasma", SKIP,
+                "KWin did not answer (%s); only the shipped default was checked" % (reason or "no error text"))
+        return
+    names = busctl_strings(out)
+    touchpad = None
+    for name in names:
+        rc, value = sh("busctl --user get-property org.kde.KWin /org/kde/KWin/InputDevice/%s "
+                       "org.kde.KWin.InputDevice touchpad 2>/dev/null" % shlex.quote(name), 10)
+        if rc == 0 and busctl_boolean(value):
+            touchpad = name
+            break
+    if touchpad is None:
+        for cid in ("touchpad-tap", "touchpad-natural-scroll"):
+            add(cid, "Touchpad setting is active in Plasma", SKIP, "KWin lists no touchpad")
+        return
+    for prop, cid, title in (("tapToClick", "touchpad-tap", "Tap-to-click is active in Plasma"),
+                             ("naturalScroll", "touchpad-natural-scroll", "Natural scrolling is active in Plasma")):
+        rc, value = sh("busctl --user get-property org.kde.KWin /org/kde/KWin/InputDevice/%s "
+                       "org.kde.KWin.InputDevice %s 2>/dev/null" % (shlex.quote(touchpad), prop), 10)
+        ok = rc == 0 and busctl_boolean(value)
+        add(cid, title, PASS if ok else FAIL, "%s on %s: %s" % (prop, touchpad, value.strip() or "unreadable"))
+
+
 def check_devices():
     cards = read("/proc/asound/cards")
-    add("sound-card", "Sound card present", PASS if cards and "no soundcards" not in cards else FAIL, (cards.splitlines() or ["none"])[0])
+    has_card = bool(cards) and "no soundcards" not in cards
+    add("sound-card", "Sound card present", PASS if has_card else FAIL, (cards.splitlines() or ["none"])[0])
+    check_headphone_jack(has_card)
     bl = glob.glob("/sys/class/backlight/*")
     add("backlight", "Backlight present", PASS if bl else FAIL, "%s %s/%s" % (os.path.basename(bl[0]), read(bl[0] + "/brightness"), read(bl[0] + "/max_brightness")) if bl else "none")
     tp = re.search(r"touchpad", read("/proc/bus/input/devices"), re.I)
     add("touchpad", "Touchpad device present", PASS if tp else FAIL, "found" if tp else "none in /proc/bus/input/devices")
+    check_touchpad_settings()
     bt = glob.glob("/sys/class/bluetooth/hci*")
     add("bluetooth", "Bluetooth controller present", PASS if bt else INFO, os.path.basename(bt[0]) if bt else "none (not required for 0.1)")
     adsp = [read(p) for p in glob.glob("/sys/class/remoteproc/remoteproc*/state")]
@@ -730,13 +830,25 @@ def cleanup_windows(entries):
             problems.append("a saved entry has no prefix: not removed")
             continue
         prefix = os.path.normpath(os.path.expanduser(raw))
-        base = os.path.basename(prefix)
+        root = os.path.realpath(prefixes)
+        real = os.path.realpath(prefix)
         if os.path.dirname(prefix) != prefixes:
             problems.append("%s is outside %s: not removed" % (prefix, prefixes))
             continue
+        if os.path.islink(prefix):
+            problems.append("%s is a symlink: not removed" % prefix)
+            continue
+        if real == root or os.path.dirname(real) != root:
+            problems.append("%s is not directly below %s: not removed" % (prefix, prefixes))
+            continue
+        base = os.path.basename(real)
         if not base.startswith("7z2606-"):
             problems.append("%s is not a test prefix: not removed" % prefix)
             continue
+        if shutil.which("fz-wine-run"):
+            rc, out = sh("fz-wine-run --remove-menu %s" % shlex.quote(prefix), 60)
+            if rc != 0:
+                problems.append("menu entries for %s: %s" % (prefix, out or "not removed"))
         for path in (prefix, prefix + ".ready", prefix + ".lock", os.path.join(work, base)):
             try:
                 remove_path(path)
@@ -833,9 +945,11 @@ def report_dirs(override):
     if override:
         dirs.append(override)
     else:
-        b = glob.glob(os.path.join(BOOTMNT, "Logs", "boot-" + (boot_id()[:8] + "*")))
-        if not b:
-            b = [p for p in glob.glob(os.path.join(BOOTMNT, "Logs", "boot-*")) if boot_id()[:8] in os.path.basename(p).replace("-", "")]
+        b = []
+        if os.path.ismount(BOOTMNT):  # an unmounted bootmnt is RAM: a report there would be lost, not on the stick
+            b = glob.glob(os.path.join(BOOTMNT, "Logs", "boot-" + (boot_id()[:8] + "*")))
+            if not b:
+                b = [p for p in glob.glob(os.path.join(BOOTMNT, "Logs", "boot-*")) if boot_id()[:8] in os.path.basename(p).replace("-", "")]
         dirs += b[:1]
         dirs.append(os.path.join(PERSIST, "accept", "reports"))
     return dirs
@@ -923,6 +1037,7 @@ def save_state(state):
 
 
 def main(argv=None):
+    global REPORT_DIR
     ap = argparse.ArgumentParser(description="Run the FroodzOS acceptance test.")
     ap.add_argument("--no-prompts", action="store_true", help="do not ask the human questions (they are reported as skipped)")
     ap.add_argument("--no-flatpak", action="store_true", help="do not install a Flatpak app")
@@ -937,6 +1052,7 @@ def main(argv=None):
     ap.add_argument("--full", action="store_true", help="also ask the questions already confirmed on earlier boots (desktop, touchpad, brightness, external display, unless its driver is blacklisted)")
     ap.add_argument("--report-dir", default="")
     args = ap.parse_args(argv)
+    REPORT_DIR = args.report_dir
     started = time.time()
     state = load_state()
     persistent = os.path.ismount(PERSIST) or bool(os.environ.get("FZ_ACCEPT_FORCE_PERSISTENT"))
@@ -1040,7 +1156,7 @@ def run():
         print(tb, file=sys.stderr, flush=True)
         add("crash", "fz-accept stopped on an internal error", FAIL, tb.strip().splitlines()[-1])
         try:
-            v, counts, written = write_reports(0, report_dirs(""), started)
+            v, counts, written = write_reports(0, report_dirs(REPORT_DIR), started)
             print("Crash report: " + ", ".join(written))
         except Exception:  # noqa: BLE001
             pass

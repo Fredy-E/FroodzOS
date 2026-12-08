@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Tests for fz-04-autorun: start the one-boot test by itself when Windows left a request on the stick."""
+import importlib.machinery
+import importlib.util
+import io
+import json
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN = ROOT / "builder/public-image/rootfs-overlay/usr/local/bin"
+OVERLAY = ROOT / "builder/public-image/rootfs-overlay"
+
+
+def load(name):
+    loader = importlib.machinery.SourceFileLoader(name.replace("-", "_"), str(BIN / name))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[loader.name] = module
+    loader.exec_module(module)
+    return module
+
+
+AUTO = load("fz-04-autorun")
+
+
+def request(**kw):
+    body = {"version": 1, "id": "20261207T100000Z", "created_epoch": int(time.time()), "load": False, "minutes": 10,
+            "then": "windows"}
+    body.update(kw)
+    return json.dumps(body)
+
+
+class Validate(unittest.TestCase):
+    def test_a_good_request_is_cleaned(self):
+        got, why = AUTO.validate(request())
+        self.assertEqual((got, why), ({"id": "20261207T100000Z", "then": "windows", "load": False, "minutes": 10.0,
+                                       "rearm": False}, ""))
+
+    def test_defaults_when_optional_keys_are_missing(self):
+        got, _ = AUTO.validate(json.dumps({"version": 1, "id": "abc", "created_epoch": int(time.time())}))
+        self.assertEqual(got, {"id": "abc", "then": "poweroff", "load": False, "minutes": 10.0, "rearm": False})
+
+    def test_things_that_are_refused(self):
+        for raw, fragment in (
+            ("{", "not valid JSON"),
+            ("[1]", "not a JSON object"),
+            (request(version=2), "unknown version"),
+            (request(version=True), "unknown version"),
+            (request(rearn=True), "unknown field"),
+            (request(extra="x", other=1), "unknown field"),
+            (json.dumps({"version": 1, "id": "abc"}), "created_epoch is missing"),
+            ('{"version": 1, "id": "abc", "created_epoch": NaN}', "created_epoch must be a number"),
+            ('{"version": 1, "id": "abc", "created_epoch": Infinity}', "created_epoch must be a number"),
+            (request(id="../etc"), "unsafe id"),
+            (request(id=""), "unsafe id"),
+            (request(id="x" * 41), "unsafe id"),
+            (request(id=5), "unsafe id"),
+            (request(then="reboot"), "unknown ending"),
+            (request(load="yes"), "load must be"),
+            (request(rearm="yes"), "rearm must be"),
+            (request(rearm=1), "rearm must be"),
+            (request(minutes=0), "minutes must be"),
+            (request(minutes=61), "minutes must be"),
+            (request(minutes=True), "minutes must be"),
+            (request(minutes="10"), "minutes must be"),
+            (request(created_epoch="now"), "created_epoch"),
+            (request(created_epoch=int(time.time()) - 13 * 3600), "stale"),
+            (request(created_epoch=int(time.time()) + 13 * 3600), "stale"),
+        ):
+            with self.subTest(raw=raw[:60]):
+                got, why = AUTO.validate(raw)
+                self.assertIsNone(got)
+                self.assertIn(fragment, why)
+
+    def test_a_clock_a_few_hours_off_is_still_accepted(self):
+        got, _ = AUTO.validate(request(created_epoch=int(time.time()) - 2 * 3600))
+        self.assertIsNotNone(got)
+        got, _ = AUTO.validate(request(created_epoch=int(time.time()) + 2 * 3600))
+        self.assertIsNotNone(got)
+
+
+@unittest.skipIf(sys.platform == "win32", "uses POSIX paths and a fake child")
+class Run(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="fz-autorun-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.mnt = Path(self.temp.name)
+        self.dir = self.mnt / "FroodzOS-autorun"
+        self.dir.mkdir()
+        self.calls = []
+        self.request_present_at_start = []
+        for patcher in (
+            mock.patch.object(AUTO.fz_diag, "BOOTMNT", str(self.mnt)),
+            mock.patch.object(AUTO, "is_root", lambda: True),
+            mock.patch.object(AUTO.fz_diag, "boot_id", lambda: "boot-one"),
+            mock.patch.object(AUTO, "all_tool", lambda: "/usr/local/bin/fz-04-all"),
+            mock.patch.object(AUTO.subprocess, "call", self.fake_call),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def fake_call(self, argv):
+        self.calls.append(list(argv))
+        self.request_present_at_start.append((self.dir / "request.json").exists())
+        return 0
+
+    def put(self, raw):
+        (self.dir / "request.json").write_text(raw)
+
+    def run_main(self, argv=None):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = AUTO.main(argv or [])
+        return rc, out.getvalue(), err.getvalue()
+
+    def done(self):
+        return sorted((self.dir / "done").glob("*.json"))
+
+    def test_no_request_does_nothing(self):
+        rc, out, _ = self.run_main()
+        self.assertEqual((rc, self.calls), (0, []))
+        self.assertIn("nothing to do", out)
+
+    def test_a_request_starts_the_one_boot_test_with_the_requested_ending(self):
+        self.put(request())
+        rc, out, _ = self.run_main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.calls, [["/usr/local/bin/fz-04-all", "--auto", "--then", "windows"]])
+        self.assertIn("accepted", out)
+
+    def test_rearm_is_passed_on_as_the_option_and_never_by_default(self):
+        self.put(request(rearm=True))
+        self.run_main()
+        self.assertEqual(self.calls, [["/usr/local/bin/fz-04-all", "--auto", "--then", "windows", "--rearm-bootnext"]])
+        self.calls.clear()
+        self.put(request(rearm=False))
+        self.run_main()
+        self.assertNotIn("--rearm-bootnext", self.calls[0])
+
+    def test_check_names_the_rearm(self):
+        self.put(request(rearm=True))
+        _, out, _ = self.run_main(["--check"])
+        self.assertIn("one-time start set again", out)
+        self.put(request())
+        _, out, _ = self.run_main(["--check"])
+        self.assertNotIn("one-time start", out)
+
+    def test_the_request_is_set_aside_before_anything_starts(self):
+        self.put(request(id="run1"))
+        self.run_main()
+        self.assertEqual(self.request_present_at_start, [False])
+        self.assertFalse((self.dir / "request.json").exists())
+        (path,) = self.done()
+        body = json.loads(path.read_text())
+        self.assertEqual((body["id"], body["outcome"], body["boot_id"]), ("run1", "started", "boot-one"))
+        self.assertTrue(path.name.startswith("run1-"))
+
+    def test_the_second_start_finds_nothing(self):
+        self.put(request())
+        self.run_main()
+        self.calls.clear()
+        self.run_main()
+        self.assertEqual(self.calls, [])
+
+    def test_load_and_minutes_are_passed_on(self):
+        self.put(request(load=True, minutes=12.5, then="poweroff"))
+        self.run_main()
+        self.assertEqual(self.calls, [["/usr/local/bin/fz-04-all", "--auto", "--then", "poweroff", "--load", "--minutes", "12.5"]])
+
+    def test_a_refused_request_is_set_aside_and_nothing_starts(self):
+        self.put(request(then="format-the-disk"))
+        rc, out, _ = self.run_main()
+        self.assertEqual((rc, self.calls), (1, []))
+        self.assertIn("refused", out)
+        self.assertFalse((self.dir / "request.json").exists())
+        (path,) = self.done()
+        self.assertIn("unknown ending", json.loads(path.read_text()).get("outcome", "") or path.read_text())
+
+    def test_nothing_starts_when_the_request_cannot_be_moved_away(self):
+        self.put(request())
+        with mock.patch.object(AUTO.os, "replace", mock.Mock(side_effect=OSError("read-only file system"))):
+            rc, out, _ = self.run_main()
+        self.assertEqual((rc, self.calls), (1, []))
+        self.assertIn("not starting", out)
+        self.assertTrue((self.dir / "request.json").exists())
+
+    def test_refuses_without_root(self):
+        self.put(request())
+        with mock.patch.object(AUTO, "is_root", lambda: False):
+            rc, _, err = self.run_main()
+        self.assertEqual((rc, self.calls), (2, []))
+        self.assertIn("root", err)
+        self.assertTrue((self.dir / "request.json").exists())
+
+    def test_check_shows_a_pending_request_and_changes_nothing(self):
+        self.put(request(load=True, minutes=7))
+        rc, out, _ = self.run_main(["--check"])
+        self.assertEqual(rc, 0)
+        self.assertIn("pending", out)
+        self.assertIn("7 min", out)
+        self.assertTrue((self.dir / "request.json").exists())
+        self.assertEqual(self.calls, [])
+
+    def test_check_with_nothing_or_a_bad_request(self):
+        rc, out, _ = self.run_main(["--check"])
+        self.assertIn("no request", out)
+        self.put("{")
+        rc, out, _ = self.run_main(["--check"])
+        self.assertIn("would be refused", out)
+        self.assertTrue((self.dir / "request.json").exists())
+
+
+class Wiring(unittest.TestCase):
+    def test_the_unit_runs_only_on_a_test_entry_with_persistence_and_a_request(self):
+        unit = (OVERLAY / "etc/systemd/system/fz-04-autorun.service").read_text()
+        self.assertIn("ConditionKernelCommandLine=fz_test_autorun=1", unit)
+        self.assertIn("ConditionKernelCommandLine=fz_persist=1", unit)
+        self.assertIn("ConditionPathExists=/run/archiso/bootmnt/FroodzOS-autorun/request.json", unit)
+        self.assertIn("ExecStart=/usr/local/bin/fz-04-autorun", unit)
+        # the older private hook (fz-stick-autorun, flag fz_autorun=1) must stay a separate thing
+        self.assertNotIn("fz_autorun=1", unit)
+
+    def test_build_root_installs_the_tool_the_unit_and_the_enable_link(self):
+        build = (ROOT / "builder/public-image/build-root.sh").read_text()
+        install = next(line for line in build.splitlines() if line.startswith("for f in "))
+        modes = next(line for line in build.splitlines() if line.lstrip().startswith("mode=644; case"))
+        self.assertIn(" usr/local/bin/fz-04-autorun ", install)
+        self.assertIn(" etc/systemd/system/fz-04-autorun.service ", install)
+        self.assertIn("usr/local/bin/fz-04-autorun|", modes)
+        self.assertRegex(build, r'ln -sf \.\./fz-04-autorun\.service "\$BASE/merged/etc/systemd/system/multi-user\.target\.wants/')
+
+    def test_the_request_folder_is_not_the_old_addons_folder(self):
+        self.assertTrue(AUTO.autorun_dir().endswith("FroodzOS-autorun"))
+        self.assertNotIn("FroodzOS-addons", AUTO.request_path())
+
+
+if __name__ == "__main__":
+    unittest.main()

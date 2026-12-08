@@ -433,6 +433,26 @@ class Parsers(unittest.TestCase):
                         mock.patch.object(MOD, "SDW_DEVICES", d):
                     self.assertEqual(MOD.speaker_state(), "amps: none | bus clashes logged: " + want)
 
+    def test_kde_ini_section_reads_only_the_exact_nested_group(self):
+        text = ("# comment\n[Libinput][Defaults][Touchpad]\nTapToClick=true\nNaturalScroll=1\n"
+                "[Libinput][Defaults][Pointer]\nNaturalScroll=false\n")
+        values = MOD.parse_kde_ini_section(text, "Libinput][Defaults][Touchpad")
+        self.assertEqual(values, {"TapToClick": "true", "NaturalScroll": "1"})
+        self.assertEqual(MOD.parse_kde_ini_section(text, "missing"), {})
+
+    def test_config_boolean_accepts_kconfig_true_spellings(self):
+        for value in ("true", "TRUE", "1", "yes", "on", " true "):
+            self.assertTrue(MOD.config_boolean(value), value)
+        for value in ("false", "0", "no", "off", "", None):
+            self.assertFalse(MOD.config_boolean(value), value)
+
+    def test_busctl_reply_parsers(self):
+        self.assertEqual(MOD.busctl_strings('as 2 "i2c-FTCS0038:00" "other"'), ["i2c-FTCS0038:00", "other"])
+        self.assertEqual(MOD.busctl_strings(""), [])
+        self.assertTrue(MOD.busctl_boolean("b true"))
+        self.assertFalse(MOD.busctl_boolean("b false"))
+        self.assertFalse(MOD.busctl_boolean(""))
+
     def test_verdict_only_fails_on_a_failure(self):
         r = [{"status": "pass"}, {"status": "skip"}, {"status": "info"}]
         self.assertEqual(MOD.verdict(r)[0], "PASS")
@@ -440,6 +460,132 @@ class Parsers(unittest.TestCase):
         v, c = MOD.verdict(r)
         self.assertEqual(v, "FAIL")
         self.assertEqual(c["fail"], 1)
+
+
+class InputChecks(unittest.TestCase):
+    def setUp(self):
+        from unittest import mock
+        MOD.RESULTS.clear()
+        self.addCleanup(MOD.RESULTS.clear)
+        self.mock = mock
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.kcminput = Path(self.tmp.name, "kcminputrc")
+
+    def write_kcminput(self, tap="true", natural="true"):
+        self.kcminput.write_text("[Libinput][Defaults][Touchpad]\nTapToClick=%s\nNaturalScroll=%s\n" % (tap, natural),
+                                 encoding="utf-8")
+        return str(self.kcminput)
+
+    def test_touchpad_defaults_are_checked_without_a_live_session(self):
+        with self.mock.patch.object(MOD, "KCMINPUT", self.write_kcminput()), \
+                self.mock.patch.object(MOD, "sh", lambda *a, **k: (1, "")):
+            MOD.check_touchpad_settings()
+        statuses = {r["id"]: r["status"] for r in MOD.RESULTS}
+        self.assertEqual(statuses["touchpad-defaults"], "pass")
+        self.assertEqual(statuses["touchpad-tap"], "skip")
+        self.assertEqual(statuses["touchpad-natural-scroll"], "skip")
+
+    def test_touchpad_defaults_fail_when_a_key_is_missing_or_false(self):
+        with self.mock.patch.object(MOD, "KCMINPUT", self.write_kcminput(tap="false")), \
+                self.mock.patch.object(MOD, "sh", lambda *a, **k: (1, "")):
+            MOD.check_touchpad_settings()
+        defaults = [r for r in MOD.RESULTS if r["id"] == "touchpad-defaults"][0]
+        self.assertEqual(defaults["status"], "fail")
+        self.assertIn("TapToClick=false", defaults["detail"])
+
+    def test_live_kwin_touchpad_properties_decide_tap_and_scroll(self):
+        def fake_sh(cmd, *args, **kwargs):
+            if "devicesSysNames" in cmd:
+                return 0, 'as 1 "i2c-FTCS0038:00"'
+            if " touchpad" in cmd:
+                return 0, "b true"
+            if " tapToClick" in cmd:
+                return 0, "b true"
+            if " naturalScroll" in cmd:
+                return 0, "b false"
+            return 1, "unexpected"
+        with self.mock.patch.object(MOD, "KCMINPUT", self.write_kcminput()), \
+                self.mock.patch.object(MOD, "sh", fake_sh):
+            MOD.check_touchpad_settings()
+        statuses = {r["id"]: r["status"] for r in MOD.RESULTS}
+        self.assertEqual(statuses["touchpad-tap"], "pass")
+        self.assertEqual(statuses["touchpad-natural-scroll"], "fail")
+
+    def test_headphone_jack_control_pass_fail_and_missing_amixer(self):
+        card_controls = ("numid=7,iface=CARD,name='Headphone Jack'\n"
+                         "numid=8,iface=CARD,name='Mic Jack'\n"
+                         "numid=9,iface=MIXER,name='Speaker Playback Volume'")
+        with self.mock.patch.object(MOD, "sh", lambda *a, **k: (0, card_controls)):
+            MOD.check_headphone_jack()
+        self.assertEqual(MOD.RESULTS[-1]["status"], "pass")
+        self.assertIn("Headphone Jack", MOD.RESULTS[-1]["detail"])
+        MOD.RESULTS.clear()
+        with self.mock.patch.object(MOD, "sh", lambda *a, **k: (0, "numid=1,iface=CARD,name='Headset Jack'")):
+            MOD.check_headphone_jack()
+        self.assertEqual(MOD.RESULTS[-1]["status"], "pass")
+        MOD.RESULTS.clear()
+        with self.mock.patch.object(MOD, "sh", lambda *a, **k: (0, "numid=2,iface=MIXER,name='Speaker Playback Volume'\n"
+                                                                    "numid=3,iface=CARD,name='Mic Jack'")):
+            MOD.check_headphone_jack()
+        self.assertEqual(MOD.RESULTS[-1]["status"], "fail")
+        self.assertIn("Mic Jack", MOD.RESULTS[-1]["detail"])  # the report names what the card does expose
+        MOD.RESULTS.clear()
+        with self.mock.patch.object(MOD, "sh", lambda *a, **k: (127, "not found")):
+            MOD.check_headphone_jack()
+        self.assertEqual(MOD.RESULTS[-1]["status"], "skip")
+        MOD.RESULTS.clear()
+        with self.mock.patch.object(MOD, "sh") as sh:
+            MOD.check_headphone_jack(False)
+        sh.assert_not_called()
+        self.assertEqual(MOD.RESULTS[-1]["status"], "skip")
+        self.assertIn("no sound card", MOD.RESULTS[-1]["detail"])
+
+
+    def test_headphone_jack_check_lists_card_controls_not_the_simple_mixer(self):
+        # Regression (laptop, 2026-12-06): `amixer scontents` never lists iface=CARD jack controls, so the
+        # check failed on a real sound card. It must ask for `controls`.
+        seen = []
+
+        def fake_sh(cmd, *args, **kwargs):
+            seen.append(cmd)
+            return 0, "numid=7,iface=CARD,name='Headphone Jack'"
+        with self.mock.patch.object(MOD, "sh", fake_sh):
+            MOD.check_headphone_jack()
+        self.assertEqual(len(seen), 1)
+        self.assertIn("amixer -c 0 controls", seen[0])
+        self.assertNotIn("scontents", seen[0])
+
+    def test_touchpad_check_tries_the_second_kwin_path_and_keeps_the_first_error_text(self):
+        calls = []
+
+        def fake_sh(cmd, *args, **kwargs):
+            calls.append(cmd)
+            if "devicesSysNames" in cmd and "/org/kde/KWin/InputDevice " in cmd:
+                return 0, 'as 1 "i2c-FTCS0038:00"'
+            if "devicesSysNames" in cmd:
+                return 1, "Failed to get property devicesSysNames: Unknown object"
+            if " touchpad" in cmd or " tapToClick" in cmd:
+                return 0, "b true"
+            if " naturalScroll" in cmd:
+                return 0, "b true"
+            return 1, "unexpected"
+        with self.mock.patch.object(MOD, "KCMINPUT", self.write_kcminput()), \
+                self.mock.patch.object(MOD, "sh", fake_sh):
+            MOD.check_touchpad_settings()
+        statuses = {r["id"]: r["status"] for r in MOD.RESULTS}
+        self.assertEqual(statuses["touchpad-tap"], "pass")
+        self.assertEqual(statuses["touchpad-natural-scroll"], "pass")
+        self.assertEqual(sum("devicesSysNames" in c for c in calls), 2)
+
+    def test_touchpad_skip_says_why_kwin_did_not_answer(self):
+        with self.mock.patch.object(MOD, "KCMINPUT", self.write_kcminput()), \
+                self.mock.patch.object(MOD, "sh", lambda *a, **k: (1, "Failed to connect to bus: No such file")):
+            MOD.check_touchpad_settings()
+        tap = [r for r in MOD.RESULTS if r["id"] == "touchpad-tap"][0]
+        self.assertEqual(tap["status"], "skip")
+        self.assertIn("Failed to connect to bus", tap["detail"])
+        self.assertIn("shipped default", tap["detail"])
 
 
 @unittest.skipIf(sys.platform == "win32", "needs a POSIX host")
@@ -469,6 +615,14 @@ class WindowsPrograms(unittest.TestCase):
             "if [ \"$1\" = \"--dry-run\" ]; then\n"
             "  echo 'warning: the prefix follows' >&2\n"
             "  printf '{\"prefix\": \"%s\"}\\n' \"$FZ_TEST_PREFIX\"\n"
+            "  exit 0\n"
+            "fi\n"
+            "if [ \"$1\" = \"--remove-menu\" ]; then\n"
+            "  target=$(readlink -f \"$2\")\n"
+            "  for f in \"$HOME/.local/share/applications/fz-wine-\"*.desktop; do\n"
+            "    [ -f \"$f\" ] || continue\n"
+            "    grep -Fq \"X-FroodzOS-Wine-Prefix=$target\" \"$f\" && rm -f \"$f\"\n"
+            "  done\n"
             "  exit 0\n"
             "fi\n"
             "last=\"\"\n"
@@ -585,12 +739,17 @@ class WindowsPrograms(unittest.TestCase):
             (base / "keep").write_text("keep")
             cache = home / ".cache/fz-accept-windows"
             (cache / "arm64").mkdir(parents=True)
+            apps = home / ".local/share/applications"
+            apps.mkdir(parents=True)
+            desk = apps / "fz-wine-7z2606-arm64-0123456789abcdef.desktop"
+            desk.write_text("[Desktop Entry]\nX-FroodzOS-Wine-Prefix=%s\n" % prefix)
             self.fake_wine_run(bindir)
             state = {"windows": [{"arch": "arm64", "exe": str(exe), "prefix": str(prefix)}]}
             with mock.patch.dict(os.environ, self.env(home, bindir, str(prefix))), \
                     mock.patch.object(MOD, "PERSIST", str(Path(d, "persist"))):
                 MOD.stage2_windows(state)
                 self.assertFalse(prefix.exists())
+                self.assertFalse(desk.exists())
                 self.assertFalse(Path(str(prefix) + ".ready").exists())
                 self.assertFalse(Path(str(prefix) + ".lock").exists())
                 self.assertFalse((fz / "work/7z2606-arm64").exists())
@@ -623,6 +782,36 @@ class WindowsPrograms(unittest.TestCase):
         self.assertEqual(cleanup["status"], "fail")
         self.assertIn("outside", cleanup["detail"])
         self.assertIsNone(state["windows"])
+
+    def test_cleanup_does_not_follow_a_symlinked_test_prefix(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            home, bindir = Path(d, "home"), Path(d, "bin")
+            for path in (home, bindir):
+                path.mkdir()
+            fz = home / ".local/share/fz-wine"
+            prefixes = fz / "prefixes"
+            other = prefixes / "7z2606-other"
+            exe = other / "drive_c/Program Files/Other/other.exe"
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(b"MZ")
+            link = prefixes / "7z2606-arm64"
+            os.symlink(other, link)
+            apps = home / ".local/share/applications"
+            apps.mkdir(parents=True)
+            desk = apps / "fz-wine-7z2606-other-0123456789abcdef.desktop"
+            desk.write_text("[Desktop Entry]\nX-FroodzOS-Wine-Prefix=%s\n" % other)
+            self.fake_wine_run(bindir)
+            state = {"windows": [{"arch": "arm64", "exe": str(exe), "prefix": str(link)}]}
+            with mock.patch.dict(os.environ, self.env(home, bindir, str(link))), \
+                    mock.patch.object(MOD, "PERSIST", str(Path(d, "persist"))):
+                MOD.stage2_windows(state)
+            self.assertTrue(desk.exists())
+            self.assertTrue(link.is_symlink())
+            self.assertTrue(other.exists())
+        cleanup = [r for r in MOD.RESULTS if r["id"] == "windows-cleanup"][0]
+        self.assertEqual(cleanup["status"], "fail")
+        self.assertIn("symlink", cleanup["detail"])
 
 
 @unittest.skipIf(sys.platform == "win32", "needs a POSIX host")
