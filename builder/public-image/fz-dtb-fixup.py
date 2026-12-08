@@ -38,12 +38,19 @@ child. The rule deletes `wake-gpios` and `perst-gpios` from the `pcie@1bf8000` c
 on one of its `pcie@*` child nodes, which keeps its copy; a property not duplicated on a child is never touched. This is a candidate fix: it
 has NOT been proven on hardware.
 
-    fz-dtb-fixup.py <in.dtb> <out.dtb> [--all-pas] [--sound-nodp] [--wsa-right-gpio13] [--enable-nvme] [--dry-run]
+Rule "mic-vdd-micb" (opt-in, `--mic-vdd-micb`, Lenovo IdeaPad Slim 3 15Q8X10 / 83N3, UNPROVEN on hardware): the board file routes the two internal
+digital microphones (`VA DMIC0`, `VA DMIC1`) to the `vdd-micb` supply, but the shipped boot image predates that change. The rule appends
+`"VA DMIC0", "vdd-micb"` and `"VA DMIC1", "vdd-micb"` to the `audio-routing` string list of the one sound node that carries the VA DMIC
+routes, keeping every existing pair and its order. It refuses (exit 1, writes nothing) when no such node exists or the list already routes
+another source to `vdd-micb`. It counts as working only when the microphone check passes on the laptop.
+
+    fz-dtb-fixup.py <in.dtb> <out.dtb> [--all-pas] [--sound-nodp] [--wsa-right-gpio13] [--mic-vdd-micb] [--enable-nvme] [--dry-run]
     --enable-nvme also applies rule "nvme-gpio-dedupe" (UNPROVEN on hardware).
     --nvme-dedupe-pins (with --enable-nvme) widens it to every controller `*-gpios` whose GPIO equals one on a root-port child under any name
     (here `perst-gpios` = the port's `reset-gpios`); also UNPROVEN.
 
-Needs dtc, fdtput (package dtc). The input is never modified. Prints one line per action; exit 0 even when nothing is needed.
+Needs dtc, fdtput (package dtc). The input is never modified. Prints one line per action; exit 0 even when nothing is needed; a refused rule
+(exit 1) leaves the output unwritten.
 """
 import re, shutil, subprocess, sys
 from pathlib import Path
@@ -152,6 +159,29 @@ def plan_wsa_right(nodes):
     return sorted(out)
 
 
+MIC_ROUTES = ('VA DMIC0', 'VA DMIC1')
+MIC_SUPPLY = 'vdd-micb'
+
+
+def plan_mic_vdd_micb(nodes):
+    """[(path, current routes)] of the sound node for the internal microphones when it still needs the vdd-micb pairs, else [].
+    Raises ValueError when that node is missing, ambiguous, or its audio-routing already has a different vdd-micb route."""
+    found = []
+    for path, props in nodes.items():
+        if 'audio-routing' not in props: continue
+        routes = strings(props['audio-routing'])
+        if any(r in MIC_ROUTES or r.startswith('VA ') for r in routes): found.append((path, routes))
+    if not found: raise ValueError('no sound node with an audio-routing list that carries the VA DMIC routes')
+    if len(found) > 1: raise ValueError('more than one sound node carries the VA DMIC routes: %s' % ', '.join(sorted(p for p, _ in found)))
+    path, routes = found[0]
+    if len(routes) % 2: raise ValueError('the audio-routing list of %s does not hold complete pairs' % path)
+    pairs = list(zip(routes[0::2], routes[1::2]))
+    vdd = [p for p in pairs if p[1] == MIC_SUPPLY]
+    if all((r, MIC_SUPPLY) in vdd for r in MIC_ROUTES): return []
+    if vdd: raise ValueError('the audio-routing list of %s already routes another source to %s: %s' % (path, MIC_SUPPLY, ', '.join('%s -> %s' % p for p in vdd)))
+    return [(path, routes)]
+
+
 def plan_enable_nvme(nodes):
     """Paths of the disabled PCIe controller (`pcie@1bf8000`, qcom,pcie-*) and PHY (`phy@1bfc000`) of the internal NVMe slot."""
     out = []
@@ -196,7 +226,9 @@ def main(argv):
     usb = plan_usb(nodes)
     snd = plan_sound_nodp(nodes) if '--sound-nodp' in argv else []
     wsa = plan_wsa_right(nodes) if '--wsa-right-gpio13' in argv else []
-    if not acts and not usb and not snd and not wsa and not nvme and not dedupe: print('fz-dtb-fixup: nothing to change'); shutil.copyfile(src, out); return 0
+    try: mic = plan_mic_vdd_micb(nodes) if '--mic-vdd-micb' in argv else []
+    except ValueError as e: print('fz-dtb-fixup: refused: %s' % e); return 1
+    if not acts and not usb and not snd and not wsa and not nvme and not dedupe and not mic: print('fz-dtb-fixup: nothing to change'); shutil.copyfile(src, out); return 0
     if '--dry-run' in argv:
         for path in nvme: print('fz-dtb-fixup: would enable %s (internal NVMe PCIe controller/PHY)' % path)
         for path, props in dedupe:
@@ -205,6 +237,7 @@ def main(argv):
         for path, keep, drop, _ in usb: print('fz-dtb-fixup: would drop PHY %s of %s (disabled provider), keep %s' % ([d[0] for d in drop], path, [k[0] for k in keep]))
         for path in snd: print('fz-dtb-fixup: would delete the DisplayPort dai-link %s' % path)
         for path, _ in wsa: print('fz-dtb-fixup: would move the reset of the right speaker amp %s to lpass_tlmm gpio13' % path)
+        for path, _ in mic: print('fz-dtb-fixup: would add "VA DMIC0", "vdd-micb" and "VA DMIC1", "vdd-micb" to the audio routing of %s' % path)
         return 0
     shutil.copyfile(src, out)
     for path in nvme:
@@ -234,6 +267,9 @@ def main(argv):
     for path, val in wsa:
         subprocess.run(['fdtput', '-t', 'x', str(out), path, 'reset-gpios'] + [hex(c) for c in val], check=True)
         print('fz-dtb-fixup: right speaker amp %s now resets on lpass_tlmm gpio13' % path)
+    for path, routes in mic:
+        subprocess.run(['fdtput', '-t', 's', str(out), path, 'audio-routing'] + routes + [MIC_ROUTES[0], MIC_SUPPLY, MIC_ROUTES[1], MIC_SUPPLY], check=True)
+        print('fz-dtb-fixup: added "VA DMIC0", "vdd-micb" and "VA DMIC1", "vdd-micb" to the audio routing of %s' % path)
     return 0
 
 
