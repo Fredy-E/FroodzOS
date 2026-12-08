@@ -9,6 +9,9 @@ IDENTITY="$SCRIPT_DIR/release_identity.py"
 OUTDIR=/mnt/d/FroodzOS-build
 LOWERSFS=${LOWERSFS:-$OUTDIR/airootfs-phase1.sfs}
 PINSHA=${PINSHA:-22dde19c5a9e0b2a6e00f30cce7d0866d08159e1127871793553cd0478d1aacf}
+# PKGS: extra packages for this build (space separated).  The 0.4 device-check additions are listed,
+# one package per line with a reason, in pkgs-0.4-extra.txt next to this script; use them with
+#   PKGS="$(sed 's/#.*//' "$SCRIPT_DIR/pkgs-0.4-extra.txt" | xargs)" FZ_ADD_ONLY=1 ...
 PKGS="${PKGS:-}"
 VER_ID=${VER_ID:-0.1.0-dev.2}
 BUILD_ID=${BUILD_ID:-maverick-public-dev-20261113.3}

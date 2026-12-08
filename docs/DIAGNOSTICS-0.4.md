@@ -9,10 +9,13 @@ half-written report. The tools are read-only except for the opt-in load and thei
 
 ```
 fz-powercheck [--battery] [--ac] [--cpu] [--thermal] [--disk]
+              [--bluetooth] [--keys] [--camera] [--video]
+              [--kernel-backstop | --expect-kernel-backstop]
               [--load --minutes N --abort-c C [--allow-desktop-stop]] [--report-dir DIR] [--no-report]
 ```
 
 - With no section flag it runs all read-only checks. `--cpu` covers cpufreq and cpuidle.
+  `--expect-kernel-backstop` implies the kernel backstop check and selects nothing else by itself.
 - `--battery` reads `capacity` or the energy/charge counters; a capacity of zero, a bad full
   counter or a current above the full value is not readable. `--ac` reads the non-battery
   power-supply `online` flags; an offline supply is INFO, not a failure. `--load` checks it
@@ -30,6 +33,36 @@ fz-powercheck [--battery] [--ac] [--cpu] [--thermal] [--disk]
   `blockdev --getro`); it never writes the disk. A missing NVMe device is SKIP unless
   `--expect-disk` is set or the board is the 83N3, where it is FAIL. The boot wrappers pass
   `--expect-disk`.
+- `--kernel-backstop` compares the running kernel with the image's pinned rebuilt kernel. The image
+  build writes `/etc/froodzos/kernel-backstop` with two key=value lines,
+  `uname_version=<uname -v of the rebuilt kernel>` and
+  `thermal_emergency_poweroff_delay_ms=10000`. The tool reads `os.uname().version` and that file.
+  Without `--expect-kernel-backstop` the result is INFO showing both values, or "no pinned file".
+  With the flag it is PASS only when the file exists, records the `10000` delay and its
+  `uname_version` equals the running `uname -v`. A missing file fails with "this image has no
+  pinned backstop kernel"; a missing or different version fails with "the running kernel is not
+  the pinned one"; any other delay fails too. This proves the pinned rebuilt kernel is the one
+  running, not that a forced power-off was exercised. `FZ_POWERCHECK_KERNEL_BACKSTOP` overrides
+  the file path and `FZ_POWERCHECK_UNAME_VERSION` the running version (tests).
+- `--bluetooth` is PASS only when an adapter (`/sys/class/bluetooth/hci*`) is present, every
+  Bluetooth rfkill switch has soft and hard `0` (or there is none), and the `bluetooth` service is
+  active. An adapter without `bluez`/`bluez-utils` or no adapter at all is SKIP with the reason;
+  a blocked or unreadable rfkill switch and an inactive service are FAIL. When the stack passes, a
+  single `bluetoothctl --timeout 5 scan on` (bounded by `timeout 15`) is recorded as INFO with the
+  number of devices seen; it never pairs anything. `FZ_POWERCHECK_BLUETOOTH`,
+  `FZ_POWERCHECK_RFKILL` and `FZ_POWERCHECK_BLUEZ_UNIT` override the paths.
+- `--keys` decodes `/sys/class/input/input*/capabilities/key` (64-bit words, most significant word
+  first) and looks for `KEY_MUTE` (113), `KEY_VOLUMEDOWN` (114) and `KEY_VOLUMEUP` (115). PASS when
+  one input device carries all three; FAIL when readable bitmaps carry only some; SKIP when no
+  bitmap is readable. `FZ_POWERCHECK_INPUT` overrides the sysfs root.
+- `--camera` needs a `video4linux` node (name in sysfs and a matching `/dev/video*`) for PASS. With
+  `v4l2-ctl` or `ffmpeg` installed it tries one frame per node (at most four nodes, 20 s each) and
+  PASSes on the first success; a node that yields no frame is FAIL. A node without a capture tool
+  is INFO; no node, or a name without a device node, is SKIP with the reason (camera support is
+  unproven). `FZ_POWERCHECK_VIDEO` overrides the sysfs root; `FZ_POWERCHECK_DEV` the device root.
+- `--video` decodes a generated 3 s test pattern to a null sink with `ffmpeg` (or
+  `gst-launch-1.0` when ffmpeg is absent) within 45 s and PASSes on exit 0. An error or a timeout
+  is FAIL; no decoder installed is SKIP. It uses no network and writes no file.
 - `--load` is the only heat source. It refuses to start unless all 20 CPU/cpuss zones are
   readable, then samples every thermal zone about once a second. It stops/fails if fewer than 20
   CPU/cpuss zones are readable in any sample, at or above `--abort-c` (default 95 C, clamped to
@@ -46,15 +79,23 @@ fz-powercheck [--battery] [--ac] [--cpu] [--thermal] [--disk]
   is not started.
 - It never writes any thermal, cooling, EC, hwmon, cpufreq or power-state attribute. The
   environment overrides `FZ_POWERCHECK_THERMAL`, `FZ_POWERCHECK_POWER_SUPPLY`,
-  `FZ_POWERCHECK_CPU`, `FZ_POWERCHECK_BLOCK` and `FZ_POWERCHECK_SYSFS` exist for tests.
+  `FZ_POWERCHECK_CPU`, `FZ_POWERCHECK_BLOCK`, `FZ_POWERCHECK_KERNEL_BACKSTOP`,
+  `FZ_POWERCHECK_UNAME_VERSION`, `FZ_POWERCHECK_BLUETOOTH`, `FZ_POWERCHECK_RFKILL`,
+  `FZ_POWERCHECK_INPUT`, `FZ_POWERCHECK_VIDEO`, `FZ_POWERCHECK_DEV` and `FZ_POWERCHECK_SYSFS`
+  exist for tests.
 
 ## Boot wrappers
 
 - `sudo fz-04-boot1` runs fz-accept stage 1 (`--no-flatpak`), then
-  `fz-powercheck --battery --ac --cpu --thermal --disk --expect-disk`, asks the B1 human checks
-  (touchpad gestures, brightness keys, volume/mute keys, microphone level, headphone jack,
-  Bluetooth pair, camera frame, software video), then runs the load last as
-  `fz-powercheck --load --minutes 10 --abort-c 95`. The load does not start unless the
+  `fz-powercheck --battery --ac --cpu --thermal --disk --expect-disk --bluetooth --keys --camera
+  --video --expect-kernel-backstop`, asks the B1 human checks (touchpad gestures, brightness keys,
+  volume/mute keys, microphone level, headphone jack, Bluetooth pair, camera frame, software
+  video), then runs the load last as `fz-powercheck --load --minutes 10 --abort-c 95`. The
+  automatic power/disk/device results are merged into the same report immediately before the
+  human ones: the kernel backstop, Bluetooth adapter/rfkill/service (with the bounded scan as
+  INFO), the volume/mute key codes, the camera node and frame attempt, and the software video
+  decode. The human questions stay: they test what the sysfs checks cannot (that the desktop acts
+  on the keys, that a real device pairs, that a visible picture appears). The load does not start unless the
   fz-powercheck thermal and AC results pass; a same-named coarse result from fz-accept is
   ignored. The load child's per-zone data is copied into the B1 report, and an interrupt still
   merges and writes every result collected so far; the interrupted child gets time to write
@@ -62,8 +103,8 @@ fz-powercheck [--battery] [--ac] [--cpu] [--thermal] [--disk]
   Inside the desktop the load is skipped (INCOMPLETE) for the reason above, and the wrapper says
   so. A partial report is saved just before the load starts and replaced by the final one (same
   file name), so a power-off or a closed session during the load cannot lose the earlier results.
-  `sudo fz-04-boot1 --load-only` (text-console boot entry) runs only the AC/thermal precheck and
-  the load, and writes the report as `B1-load`; inside the desktop it fails with "not started".
+  `sudo fz-04-boot1 --load-only` (text-console boot entry) runs only the AC/thermal/kernel-backstop
+  precheck and the load, and writes the report as `B1-load`; inside the desktop it fails with "not started".
 - `sudo fz-04-boot2` runs fz-accept stage 2, the same read-only powercheck, and asks the
   brightness-restore question. AC is informational here; B2 has no charger requirement.
 - `sudo fz-04-recovery` checks the text console, NVMe read-only flags and a USB write probe
@@ -190,4 +231,11 @@ See [ONE-SHOT-BOOTNEXT.md](ONE-SHOT-BOOTNEXT.md).
 use fake sysfs trees and stub the child commands. They cover source-qualified lookups, the
 20-zone load guard, mid-run zone loss, the 100 C clamp, real PMIC zone names, disk expectation,
 sane battery values, signal-safe reports, the persistence mount check and INCOMPLETE verdicts.
-Process and fake-child tests are skipped on Windows.
+`DeviceChecks` in `test_fz_powercheck.py` adds fake trees for every 0.4 device check: the pinned
+kernel backstop (missing pin, matching pin, mismatched `uname -v`, wrong delay, malformed pin,
+path and running-version overrides), Bluetooth
+(no adapter, no bluez, pass, blocked/unreadable rfkill, inactive service, bounded scan as INFO),
+the volume/mute key bitmap word order, the camera node/frame paths and the ffmpeg/GStreamer
+decode, including the environment overrides through the real command line.
+`tests/test_pkgs_04_extra.py` checks the 0.4 extra package list. Process and fake-child tests are
+skipped on Windows.

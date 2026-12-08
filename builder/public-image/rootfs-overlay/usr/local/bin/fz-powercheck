@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""fz-powercheck - read-only battery, AC, cpufreq, cpuidle, thermal and disk checks.
+"""fz-powercheck - read-only battery, AC, cpufreq, cpuidle, thermal, disk and device checks.
 
-By default it only reads sysfs and the block-device read-only flags.  The optional CPU load
-(--load --minutes N --abort-c C) is the only thing that heats the machine; it samples every
-thermal zone, stops every worker at or above the abort temperature, on Ctrl-C, on any error
-and when the program exits.  It never writes a thermal, cooling, EC, hwmon, cpufreq or
-power-state attribute and never writes to the internal disk.
+By default it only reads sysfs, the block-device read-only flags and a generated test pattern.
+The optional CPU load (--load --minutes N --abort-c C) is the only thing that heats the machine;
+it samples every thermal zone, stops every worker at or above the abort temperature, on Ctrl-C,
+on any error and when the program exits.  It never writes a thermal, cooling, EC, hwmon, cpufreq
+or power-state attribute and never writes to the internal disk.
 """
 import argparse
 import glob
 import multiprocessing
 import os
 import re
+import shutil
 import signal
 import sys
 import time
@@ -37,6 +38,16 @@ POWER_SUPPLY_ROOT = os.environ.get("FZ_POWERCHECK_POWER_SUPPLY", _sysfs("/sys/cl
 CPU_ROOT = os.environ.get("FZ_POWERCHECK_CPU", _sysfs("/sys/devices/system/cpu"))
 BLOCK_ROOT = os.environ.get("FZ_POWERCHECK_BLOCK", _sysfs("/sys/class/block"))
 DEV_ROOT = os.environ.get("FZ_POWERCHECK_DEV", "/dev")
+BLUETOOTH_ROOT = os.environ.get("FZ_POWERCHECK_BLUETOOTH", _sysfs("/sys/class/bluetooth"))
+RFKILL_ROOT = os.environ.get("FZ_POWERCHECK_RFKILL", _sysfs("/sys/class/rfkill"))
+INPUT_ROOT = os.environ.get("FZ_POWERCHECK_INPUT", _sysfs("/sys/class/input"))
+VIDEO_ROOT = os.environ.get("FZ_POWERCHECK_VIDEO", _sysfs("/sys/class/video4linux"))
+# The image build writes this pin (uname_version and thermal_emergency_poweroff_delay_ms); it is not a kernel
+# module parameter, because the delay is a local constant in thermal_core.c.  The path and the running
+# uname -v can be overridden for tests.
+KERNEL_BACKSTOP_FILE = os.environ.get("FZ_POWERCHECK_KERNEL_BACKSTOP", "/etc/froodzos/kernel-backstop")
+UNAME_VERSION_OVERRIDE = os.environ.get("FZ_POWERCHECK_UNAME_VERSION", "")
+BLUEZ_UNIT = os.environ.get("FZ_POWERCHECK_BLUEZ_UNIT", "/usr/lib/systemd/system/bluetooth.service")
 # Only real NVMe block devices (nvme0n1, nvme0n1p1): /dev also holds the controller nodes (nvme0) and nvme-fabrics.
 NVME_BLOCK_NAME = re.compile(r"^nvme[0-9]+n[0-9]+(p[0-9]+)?$")
 
@@ -340,6 +351,280 @@ def disk_required(expect_disk=False):
     return bool(expect_disk) or "83N3" in fz_diag.board_name().upper()
 
 
+def which(name):
+    """Path of an installed tool, or None.  One function so tests and the live image agree."""
+    return shutil.which(name)
+
+
+EXPECTED_PINNED_BACKSTOP_MS = "10000"
+
+
+def running_uname_version():
+    """The running kernel's uname -v; FZ_POWERCHECK_UNAME_VERSION overrides it for tests."""
+    if UNAME_VERSION_OVERRIDE:
+        return UNAME_VERSION_OVERRIDE
+    try:
+        return os.uname().version
+    except AttributeError:  # not POSIX (a test host): treat it as unreadable
+        return ""
+
+
+def read_pinned_backstop(path=None):
+    """The key=value pairs of the image's kernel-backstop pin; {} when the file is absent or unusable."""
+    values = {}
+    for line in fz_diag.read(path or KERNEL_BACKSTOP_FILE).splitlines():
+        name, sep, value = line.partition("=")
+        if sep:
+            values[name.strip()] = value.strip()
+    return values
+
+
+def check_kernel_backstop(expect=False, path=None, running=None):
+    """Compare the running kernel with the image's pinned rebuilt kernel.
+
+    An INFO without --expect-kernel-backstop.  With it, PASS needs a pin file that exists, records
+    thermal_emergency_poweroff_delay_ms=10000 and has the running uname -v.  This proves the pinned
+    rebuilt kernel is the one running; it does not prove a forced power-off was exercised.
+    """
+    path = path or KERNEL_BACKSTOP_FILE
+    running = running_uname_version() if running is None else running
+    pinned = read_pinned_backstop(path)
+    title = "Kernel emergency power-off backstop"
+    if not pinned:
+        detail = "no pinned file at %s; running uname -v = %s" % (path, running or "unreadable")
+        if not expect:
+            return add("kernel-backstop", title, INFO, detail)
+        return add("kernel-backstop", title, FAIL, detail + "; this image has no pinned backstop kernel")
+    pinned_version = pinned.get("uname_version", "")
+    delay = pinned.get("thermal_emergency_poweroff_delay_ms", "")
+    detail = ("pinned %s: uname_version=%s delay=%s ms; running uname -v = %s"
+              % (path, pinned_version or "?", delay or "?", running or "unreadable"))
+    if not expect:
+        return add("kernel-backstop", title, INFO, detail)
+    if delay != EXPECTED_PINNED_BACKSTOP_MS:
+        return add("kernel-backstop", title, FAIL,
+                   detail + "; the pin does not record thermal_emergency_poweroff_delay_ms=%s"
+                   % EXPECTED_PINNED_BACKSTOP_MS)
+    if not pinned_version or pinned_version != running:
+        return add("kernel-backstop", title, FAIL, detail + "; the running kernel is not the pinned one")
+    return add("kernel-backstop", title, PASS,
+               detail + "; the pinned rebuilt kernel is running (no forced power-off was exercised)")
+
+
+def bluetooth_adapters(root=None):
+    root = root or BLUETOOTH_ROOT
+    return [os.path.basename(path) for path in sorted(glob.glob(os.path.join(root, "hci*")), key=_natural_key)
+            if os.path.isdir(path)]
+
+
+def bluetooth_rfkill(root=None):
+    """Every Bluetooth rfkill switch with its soft and hard block state."""
+    root = root or RFKILL_ROOT
+    rows = []
+    for path in sorted(glob.glob(os.path.join(root, "rfkill*")), key=_natural_key):
+        if not os.path.isdir(path) or fz_diag.read(os.path.join(path, "type")) != "bluetooth":
+            continue
+        rows.append({"name": os.path.basename(path),
+                     "soft": fz_diag.read(os.path.join(path, "soft"), "?"),
+                     "hard": fz_diag.read(os.path.join(path, "hard"), "?")})
+    return rows
+
+
+def bluez_installed():
+    return bool(which("bluetoothctl") or which("bluetoothd") or os.path.isfile(BLUEZ_UNIT))
+
+
+def bluetooth_scan():
+    """One short scan for the report only: bounded, never pairs, and a failure is INFO, not FAIL."""
+    title = "Bluetooth scan (bounded, no pairing)"
+    if not which("bluetoothctl"):
+        return add("bluetooth-scan", title, INFO, "bluetoothctl is not installed")
+    rc, out = fz_diag.run(["timeout", "15", "bluetoothctl", "--timeout", "5", "scan", "on"], 30)
+    if rc == 124:
+        return add("bluetooth-scan", title, INFO, "did not finish within 15 s; no count")
+    count = len(set(re.findall(r"^Device ([0-9A-Fa-f:]{17})", out, re.M)))
+    return add("bluetooth-scan", title, INFO, "%d device(s) seen in up to 5 s (exit %s)" % (count, rc))
+
+
+def check_bluetooth(bluetooth_root=None, rfkill_root=None):
+    """Adapter present, rfkill not blocked, bluez service active; a missing device or bluez is SKIP."""
+    title = "Bluetooth adapter, rfkill and service"
+    adapters = bluetooth_adapters(bluetooth_root)
+    switches = bluetooth_rfkill(rfkill_root)
+    rfkill_text = ", ".join("%s soft=%s hard=%s" % (row["name"], row["soft"], row["hard"])
+                            for row in switches) or "no bluetooth rfkill"
+    if not adapters:
+        return add("bluetooth", title, SKIP,
+                   "no Bluetooth adapter (hci*) in sysfs; %s" % rfkill_text)
+    adapter_text = ", ".join(adapters)
+    if not bluez_installed():
+        return add("bluetooth", title, SKIP,
+                   "adapter %s present, but bluez/bluez-utils is not installed; %s" % (adapter_text, rfkill_text))
+    unreadable = [row for row in switches if row["soft"] not in ("0", "1") or row["hard"] not in ("0", "1")]
+    if unreadable:
+        return add("bluetooth", title, FAIL,
+                   "adapter %s; rfkill state unreadable: %s" % (
+                       adapter_text, ", ".join("%s soft=%s hard=%s" % (row["name"], row["soft"], row["hard"])
+                                               for row in unreadable)))
+    blocked = [row for row in switches if row["soft"] == "1" or row["hard"] == "1"]
+    if blocked:
+        return add("bluetooth", title, FAIL,
+                   "adapter %s; blocked rfkill: %s" % (
+                       adapter_text, ", ".join("%s soft=%s hard=%s" % (row["name"], row["soft"], row["hard"])
+                                               for row in blocked)))
+    rc, out = fz_diag.run(["systemctl", "is-active", "bluetooth"], 15)
+    service = out.strip() or "exit %s" % rc
+    if service != "active":
+        return add("bluetooth", title, FAIL,
+                   "adapter %s; %s; bluetooth service is %s" % (adapter_text, rfkill_text, service))
+    add("bluetooth", title, PASS, "adapter %s; %s; bluetooth service active" % (adapter_text, rfkill_text))
+    bluetooth_scan()
+
+
+VOLUME_KEY_CODES = ((113, "KEY_MUTE"), (114, "KEY_VOLUMEDOWN"), (115, "KEY_VOLUMEUP"))
+
+
+def key_bitmap(path):
+    """The KEY_* bitmap words of one input device, least significant word first; None when unreadable."""
+    text = fz_diag.read(path)
+    if not text:
+        return None
+    try:
+        # sysfs prints the bitmap most significant word first (64-bit words on ARM64)
+        return [int(word, 16) for word in reversed(text.split())]
+    except ValueError:
+        return None
+
+
+def has_key(words, code):
+    index = code // 64
+    return words is not None and index < len(words) and bool(words[index] >> (code % 64) & 1)
+
+
+def input_key_devices(root=None):
+    root = root or INPUT_ROOT
+    devices = []
+    for path in sorted(glob.glob(os.path.join(root, "input*", "capabilities", "key")), key=_natural_key):
+        device = os.path.basename(os.path.dirname(os.path.dirname(path)))
+        devices.append({"device": device,
+                        "name": fz_diag.read(os.path.join(os.path.dirname(os.path.dirname(path)), "name")),
+                        "keys": key_bitmap(path)})
+    return devices
+
+
+def check_volume_keys(input_root=None):
+    """PASS when one input device's key bitmap holds KEY_MUTE, KEY_VOLUMEDOWN and KEY_VOLUMEUP."""
+    title = "Volume and mute keys in the input keymaps"
+    devices = input_key_devices(input_root)
+    readable = [device for device in devices if device["keys"]]
+    if not readable:
+        return add("volume-keys", title, SKIP,
+                   "no readable input key bitmap under %s" % (input_root or INPUT_ROOT))
+    for device in readable:
+        if all(has_key(device["keys"], code) for code, _ in VOLUME_KEY_CODES):
+            return add("volume-keys", title, PASS,
+                       "%s %s has KEY_MUTE, KEY_VOLUMEDOWN and KEY_VOLUMEUP"
+                       % (device["device"], device["name"] or "(no name)"))
+    found = [name for code, name in VOLUME_KEY_CODES
+             if any(has_key(device["keys"], code) for device in readable)]
+    return add("volume-keys", title, FAIL,
+               "none of the %d readable input devices has all three keys (found: %s)"
+               % (len(readable), ", ".join(found) or "none"))
+
+
+CAMERA_CAPTURE_TIMEOUT_S = 20
+
+
+def video_nodes(video_root=None, dev_root=None):
+    root = video_root or VIDEO_ROOT
+    dev = dev_root or DEV_ROOT
+    nodes = []
+    for path in sorted(glob.glob(os.path.join(root, "video*")), key=_natural_key):
+        node = os.path.basename(path)
+        nodes.append({"node": node, "name": fz_diag.read(os.path.join(path, "name")),
+                      "dev": os.path.join(dev, node),
+                      "present": os.path.exists(os.path.join(dev, node))})
+    return nodes
+
+
+def choose_camera_tool():
+    for name in ("v4l2-ctl", "ffmpeg"):
+        if which(name):
+            return name
+    return None
+
+
+def capture_frame(tool, device):
+    if tool == "v4l2-ctl":
+        argv = ["v4l2-ctl", "--device", device, "--stream-mmap", "--stream-count=1",
+                "--stream-to=/dev/null"]
+    else:
+        argv = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "v4l2",
+                "-i", device, "-frames:v", "1", "-f", "null", "-"]
+    return fz_diag.run(argv, CAMERA_CAPTURE_TIMEOUT_S)
+
+
+def check_camera(video_root=None, dev_root=None):
+    """PASS with a video4linux node and one captured frame; a node without a tool is INFO."""
+    title = "Camera capture node and one frame"
+    nodes = video_nodes(video_root, dev_root)
+    if not nodes:
+        return add("camera", title, SKIP,
+                   "no video4linux node; camera support is unproven and the camera is optional")
+    listing = ", ".join("%s %s" % (node["dev"], node["name"] or "(no name)") for node in nodes)
+    present = [node for node in nodes if node["present"]]
+    if not present:
+        return add("camera", title, SKIP,
+                   "video4linux node(s) %s but no matching /dev/video*" % listing)
+    tool = choose_camera_tool()
+    if not tool:
+        return add("camera", title, INFO,
+                   "%s present; no v4l2-ctl or ffmpeg installed, so no frame was captured" % listing)
+    failures = []
+    for node in present[:4]:
+        rc, out = capture_frame(tool, node["dev"])
+        if rc == 0:
+            return add("camera", title, PASS,
+                       "one frame captured from %s (%s) with %s" % (node["dev"], node["name"] or "(no name)", tool))
+        failures.append("%s: exit %s%s" % (node["dev"], rc,
+                                          (" " + out.splitlines()[-1][:120]) if out.strip() else ""))
+    return add("camera", title, FAIL,
+               "capture node(s) present but no frame could be captured: " + "; ".join(failures))
+
+
+VIDEO_DECODE_TIMEOUT_S = 45
+VIDEO_DECODERS = (
+    ("ffmpeg", ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                "-i", "testsrc=size=320x240:rate=15", "-t", "3", "-f", "null", "-"]),
+    ("gst-launch-1.0", ["gst-launch-1.0", "-q", "videotestsrc", "num-buffers=45", "!", "fakesink"]),
+)
+
+
+def choose_decoder():
+    for name, argv in VIDEO_DECODERS:
+        if which(name):
+            return name, argv
+    return None, []
+
+
+def check_video_decode():
+    """Decode a generated 3 s test pattern to a null sink; no decoder installed is SKIP."""
+    title = "Software video decode (3 s test pattern)"
+    name, argv = choose_decoder()
+    if not name:
+        return add("video-decode", title, SKIP, "no decoder installed (ffmpeg or gst-launch-1.0)")
+    rc, out = fz_diag.run(argv, VIDEO_DECODE_TIMEOUT_S)
+    if rc == 0:
+        return add("video-decode", title, PASS,
+                   "3 s test pattern decoded with %s within %d s" % (name, VIDEO_DECODE_TIMEOUT_S))
+    if rc == 124:
+        return add("video-decode", title, FAIL,
+                   "%s did not finish within %d s" % (name, VIDEO_DECODE_TIMEOUT_S))
+    tail = " | ".join(out.splitlines()[-2:])[:200]
+    return add("video-decode", title, FAIL,
+               "%s exited %s%s" % (name, rc, ": " + tail if tail else ""))
+
+
 def _worker_count():
     env = os.environ.get("FZ_POWERCHECK_WORKERS", "")
     if env.isdigit() and int(env) > 0:
@@ -506,14 +791,15 @@ def run_load(minutes=DEFAULT_MINUTES, abort_c=DEFAULT_ABORT_C, thermal_root=None
 
 
 def _select(args, flags):
-    any_flag = any(getattr(args, name) for name in flags)
+    any_flag = any(getattr(args, name) for name in flags) or args.expect_kernel_backstop
     if not any_flag and not args.load:
         return {name: True for name in flags}
     return {name: bool(getattr(args, name)) for name in flags}
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Read-only FroodzOS power, CPU, thermal and disk checks.")
+    parser = argparse.ArgumentParser(
+        description="Read-only FroodzOS power, CPU, thermal, disk and device checks.")
     parser.add_argument("--battery", action="store_true", help="check the battery")
     parser.add_argument("--ac", action="store_true", help="check the AC/USB-C power supply")
     parser.add_argument("--cpu", action="store_true", help="check cpufreq and cpuidle")
@@ -521,6 +807,16 @@ def main(argv=None):
     parser.add_argument("--disk", action="store_true", help="check the internal NVMe read-only flags")
     parser.add_argument("--expect-disk", action="store_true",
                         help="fail when no NVMe block device is present (automatic on the 83N3)")
+    parser.add_argument("--bluetooth", action="store_true",
+                        help="check the Bluetooth adapter, rfkill and the bluez service")
+    parser.add_argument("--keys", action="store_true", help="check the volume and mute key codes")
+    parser.add_argument("--camera", action="store_true", help="check the camera node and try one frame")
+    parser.add_argument("--video", action="store_true", help="decode a generated test pattern (software playback)")
+    parser.add_argument("--kernel-backstop", action="store_true",
+                        help="compare the running kernel with the image's pinned backstop kernel")
+    parser.add_argument("--expect-kernel-backstop", action="store_true",
+                        help="fail unless the image pin matches the running kernel and records a 10000 ms delay "
+                             "(also runs the check)")
     parser.add_argument("--load", action="store_true", help="opt in to the all-core CPU busy loop")
     parser.add_argument("--minutes", type=float, default=DEFAULT_MINUTES, help="load duration in minutes (default 10)")
     parser.add_argument("--abort-c", type=float, default=DEFAULT_ABORT_C, help="stop/fail at this temperature (default 95)")
@@ -539,8 +835,9 @@ def main(argv=None):
         args.abort_c = MAX_ABORT_C
 
     started = time.time()
-    selected = _select(args, ("battery", "ac", "cpu", "thermal", "disk"))
-    print("fz-powercheck: read-only power/CPU/thermal/disk checks%s\n"
+    selected = _select(args, ("battery", "ac", "cpu", "thermal", "disk", "bluetooth", "keys", "camera",
+                              "video", "kernel_backstop"))
+    print("fz-powercheck: read-only power/CPU/thermal/disk/device checks%s\n"
           % (" (load opted in)" if args.load else ""), flush=True)
     if selected["battery"]:
         check_battery()
@@ -554,6 +851,16 @@ def main(argv=None):
         check_cooling()
     if selected["disk"]:
         check_disk(required=disk_required(args.expect_disk))
+    if selected["bluetooth"]:
+        check_bluetooth()
+    if selected["keys"]:
+        check_volume_keys()
+    if selected["camera"]:
+        check_camera()
+    if selected["video"]:
+        check_video_decode()
+    if selected["kernel_backstop"] or args.expect_kernel_backstop:
+        check_kernel_backstop(expect=args.expect_kernel_backstop)
     load_info = None
     if args.load:
         power = next((item for item in RESULTS if item["id"] == "ac"), None) or check_ac()

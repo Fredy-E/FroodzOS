@@ -37,8 +37,10 @@ build to it. See [POLICY.md](POLICY.md).
 - [ ] **Build the candidate.** Use the tools in `builder/public-image/`: `build-root.sh` for the root (with
   `build-public-root.sh` for the initial filtered root), `build-public-uki.py` for the UKIs, `make-menu-release.py`
   for the GRUB menu and `make-usb-image.sh` for the raw USB image. Record the exact source revision, toolchain and
-  input hashes. `build-root.sh` also generates `/opt/wine-base` with `make-wine-base.sh`; record its key, file count,
-  byte size and tree digest in the manifest.
+  input hashes. For the 0.4 device checks, add the packages listed with their reasons in
+  `builder/public-image/pkgs-0.4-extra.txt` (`bluez`, `bluez-utils`, `usbutils`) through `PKGS` with
+  `FZ_ADD_ONLY=1`, so the tested desktop and graphics stack stay as they are. `build-root.sh` also generates
+  `/opt/wine-base` with `make-wine-base.sh`; record its key, file count, byte size and tree digest in the manifest.
 - [ ] **Compare file listings.** Run `sfs-delta.py` on every build and review every difference. A silent truncation is
   possible if the filter stops early; it happened once during development.
 - [ ] **Emulator test.** Run `qemu-public.py` against a copy of the image. Record what it checked. This is an emulator

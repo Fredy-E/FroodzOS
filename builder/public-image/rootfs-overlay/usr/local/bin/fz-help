@@ -13,7 +13,7 @@ have() { if [ -f "$bin/$1" ] || [ -f "$bin/../sbin/$1" ]; then printf '  %-19s %
 echo 'FroodzOS fz-* commands:'
 have fz-04-all "the whole 0.4 test in one go: checks, automatic restart, checks, power off; --load adds the CPU load"
 have fz-04-autorun "start the 0.4 test by itself after a Windows request (test menu entries only, runs once)"
-have fz-04-boot1 "first 0.4 record boot: stage 1, power, thermal and disk checks; --load-only runs the CPU load (text console)"
+have fz-04-boot1 "first 0.4 record boot: stage 1, power, thermal, disk and device checks; --load-only runs the CPU load (text console)"
 have fz-04-boot2 "second 0.4 record boot: stage 2, persistence, brightness, Wi-Fi and disk re-check"
 have fz-04-recovery "recovery boot check: text console, internal disk read-only, stick writable"
 have fz-accept "run the two-stage acceptance test; run it again after a reboot for stage 2"
@@ -28,7 +28,7 @@ have fz-kexec-uki "stage or kexec into a changed kernel/device tree; experimenta
 have fz-mount-image "attach a disk image read-only through udisks and open its file system"
 have fz-open "open a file with the right viewer or helper; it never executes the file"
 have fz-persist "mount FROODZ_PERSIST and bind the kept folders at boot when fz_persist=1 (used by its service)"
-have fz-powercheck "read-only battery, power, thermal and disk checks; optional CPU load with an abort limit"
+have fz-powercheck "read-only power, thermal, disk, Bluetooth, key, camera and video checks; optional CPU load with an abort limit"
 have fz-record-journald "write the record-everything journald policy when the boot has fz_record=full"
 have fz-record-on "check or print whether the boot has fz_record=full (--print, --excess, --help)"
 have fz-smartlog "boot recorder: run, once, report, snapshot, status or prune SmartLog data"

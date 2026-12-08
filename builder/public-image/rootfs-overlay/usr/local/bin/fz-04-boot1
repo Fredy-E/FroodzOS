@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""fz-04-boot1 - one command for B1: stage 1, power/thermal/disk checks, human checks, 10-minute load.
+"""fz-04-boot1 - one command for B1: stage 1, power/thermal/disk/device checks, human checks, 10-minute load.
 
 The fz-accept stage and fz-powercheck run into private folders; this wrapper writes the one
 JSON and one text report for the boot to the stick (fsync before it returns).  The optional
-load runs last and fails at or above the abort temperature.
+load runs last and fails at or above the abort temperature.  The automatic device checks
+(kernel power-off backstop, Bluetooth adapter/rfkill/service, volume/mute key codes, camera
+node and frame, software video decode) are reported next to the matching human questions.
 
 The load heats the processor past the desktop's 80 C safety stop (kestrel-graphics.service),
 which would close the desktop session and this shell with it.  Inside the desktop the load is
@@ -105,13 +107,14 @@ def main(argv=None):
 
         with fz_diag.report_even_if_stopped(results, TOOL, boot_entry):
             if args.load_only:
-                fz_diag.run_and_collect(powercheck_tool(), ["--ac", "--thermal"], power_dir, 900, results,
-                                        "fz-powercheck")
+                fz_diag.run_and_collect(powercheck_tool(), ["--ac", "--thermal", "--expect-kernel-backstop"],
+                                        power_dir, 900, results, "fz-powercheck")
             else:
                 fz_diag.run_and_collect(accept_tool(), ["--stage1", "--no-flatpak", "--no-prompts"],
                                         accept_dir, 7200, results, "fz-accept-stage1")
                 fz_diag.run_and_collect(powercheck_tool(),
-                                        ["--battery", "--ac", "--cpu", "--thermal", "--disk", "--expect-disk"],
+                                        ["--battery", "--ac", "--cpu", "--thermal", "--disk", "--expect-disk",
+                                         "--bluetooth", "--keys", "--camera", "--video", "--expect-kernel-backstop"],
                                         power_dir, 900, results, "fz-powercheck")
                 ask_humans(results, not args.no_prompts)
             if args.no_load:
