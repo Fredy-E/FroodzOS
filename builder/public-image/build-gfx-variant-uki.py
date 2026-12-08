@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Rebuild a UKI with a different /etc/kestrel-graphics-env in its initramfs (run in the CachyOSBuilder distro, no media writes).
 
-    build-gfx-variant-uki.py <source.efi> <env-file | -> <out.efi> [<cpio-entry>=<file> ...]
+    build-gfx-variant-uki.py <source.efi> <env-file | -> <out.efi> [<cpio-entry>=<file> | @dtb=<file> | @linux=<file> ...]
 
 `-` keeps the environment file unchanged (and prints it). Only the .initrd section changes; everything else is copied as is.
+`@dtb=<file>` replaces the .dtbauto section; `@linux=<file>` replaces the .linux section (the raw arm64 Image) and nothing else,
+so the .uname release string stays as it is (a rebuilt kernel with the same release string, e.g. a changed config constant).
 The cpio entry is rebuilt (header size field, padding) so no other entry moves.
 """
 import importlib.util, fcntl, lzma, subprocess, sys
@@ -63,10 +65,14 @@ print('--- current %s (%d bytes):\n%s' % (NAME, len(old), old.decode('utf-8', 'r
 import hashlib
 repl = [] if envfile == '-' else [(NAME, Path(envfile))]
 DTB_OVERRIDE = None
+LINUX_OVERRIDE = None
 for extra in sys.argv[4:]:        # optional <cpio-entry>=<file>, any entry of the initramfs (e.g. etc/kestrel-graphics-supervisor); '@dtb=<file>' replaces the .dtbauto section
     en, _, fn = extra.partition('=')
     if en == '@dtb':
         DTB_OVERRIDE = Path(fn)
+        continue
+    if en == '@linux':
+        LINUX_OVERRIDE = Path(fn)
         continue
     repl.append((en, Path(fn)))
 for en, fp in repl:
@@ -85,6 +91,8 @@ work = Path('/mnt/d/FroodzOS-build/uki-gfx-work'); work.mkdir(parents=True, exis
 (work / 'initrd.new').write_bytes(head + new_xz)
 for name in ('.linux', '.osrel', '.cmdline', '.hwids', '.sbat'):
     (work / (name[1:] + '.input')).write_bytes(secs[name])
+if LINUX_OVERRIDE is not None:
+    (work / 'linux.input').write_bytes(LINUX_OVERRIDE.read_bytes())
 (work / 'tp.dtb').write_bytes(DTB_OVERRIDE.read_bytes() if DTB_OVERRIDE else secs['.dtbauto'])
 (work / 'build.conf').write_bytes(b'[UKI]\n')
 LOCK.parent.mkdir(parents=True, exist_ok=True); LOCK.touch(exist_ok=True)
@@ -99,7 +107,9 @@ with LOCK.open('rb') as lock:
     r = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, 'stubblify failed: ' + r.stderr[-300:]
 ns, nm, nh = m.sections(out.read_bytes())
-assert all(ns[k] == secs[k] for k in secs if k not in ('.initrd', '.dtbauto')), 'an unexpected section changed'
+assert all(ns[k] == secs[k] for k in secs if k not in ('.initrd', '.dtbauto', '.linux')), 'an unexpected section changed'
+assert LINUX_OVERRIDE is not None or ns['.linux'] == secs['.linux'], 'the kernel changed without @linux'
+assert LINUX_OVERRIDE is None or ns['.linux'].rstrip(b'\0') == LINUX_OVERRIDE.read_bytes().rstrip(b'\0'), 'kernel section is not the supplied one'
 assert DTB_OVERRIDE is not None or ns['.dtbauto'] == secs['.dtbauto'], 'the device tree changed without @dtb'
 assert DTB_OVERRIDE is None or ns['.dtbauto'].rstrip(b'\0') == DTB_OVERRIDE.read_bytes().rstrip(b'\0'), 'device tree section is not the supplied one'
-print('built', out, out.stat().st_size, 'bytes; only .initrd' + (' and .dtbauto' if DTB_OVERRIDE else '') + ' differ')
+print('built', out, out.stat().st_size, 'bytes; only .initrd' + (' and .dtbauto' if DTB_OVERRIDE else '') + (' and .linux' if LINUX_OVERRIDE else '') + ' differ')

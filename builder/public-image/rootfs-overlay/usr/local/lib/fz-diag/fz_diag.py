@@ -171,6 +171,7 @@ def tool_path(name, here=None):
 GRUBENV_SIZE = 1024
 GRUBENV_HEADER = "# GRUB Environment Block\n"
 WINDOWS_ENTRY_ID = "fz_windows"   # the menu entry that hands over to the internal disk's Windows Boot Manager
+SELFTEST_ENTRY_ID = "fz_selftest"   # the release menu's 0.4 self-test entry (kernel line with fz_test_autorun=1)
 
 
 def grubenv_encode(variables):
@@ -196,6 +197,11 @@ def grubenv_decode(data):
 
 def grubenv_path():
     return os.path.join(BOOTMNT, "boot", "grub", "grubenv")
+
+
+def selftest_entry_available():
+    """True when the stick's menu has the self-test entry (the release menu); older test menus start the test entry by default."""
+    return ("--id %s" % SELFTEST_ENTRY_ID) in read(os.path.join(BOOTMNT, "boot", "grub", "grub.cfg"))
 
 
 def windows_entry_available():
