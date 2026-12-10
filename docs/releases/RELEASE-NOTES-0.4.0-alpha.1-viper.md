@@ -1,14 +1,14 @@
 # FroodzOS 0.4 Viper — ARM64 Alpha (`0.4.0-alpha.1`, Lenovo 83N3 only) — DRAFT
 
-> **Draft of 2026-12-04. Nothing is released.** Items marked *TO FILL* have no value yet. Do not
-> publish this file as release notes before the owner has authorised the release (`POLICY.md`,
-> gate 6).
+> **Draft of 2026-12-04; c1 evidence added 2026-12-10. Nothing is released.** Do not publish this
+> file as release notes before the owner has authorised the release (`POLICY.md`, gate 6).
 
 **An alpha for one laptop only:** the Lenovo IdeaPad Slim 3 15Q8X10 (83N3, Snapdragon X1-26-100).
 It will not boot on other machines. It is a live system that runs from a USB stick. The internal
-disk is intended to be visible but read-only; the pre-udev guard is not yet in any 0.4 image or
-candidate.
-Build id: *TO FILL*.
+disk is intended to be visible but read-only; candidate c1's boot checks found the internal NVMe
+nodes read-only, while whether the flag is set before udev opens them is not part of the c1
+evidence.
+Build id: `viper-public-alpha-20261208.1` (candidate c1).
 
 > **Security warning: "keep files" trusts any drive labelled `FROODZ_PERSIST`.** The "keep files"
 > boot entry (and the option `fz_persist=1`) takes a partition with that label from **any attached
@@ -18,34 +18,36 @@ Build id: *TO FILL*.
 
 ## What 0.4 proposes to change since 0.3
 
-Everything below is a proposal. None of it has been established on a 0.4 candidate.
+These were proposals for 0.4. Candidate c1 now carries most of them, and the c1 section under
+"Test results" records what passed. Items not settled there stay proposals.
 
-- **Safety:** a proposed kernel setting for a 10 s thermal emergency-poweroff delay (it needs a
-  rebuild and has not been built), a userspace thermal guard, a pre-udev internal-NVMe read-only
-  guard, and one-command B1-B3 diagnostics that write one JSON and one text report per boot.
-- **Input and panel:** tap-to-click and natural scrolling defaults, brightness persistence, and
-  volume/mute key checks. Touchpad gestures remain unproven until B1.
+- **Safety:** the c1 kernel carries the 10 s thermal emergency-poweroff delay (`10000` ms); the
+  userspace thermal guard ran during c1's 10-minute load; the internal-NVMe read-only check passed
+  after boot; and the boot 1 and boot 2 diagnostics ran on c1. The recovery entry did not run on
+  the laptop.
+- **Input and panel:** the volume/mute key check passed on c1. Tap-to-click, natural scrolling and
+  brightness persistence were not separately confirmed. Touchpad gestures remain unproven.
 - **Audio:** two microphone routes in the device tree and a jack check without a listening test.
-  The microphone remains unproven until B1.
-- **Devices:** Bluetooth pairing, one camera frame and software video playback are proposed as
-  B1 checks. The required Bluetooth packages are not in the build files today.
+  The microphone remains unproven: c1 did not ask the human question.
+- **Devices:** the Bluetooth adapter and service, one camera frame and software video playback
+  passed on c1. Bluetooth pairing with a device was not tested.
 - **Graphics:** GPU acceleration is **not shipped and not claimed**. External displays stay out.
 
 ## What exists today
 
 | Item | State |
 |---|---|
-| 0.4 build recipe, image, manifest, checksums, signature, tag | Does not exist. |
-| `fz-powercheck` | Code only, merged into main but in no release; unit tests exist; ran in QEMU on combined test builds, which are not release candidates; ran on the laptop in the r48 and r50 test builds (the load stopped at 95 C on r48 and ran the full 10 minutes on r50); not built into a 0.4 image. |
-| `fz-04-boot1`, `fz-04-boot2`, `fz-04-recovery`, shared report helper | Code only, merged into main but in no release; unit tests exist; ran on the laptop in the r48 and r49 test builds (not release candidates): r49 boot 1 passed 47 checks with 0 failures, boot 2 passed 32 with 0 failures, with the human questions skipped; the all-core load was run on the text console in r48 (it reached 95.1 C after 120 s and stopped as designed) and ran to completion in r50 (10 minutes, guard cap active, peak 95.5 C); `fz-04-recovery` ran once in QEMU; not built into a 0.4 image. |
-| `fz-04-all` (the whole test in one command: checks, automatic restart, checks, optional load) | Code only, merged into main but in no release; unit tests exist; ran once on the laptop in the r50 test build (not a release candidate), hands-off in about 16 minutes: boot 1 passed 47 checks, the laptop restarted by itself, boot 2 passed 32, the 10-minute load on the text screen passed 7, and the laptop powered itself off; no check failed. The recovery path for a restart that hangs has not been exercised. |
-| One-Shot BootNext (`fz-04-autorun`, menu entry `Windows (internal disk)`, one-shot `next_entry` in `grubenv`, `tools/fz-stick-test.ps1`, `tools/one-shot-bootnext.cmd`) | Code only, merged into main but in no release; unit tests exist. The menu logic ran in the emulator against the stick's real GRUB (six cases: one-shot to the Windows entry, empty, missing and damaged `grubenv`, other variables kept, unknown id; the Windows entry chain-loaded a second GRUB). The r51 test build passed the emulator main and two-boot tests with the new service installed. First laptop run (r51, 2026-12-07): the firmware accepted the created entry and the one-time start, the request ran by itself and the first half of the test ran (43 pass, 3 fail: a DNS check and a 7-Zip install in an overlapping hand-started run). The restart between the halves went to Windows, so the second half and the return through the stick's menu have **not** run on the laptop. The r52 test build (`0.4.0-dev.5`, on the stick; owner chose option A on 2026-12-08) sets the firmware's one-time start once more from Linux before that restart; the emulator main and install/restore cycle passed on the real image and the firmware-variable code ran against a real guest efivarfs (entry created, `BootNext` written, refusal on a wrong boot, withdrawn, removed, nothing left behind). **Laptop run of r52 (2026-12-08): the whole round trip worked.** Windows armed the stick once; boot 1 ran (46 pass, 0 fail), the stick set the one-time start again and the restart landed back on the stick; boot 2 ran (31 pass, 0 fail, the downloads, `fz-app` restore, AppImage and both 7-Zip installs survived the restart); the summary verdict is PASS; the firmware then started Windows by itself. About 13 minutes from the request to Windows. The load was not requested, and the charger was not connected during the test. The firmware itself added one entry, `Boot0001` "EFI USB Device (KingstonDataTraveler 3.0)", at the END of `BootOrder` (now `0004 0001`; Windows stays first); our tools wrote neither. The Windows tool creates one firmware entry only when run with `-Yes` and never changes the boot order. |
-| `fz-thermal-guard` | Code only, merged into main but in no release; unit tests exist, including the 90 C gradual stage 1 (one frequency level down per 2 s poll, one level up per 20 s hold below 82 C); ran in QEMU on combined test builds, which are not release candidates; ran on the laptop in the r50 test build, but with the old one-step cap: under the 10-minute all-core load it capped both processor groups from 2957 to 710 MHz at 95.1 C and the temperature held at 85 to 86 C (peak 95.5 C). The new gradual behaviour is unit-tested only; no laptop load has run with it. The 105 C power-off stage has not been exercised; not built into a 0.4 image. |
-| Pre-udev internal-NVMe guard | Code only, merged into main but in no release; unit tests exist; ran in QEMU on a combined test build with a stand-in NVMe disk, read-only before udev; that build is not a release candidate; on the laptop (r50 test build, not a candidate) `fz-04-boot1` found all five internal NVMe nodes read-only after boot, while that the flag is set before udev opens them is shown only in QEMU; not built into a 0.4 image. |
-| Kernel `CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS` | Kernels built so far use `0`, so there is no forced power-off fallback. Main sets `10000`, which adds a 10 s delay after the orderly request only once a kernel is rebuilt; no such 0.4 build exists. |
-| Brightness persistence and touchpad defaults | Code only, merged into main but in no release; the backlight service and touchpad default file ran in QEMU on combined test builds, which are not release candidates; no 0.4 image. |
-| Microphone device-tree routes | Change only in main, no device tree rebuilt from it; UCM files unchanged; never run on a 0.4 candidate. |
-| Bluetooth packages, camera work, video work, volume-key work | Planned; no 0.4 code. |
+| 0.4 build recipe, image, manifest, checksums, signature, tag | Candidate c1 exists: build `viper-public-alpha-20261208.1`, source commit and image hashes below. No tag and no release: the alpha tag stays blocked on the owner's rights review (Helium trademark/artwork) and signing key. |
+| `fz-powercheck` | Built into candidate c1. Unit tests exist. Ran in the c1 emulator tests and on the laptop: run 1 read the power/thermal data; run 2 ran the 10-minute load (8 workers, 599 samples, abort limit 100 C, peak 90.7 C, completed). |
+| `fz-04-boot1`, `fz-04-boot2`, `fz-04-recovery`, shared report helper | Built into candidate c1. Unit tests exist. `fz-04-boot1` and `fz-04-boot2` ran on c1 in both laptop runs (boot 1: 52 pass, 0 fail; boot 2: 32 pass, 0 fail). `fz-04-recovery` still has only the earlier QEMU run and has not run on the laptop. |
+| `fz-04-all` (the whole test in one command: checks, automatic restart, checks, optional load) | Built into candidate c1. Ran twice on the laptop from c1's own menu: run 1 (2026-12-08, no load) and run 2 (2026-12-09, 10-minute load); both verdicts PASS. The recovery path for a restart that hangs has not been exercised. |
+| One-Shot BootNext (`fz-04-autorun`, menu entry `Windows (internal disk)`, one-shot `next_entry` in `grubenv`, `tools/fz-stick-test.ps1`, `tools/one-shot-bootnext.cmd`) | Built into candidate c1 and used for both c1 laptop runs. Windows armed the stick once; boot 1 ran; the stick set the one-time start again before the middle restart; boot 2 ran and the stick returned to Windows by itself. Run 1 (2026-12-08, request `20261208T210905Z`, no load) and run 2 (2026-12-09, request `20261209T064005Z`, 10-minute load), both PASS. Our tools did not change the firmware boot order. Two tool fixes made after the runs are listed under "Test results". |
+| `fz-thermal-guard` | Built into candidate c1. Unit tests exist, including the 90 C gradual stage 1. Ran during the c1 10-minute load on 2026-12-09; the stick's journal snapshot ended when the load started, so whether stage 1 engaged is **not recorded**. The load peaked at 90.7 C and completed below the 95 C gate. The 105 C power-off stage has not been exercised. |
+| Pre-udev internal-NVMe guard | Candidate c1's `fz-04-boot1` found the internal NVMe nodes read-only after boot on 2026-12-08. That the flag is set before udev opens them is still shown only in QEMU. |
+| Kernel `CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS` | Candidate c1's kernel is built with `10000` ms. `fz-04-boot1` passed the kernel-backstop check with the pinned `#4 SMP PREEMPT_DYNAMIC Tue Dec  8 21:26:37 EET 2026` kernel on 2026-12-08. This records the setting; a forced power-off was not exercised. |
+| Brightness persistence and touchpad defaults | Code only, merged into main but in no release; the backlight service and touchpad default file ran in QEMU on combined test builds, which are not release candidates. Not tested on candidate c1. |
+| Microphone device-tree routes | Change only in main, no device tree rebuilt from it; UCM files unchanged. Candidate c1 did not test the microphone: only the human question exists and it was not asked, so the microphone stays unproven. |
+| Bluetooth packages, camera work, video work, volume-key work | In candidate c1 and covered by the c1 boot 1 checks: Bluetooth adapter and service PASS (scan found 0 devices), camera PASS, software video PASS, keys PASS. Bluetooth pairing was not tested. |
 | GPU test A | Optional private side track in the combined tree; not staged, not booted, not release evidence. |
 | 0.3 release | Not released. The Windows 7-Zip carry is therefore not available to 0.4. |
 
@@ -55,20 +57,106 @@ not a released 0.3 and not a 0.4 candidate.
 
 ## Test results
 
-*TO FILL* after the exact candidate has been tested. The release record must separate:
+### Candidate c1
 
-- laptop results from B1-B3 on the candidate's own menu;
-- emulator results, which are never hardware evidence;
-- builder results;
-- unit-test results.
+| Item | Value |
+|---|---|
+| Build id | `viper-public-alpha-20261208.1` |
+| Source commit | `7bffb886a445bd47d3371017e88807339f40770f` |
+| Image | `FroodzOS-0.4.0-alpha.1-viper-c1.img`, 1660944384 bytes, sha256 `dbc1b536a2cbf003643f20d0eba0f69a7a5eaba365db7f66ea41b6dfbecfc1c4` (GPT; partition 1 = EFI system partition FAT32 label `KESTREL_A64`) |
+| Root filesystem | `airootfs-c1.sfs`, sha256 `2087b4ee6db2a1a1c580c16b9d235a5f68674b7bd8bd457a119b0b82779dcebd` |
+| Kernel | 7.3.0-rc3, `Image-r53`, sha256 `efceebe3c0e1f2216617970b21f5191126cf25e87eed2168ba81dd9ed2bd3808`, `uname -v` `#4 SMP PREEMPT_DYNAMIC Tue Dec  8 21:26:37 EET 2026`, thermal emergency power-off delay 10000 ms |
 
-No 0.4 candidate laptop result, candidate emulator result or build record exists today. The
-combined test builds that ran in QEMU are not candidates.
+### Emulator (not hardware evidence)
+
+QEMU main test exit 0, no failed units; the two-boot install/restore cycle exit 0. The rootfs
+compare against r46 and r52 showed only expected differences (bluez/bluetooth, usbutils,
+`/etc/froodzos/kernel-backstop`, thermal-guard.conf, overlay services, os-release). These emulator
+results are never hardware evidence.
+
+### Laptop run 1 (2026-12-08, no load)
+
+Request `20261208T210905Z`, from c1's own menu through One-Shot BootNext.
+
+- `fz-04-boot1`: 52 pass, 0 fail, 14 skip, 6 info, 9 incomplete (human questions not asked).
+  Kernel backstop PASS (pinned #4 kernel running). Bluetooth adapter and service PASS (scan found
+  0 devices; pairing not tested). Keys PASS, camera PASS, video PASS, persistence PASS, Wi-Fi PASS,
+  internal NVMe read-only PASS, 20/20 CPU thermal zones readable, idle maximum about 38.5 C.
+- `fz-04-boot2`: 32 pass, 0 fail, 2 skip.
+- `fz-04-all` verdict PASS (load skipped: not requested). The laptop returned to Windows by itself.
+- Known INFO: the wsa884x speaker amplifiers report UNATTACHED/parity errors; the owner closed the
+  sound investigation. Microphone: the human question was not asked, so the microphone is **not
+  proven**.
+
+### Laptop run 2 (2026-12-09, 10-minute load, charger connected, owner present)
+
+Request `20261209T064005Z` (load true, 10 minutes, then Windows, rearm true), archived by the stick
+with outcome "started". Armed at 08:40 local; Windows was back at 09:02.
+
+- `fz-04-boot1` (`boot-c0ea54f0...`): 52 pass, 0 fail, 14 skip, 6 info, 9 incomplete.
+- `fz-04-boot2` (`boot-4b2e1167...`): 32 pass, 0 fail, 2 skip, 3 info, 1 incomplete; Internet
+  download 4.4 MB/s; the home marker, htop, AppImage, 7-Zip arm64 and x64 survived the restart.
+- Load (`fz-04-boot1 --load-only`, entry B1-load): external power online (USB=1); 8 workers,
+  599 samples in 10.00 min; abort limit 100 C; maximum 90.7 C at cpu1-3-btm-thermal
+  (thermal_zone21); stopped: completed. PASS.
+- `fz-04-all-20261209T070124Z` verdict PASS.
+- Thermal guard v2 was running (stage 1 at 90 C after 2 samples, one cap level per 2 s poll,
+  release below 82 C for 20 s; stage 2 clean power-off at 105 C after 3 samples). The stick's
+  journal snapshot ends when the load starts, so whether stage 1 engaged is **not recorded**; the
+  90.7 C peak is the load evidence.
+
+### Stick write (2026-12-08)
+
+A Kingston DataTraveler 3.0 (USB, 57.7 GB) was backed up first (1028 files, 5081 MB, raw first
+4 MiB and last 1 MiB). The image was written with the persistent ext4 partition kept unchanged
+(P2, 32 GiB at offset 17180917760; its first 64 MiB hash identical before and after). Head and tail
+read-back hashes matched.
+
+Incident: the first write attempt only removed the drive letter (`mountvol /D`) and did not lock the
+volume. Exactly the first 1 MiB (the new partition table) was written before Windows refused with
+"Access denied"; byte comparison with the backup showed the rest of the disk unchanged. The final
+write locked and dismounted the volume first (`FSCTL_LOCK_VOLUME` + `FSCTL_DISMOUNT_VOLUME`) and
+succeeded. Lesson: raw writes to a removable stick need the volume lock; `Set-Disk -IsOffline` is
+not supported for removable media. Test files were restored to the stick afterwards and verified by
+hash.
+
+### Tool fixes after the runs
+
+Both were merged on 2026-12-10 (pull request #66). They change only the Windows tool, not the
+image.
+
+1. GPT stick: Windows gives the EFI system partition no drive letter. `fz-stick-test.ps1` now
+   assigns one after checking that the disk is the USB Kingston stick.
+2. Setup read only the first line of the multi-line firmware `displayorder` and left its new entry
+   in the normal boot order; the entry was removed by hand. Setup now reads the whole list and rolls
+   back if the entry is still there.
+
+### Not proven on hardware
+
+- Microphone (needs a person).
+- Bluetooth pairing with a device.
+- Forced power-off during a one-time start.
+- A 30-60 minute load.
+- GPU test A (optional, parked).
+- B1's human questions: both runs were hands-off, so touchpad gestures, brightness keys, the
+  desktop's response to the volume/mute keys, microphone level, headphone jack, Bluetooth pairing,
+  the camera picture and the software video picture were not asked. B1 stays INCOMPLETE until a
+  person answers them; its automatic checks and the 10-minute load passed.
+- B3: `fz-04-recovery` (text console) has not run on c1.
+- `fz-04-all` runs the load with an abort limit of 100 C on purpose, so that the thermal guard (from
+  90 C), not the load tool, limits the heat. The peak of 90.7 C stayed below the 95 C gate, but the
+  log does not show whether the guard or the cooling held it there.
+
+### Release status
+
+No tag and no release. B1-B3 are not complete on c1 (see above). `v0.4.0-alpha.1` stays blocked on
+B1-B3, the owner's rights review (Helium trademark/artwork) and the signing key.
 
 ## Supported, not supported, experimental
 
 Proposed scope: [SUPPORT-MATRIX-0.4.md](SUPPORT-MATRIX-0.4.md) (not accepted). Proposed safety
-contract: [SAFETY-0.4.md](SAFETY-0.4.md) (not accepted).
+contract: [SAFETY-0.4.md](SAFETY-0.4.md) (not accepted). The c1 rows cited there are candidate
+evidence, not an accepted scope.
 
 The supported claim is limited to rows that pass on the exact candidate. GPU acceleration and
 external displays are not shipped. Suspend, in-place update, an installer, another board and
@@ -83,14 +171,16 @@ security hardening are out.
 - **The internal-disk guard is data safety, not a security boundary.** It is intended to close the
   pre-udev write window, but a root program can clear the flag.
 - No fan control and no tachometer. The 115 C critical trip and the userspace guard are the
-  thermal backstops; the running kernel has no forced power-off fallback.
+  thermal backstops; the c1 kernel has a 10 s emergency power-off delay, but a forced power-off was
+  not exercised.
 - No suspend; Wi-Fi after resume is not supported.
 - No in-place update; re-imaging erases `FROODZ_PERSIST`.
 - The left and right speakers are reversed on some boots; `fz-swap-lr` swaps them. Sound output is
   not re-tested.
 - The persistent partition is unencrypted; KDE Wallet is off.
 - Secure Boot must be off.
-- Gestures, microphone, jack, Bluetooth, camera and video are not claims unless B1/B2 passes.
+- Gestures, microphone, jack and Bluetooth pairing are not claims. c1 passed the camera, software
+  video, Wi-Fi and Bluetooth adapter/service checks; pairing was not tested.
 
 The remaining sections (get it, keeping files, sound, firmware, legal, use at your own risk)
 follow the [0.3 alpha skeleton](RELEASE-NOTES-0.3.0-alpha.1-hellcat.md) and are completed at
