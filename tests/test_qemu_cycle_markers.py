@@ -3,6 +3,7 @@
 """Pure tests for the install - power off - boot - restore QEMU cycle harness (marker table and command contract)."""
 import importlib.util
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -109,6 +110,33 @@ class CycleMarkers(unittest.TestCase):
         self.assertFalse(MOD.evaluate_windows_markers(broken, w2)["cycle_windows_image_base"])
         broken = w2.replace("[PASS] The installed", "[FAIL] The installed")
         self.assertFalse(MOD.evaluate_windows_markers(w1, broken)["cycle_windows_survived"])
+
+    def test_optional_sumatra_markers_are_required_only_when_requested(self):
+        w1 = ("===B1===\n[PASS] Install the pinned 7-Zip arm64 with fz-wine-run: 600 s; installer exit 0; "
+              "shared Windows files: in the image; installed program /x\n"
+              "[PASS] The installed 7-Zip arm64 starts with fz-wine-run: 9 s\n"
+              "[PASS] Install the pinned SumatraPDF arm64 with fz-wine-run: 20 s; installer exit 0; "
+              "shared Windows files: in the image; installed program /y\n"
+              "[PASS] The installed SumatraPDF arm64 starts with fz-wine-run: 3 s\n===B1END===\n")
+        w2 = ("===B2===\n[PASS] The installed 7-Zip arm64 still starts after the reboot: 9 s\n"
+              "[PASS] The installed SumatraPDF arm64 still starts after the reboot: 3 s\n"
+              "[PASS] Removed the test Windows prefixes and their download cache: removed 2\n===B2END===\n")
+        self.assertNotIn("cycle_windows_sumatra_installed", MOD.evaluate_windows_markers(w1, w2))
+        self.assertTrue(all(MOD.evaluate_windows_markers(w1, w2, require_sumatra=True).values()))
+        broken = w1.replace("[PASS] The installed SumatraPDF", "[FAIL] The installed SumatraPDF")
+        marks = MOD.evaluate_windows_markers(broken, w2, require_sumatra=True)
+        self.assertFalse(marks["cycle_windows_sumatra_installed"])
+        broken = w2.replace("[PASS] The installed SumatraPDF", "[FAIL] The installed SumatraPDF")
+        marks = MOD.evaluate_windows_markers(w1, broken, require_sumatra=True)
+        self.assertFalse(marks["cycle_windows_sumatra_survived"])
+
+    def test_sumatra_detection_uses_the_installer_file_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertFalse(MOD.has_sumatra_installer(d))
+            Path(d, "7z2606-arm64.exe").write_bytes(b"")
+            self.assertFalse(MOD.has_sumatra_installer(d))
+            Path(d, "SumatraPDF-3.6.1-arm64-install.exe").write_bytes(b"")
+            self.assertTrue(MOD.has_sumatra_installer(d))
 
     def test_boot_commands_wait_for_the_restore_unit_and_use_no_network_in_boot_two(self):
         joined2 = "\n".join(MOD.BOOT2)

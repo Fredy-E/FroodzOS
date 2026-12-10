@@ -5,7 +5,7 @@
 Run it twice with the same boot menu entry (it detects the stage by itself):
   1st run (stage 1): automatic checks (boot health, persistence, network, power, devices, Open Anything, Windows layer),
                      installs an Arch package (and optionally a Flatpak), a tiny test AppImage with fz-app and, in a
-                     persistent session, the pinned 7-Zip Windows programs with fz-wine-run, and writes the report.
+                     persistent session, the pinned Windows test programs with fz-wine-run, and writes the report.
                      With --full it also asks the questions only a human can answer.
                      Then shut down normally and boot the same entry again.
   2nd run (stage 2): checks that the apps, the test AppImage, the installed Windows programs and the home marker survived
@@ -53,11 +53,24 @@ APPIMAGE_SOURCE = "/usr/bin/true"
 SERVICE_MENU_DESKTOP = "/usr/share/kio/servicemenus/fz-open-anything.desktop"
 LAUNCHER_DESKTOP = "/usr/share/applications/fz-open-anything.desktop"
 OPEN_RUNS = "~/.local/state/fz-open/runs.jsonl"
-WINDOWS_INSTALLERS = (
-    ("arm64", "7z2606-arm64.exe", "036a00d478ef81f4b4b85fb37b0f934d558341f3f51aa7d36d2a26454740e625"),
-    ("x64", "7z2606-x64.exe", "9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec"),
+WINDOWS_APPS = (
+    {"sid": "arm64", "arch": "arm64", "label": "7-Zip", "installer": "7z2606-arm64.exe",
+     "sha256": "036a00d478ef81f4b4b85fb37b0f934d558341f3f51aa7d36d2a26454740e625",
+     "install_args": ("/S",), "exe": "drive_c/Program Files/7-Zip/7z.exe",
+     "run_args": ("i",), "optional": False},
+    {"sid": "x64", "arch": "x64", "label": "7-Zip", "installer": "7z2606-x64.exe",
+     "sha256": "9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec",
+     "install_args": ("/S",), "exe": "drive_c/Program Files/7-Zip/7z.exe",
+     "run_args": ("i",), "optional": False},
+    {"sid": "sumatra-arm64", "arch": "arm64", "label": "SumatraPDF",
+     "installer": "SumatraPDF-3.6.1-arm64-install.exe",
+     "sha256": "758e6e870ffeb87ea44f4424f47043578ca35462cf026f43f6ff9fd334b3d0fa",
+     "install_args": ("-install", "-silent"),
+     "exe": "drive_c/users/*/AppData/Local/SumatraPDF/SumatraPDF.exe",
+     "run_args": ("-list-printers", "-silent"), "optional": True},
 )
-WINDOWS_INSTALLED = "drive_c/Program Files/7-Zip/7z.exe"
+WINDOWS_REBOOT_EXIT_CODES = (3010, 1641)
+WINDOWS_INSTALL_OK = (0,) + WINDOWS_REBOOT_EXIT_CODES + tuple(code % 256 for code in WINDOWS_REBOOT_EXIT_CODES)
 WINDOWS_CACHE = "~/.cache/fz-accept-windows"
 WINDOWS_PREFIXES = "~/.local/share/fz-wine/prefixes"
 WINDOWS_WORK = "~/.local/share/fz-wine/work"
@@ -649,29 +662,58 @@ def windows_base(prefix):
     return {"image": "in the image", "base": "made on this computer"}.get(words[0], "unknown")
 
 
+def wine_slug(name):
+    """The prefix name fz-wine-run makes from a program file name, before its hash suffix."""
+    base = os.path.splitext(os.path.basename(name))[0].lower()
+    return re.sub(r"[^a-z0-9._-]", "-", base)[:24].strip("-") or "app"
+
+
+def windows_installed(prefix, relative):
+    """Host path of an installed program; relative may hold a glob when the installer picks a per-user folder."""
+    path = os.path.join(prefix, relative) if prefix else ""
+    if path and any(ch in relative for ch in "*?["):
+        matches = sorted(glob.glob(path))
+        return matches[0] if matches else path
+    return path
+
+
+def windows_prefix_is_test(base):
+    """True for a prefix name fz-wine-run makes from one of the pinned installer names."""
+    for app in WINDOWS_APPS:
+        slug = wine_slug(app["installer"])
+        if base == slug:
+            return True
+        if base.startswith(slug + "-") and re.fullmatch(r"[0-9a-f]{12}", base[len(slug) + 1:]):
+            return True
+    return False
+
+
 def stage1_windows(directory, no_windows=False):
-    """Install the pinned 7-Zip test programs with fz-wine-run and remember the prefixes that start afterwards."""
+    """Install the pinned Windows test programs with fz-wine-run and remember the prefixes that start afterwards."""
     if no_windows:
         add("windows-install", "Install the test Windows programs with fz-wine-run", SKIP, "skipped (--no-windows)")
         return None
     installed = []
-    for arch, name, want in WINDOWS_INSTALLERS:
-        cid = "windows-install-" + arch
-        title = "Install the pinned 7-Zip %s with fz-wine-run" % arch
-        source = os.path.join(directory, name)
+    for app in WINDOWS_APPS:
+        sid, arch, label = app["sid"], app["arch"], app["label"]
+        cid = "windows-install-" + sid
+        title = "Install the pinned %s %s with fz-wine-run" % (label, arch)
+        source = os.path.join(directory, app["installer"])
         if not os.path.isfile(source):
-            add(cid, title, SKIP, "not found in the Windows-tests folder %s" % directory)
+            add(cid, title, INFO if app.get("optional") else SKIP,
+                "%snot found in the Windows-tests folder %s"
+                % ("optional installer " if app.get("optional") else "", directory))
             continue
         try:
             digest = sha256_file(source)
         except OSError as exc:
             add(cid, title, FAIL, "could not read %s: %s" % (source, exc))
             continue
-        if digest.lower() != want.lower():
-            add(cid, title, FAIL, "SHA-256 %s does not match the pinned %s: not run" % (digest, want))
+        if digest.lower() != app["sha256"].lower():
+            add(cid, title, FAIL, "SHA-256 %s does not match the pinned %s: not run" % (digest, app["sha256"]))
             continue
-        cache = os.path.expanduser(os.path.join(WINDOWS_CACHE, arch))
-        copy = os.path.join(cache, name)
+        cache = os.path.expanduser(os.path.join(WINDOWS_CACHE, sid))
+        copy = os.path.join(cache, app["installer"])
         try:
             os.makedirs(cache, mode=0o700, exist_ok=True)
             os.chmod(os.path.dirname(cache), 0o700)
@@ -681,13 +723,13 @@ def stage1_windows(directory, no_windows=False):
             add(cid, title, FAIL, "could not copy the installer to %s: %s" % (copy, exc))
             continue
         started = time.monotonic()
-        rc, _ = sh("fz-wine-run --no-gui %s /S" % shlex.quote(copy), 900)
+        rc, _ = sh("fz-wine-run --no-gui %s %s" % (shlex.quote(copy), " ".join(app["install_args"])), 900)
         secs = int(time.monotonic() - started)
         _, dry = sh("fz-wine-run --dry-run --no-gui %s" % shlex.quote(copy), 120)
         prefix = wine_prefix(dry)
-        exe = os.path.join(prefix, WINDOWS_INSTALLED) if prefix else ""
+        exe = windows_installed(prefix, app["exe"])
         present = bool(exe) and os.path.isfile(exe)
-        ok = rc == 0 and present
+        ok = rc in WINDOWS_INSTALL_OK and present
         add(cid, title, PASS if ok else FAIL,
             "%d s; installer exit %s; shared Windows files: %s; installed program %s%s"
             % (secs, rc, windows_base(prefix), exe if present else "not found", "" if ok else "; " + last_wine_log()))
@@ -696,15 +738,19 @@ def stage1_windows(directory, no_windows=False):
         # a bad exit status alone does not stop the checks: the report then says whether the program works anyway,
         # and stage 2 removes the test prefix
         started = time.monotonic()
-        rc, _ = sh("fz-wine-run --no-gui %s i" % shlex.quote(exe), 900)
+        rc, _ = sh("fz-wine-run --no-gui %s %s" % (shlex.quote(exe), " ".join(app["run_args"])), 900)
         secs = int(time.monotonic() - started)
         _, dry = sh("fz-wine-run --dry-run --no-gui %s" % shlex.quote(exe), 120)
         same = bool(prefix) and wine_prefix(dry) == prefix
-        add("windows-run-" + arch, "The installed 7-Zip %s starts with fz-wine-run" % arch,
+        add("windows-run-" + sid, "The installed %s %s starts with fz-wine-run" % (label, arch),
             PASS if rc == 0 and same else FAIL,
             "%d s; exit %s; dry-run prefix %s" % (secs, rc, "same" if same else "different or missing"))
         if rc == 0 and same:
-            installed.append({"arch": arch, "exe": exe, "prefix": prefix})
+            entry = {"arch": arch, "exe": exe, "prefix": prefix}
+            if sid != arch or label != "7-Zip":
+                entry["sid"] = sid
+                entry["label"] = label
+            installed.append(entry)
     return installed
 
 
@@ -842,7 +888,7 @@ def cleanup_windows(entries):
             problems.append("%s is not directly below %s: not removed" % (prefix, prefixes))
             continue
         base = os.path.basename(real)
-        if not base.startswith("7z2606-"):
+        if not windows_prefix_is_test(base):
             problems.append("%s is not a test prefix: not removed" % prefix)
             continue
         if shutil.which("fz-wine-run"):
@@ -873,14 +919,18 @@ def stage2_windows(state, no_windows=False):
     else:
         for entry in entries:
             arch = str(entry.get("arch") or "?")
+            sid = str(entry.get("sid") or arch)
+            label = str(entry.get("label") or "7-Zip")
+            app = next((a for a in WINDOWS_APPS if a["sid"] == sid), None)
+            run_args = " ".join(app["run_args"]) if app else "i"
             exe = str(entry.get("exe") or "")
             exists = bool(exe) and os.path.isfile(exe)
             started = time.monotonic()
             rc = 127
             if exists:
-                rc, _ = sh("fz-wine-run --no-gui %s i" % shlex.quote(exe), 900)
+                rc, _ = sh("fz-wine-run --no-gui %s %s" % (shlex.quote(exe), run_args), 900)
             secs = int(time.monotonic() - started)
-            add("windows-survived-" + arch, "The installed 7-Zip %s still starts after the reboot" % arch,
+            add("windows-survived-" + sid, "The installed %s %s still starts after the reboot" % (label, arch),
                 PASS if exists and rc == 0 else FAIL,
                 "%d s; exit %s%s" % (secs, rc, "" if exists else "; installed program missing"))
     if entries or os.path.isdir(os.path.expanduser(WINDOWS_CACHE)):

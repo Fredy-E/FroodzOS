@@ -601,6 +601,37 @@ class ShellHelper(unittest.TestCase):
         self.assertEqual(MOD.sh("echo hi; echo err >&2; exit 3"), (3, "hi\nerr"))
 
 
+class WindowsPinTable(unittest.TestCase):
+    def app(self, sid):
+        return next(a for a in MOD.WINDOWS_APPS if a["sid"] == sid)
+
+    def test_sumatra_pdf_is_pinned_for_arm64_with_a_sha256(self):
+        app = self.app("sumatra-arm64")
+        self.assertEqual(app["label"], "SumatraPDF")
+        self.assertEqual(app["arch"], "arm64")
+        self.assertEqual(app["installer"], "SumatraPDF-3.6.1-arm64-install.exe")
+        self.assertRegex(app["sha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(app["sha256"], "758e6e870ffeb87ea44f4424f47043578ca35462cf026f43f6ff9fd334b3d0fa")
+        self.assertEqual(app["install_args"], ("-install", "-silent"))
+        self.assertIn("SumatraPDF.exe", app["exe"])
+        self.assertEqual(app["run_args"], ("-list-printers", "-silent"))
+        self.assertTrue(app["optional"])
+
+    def test_7zip_pins_and_result_names_are_unchanged(self):
+        arm, x64 = self.app("arm64"), self.app("x64")
+        self.assertEqual(arm["installer"], "7z2606-arm64.exe")
+        self.assertEqual(arm["sha256"], "036a00d478ef81f4b4b85fb37b0f934d558341f3f51aa7d36d2a26454740e625")
+        self.assertEqual(arm["install_args"], ("/S",))
+        self.assertEqual(arm["exe"], "drive_c/Program Files/7-Zip/7z.exe")
+        self.assertEqual(arm["run_args"], ("i",))
+        self.assertFalse(arm["optional"])
+        self.assertEqual(x64["installer"], "7z2606-x64.exe")
+        self.assertEqual(x64["sha256"], "9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec")
+        self.assertEqual(x64["install_args"], ("/S",))
+        self.assertFalse(x64["optional"])
+        self.assertEqual(MOD.WINDOWS_INSTALL_OK, (0, 3010, 1641, 194, 105))
+
+
 @unittest.skipIf(sys.platform == "win32", "needs a POSIX shell for the fake fz-wine-run")
 class WindowsPrograms(unittest.TestCase):
     def setUp(self):
@@ -612,6 +643,7 @@ class WindowsPrograms(unittest.TestCase):
         script.write_text(
             "#!/bin/sh\n"
             "if [ -n \"$FZ_TEST_MARKER\" ]; then echo called >> \"$FZ_TEST_MARKER\"; fi\n"
+            "if [ -n \"$FZ_TEST_LOG\" ]; then echo \"$*\" >> \"$FZ_TEST_LOG\"; fi\n"
             "if [ \"$1\" = \"--dry-run\" ]; then\n"
             "  echo 'warning: the prefix follows' >&2\n"
             "  printf '{\"prefix\": \"%s\"}\\n' \"$FZ_TEST_PREFIX\"\n"
@@ -626,7 +658,14 @@ class WindowsPrograms(unittest.TestCase):
             "  exit 0\n"
             "fi\n"
             "last=\"\"\n"
-            "for arg in \"$@\"; do last=\"$arg\"; done\n"
+            "for arg in \"$@\"; do\n"
+            "  last=\"$arg\"\n"
+            "  if [ \"$arg\" = \"-install\" ]; then\n"
+            "    mkdir -p \"$FZ_TEST_PREFIX/drive_c/users/tester/AppData/Local/SumatraPDF\"\n"
+            "    : > \"$FZ_TEST_PREFIX/drive_c/users/tester/AppData/Local/SumatraPDF/SumatraPDF.exe\"\n"
+            "    exit ${FZ_TEST_INSTALL_RC:-0}\n"
+            "  fi\n"
+            "done\n"
             "if [ \"$last\" = \"/S\" ]; then\n"
             "  mkdir -p \"$FZ_TEST_PREFIX/drive_c/Program Files/7-Zip\"\n"
             "  : > \"$FZ_TEST_PREFIX/drive_c/Program Files/7-Zip/7z.exe\"\n"
@@ -634,6 +673,9 @@ class WindowsPrograms(unittest.TestCase):
             "fi\n"
             "exit 0\n", encoding="utf-8")
         script.chmod(0o755)
+
+    def app(self, sid):
+        return next(a for a in MOD.WINDOWS_APPS if a["sid"] == sid)
 
     def env(self, home, bindir, prefix=""):
         values = {"HOME": str(home), "USERPROFILE": str(home),
@@ -655,7 +697,7 @@ class WindowsPrograms(unittest.TestCase):
             env = self.env(home, bindir, str(home / ".local/share/fz-wine/prefixes/7z2606-arm64"))
             env["FZ_TEST_MARKER"] = str(marker)
             with mock.patch.dict(os.environ, env), \
-                    mock.patch.object(MOD, "WINDOWS_INSTALLERS", (("arm64", source.name, "0" * 64),)):
+                    mock.patch.object(MOD, "WINDOWS_APPS", (dict(self.app("arm64"), installer=source.name, sha256="0" * 64),)):
                 found = MOD.stage1_windows(str(folder))
         self.assertEqual(found, [])
         self.assertFalse(marker.exists())
@@ -677,7 +719,7 @@ class WindowsPrograms(unittest.TestCase):
             Path(prefix).parent.mkdir(parents=True)
             Path(prefix + ".ready").write_text("image 0123456789ab\n")
             with mock.patch.dict(os.environ, self.env(home, bindir, prefix)), \
-                    mock.patch.object(MOD, "WINDOWS_INSTALLERS", (("arm64", source.name, digest),)), \
+                    mock.patch.object(MOD, "WINDOWS_APPS", (dict(self.app("arm64"), installer=source.name, sha256=digest),)), \
                     mock.patch.object(MOD, "PERSIST", str(Path(d, "persist"))):
                 found = MOD.stage1_windows(str(folder))
                 MOD.save_state(MOD.stage1_state("htop", None, windows=found))
@@ -708,7 +750,7 @@ class WindowsPrograms(unittest.TestCase):
             self.fake_wine_run(bindir)
             env = dict(self.env(home, bindir, prefix), FZ_TEST_INSTALL_RC="137")
             with mock.patch.dict(os.environ, env), \
-                    mock.patch.object(MOD, "WINDOWS_INSTALLERS", (("arm64", source.name, digest),)):
+                    mock.patch.object(MOD, "WINDOWS_APPS", (dict(self.app("arm64"), installer=source.name, sha256=digest),)):
                 found = MOD.stage1_windows(str(folder))
         self.assertEqual([e["prefix"] for e in found], [prefix])
         results = {r["id"]: r for r in MOD.RESULTS}
@@ -716,6 +758,123 @@ class WindowsPrograms(unittest.TestCase):
         self.assertIn("installer exit 137", results["windows-install-arm64"]["detail"])
         self.assertIn("wine: the last line", results["windows-install-arm64"]["detail"])
         self.assertEqual(results["windows-run-arm64"]["status"], "pass")
+
+    def test_missing_sumatra_installer_is_information_not_a_failure(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            home, bindir, folder = Path(d, "home"), Path(d, "bin"), Path(d, "windows")
+            for path in (home, bindir, folder):
+                path.mkdir()
+            self.fake_wine_run(bindir)
+            with mock.patch.dict(os.environ, self.env(home, bindir)), \
+                    mock.patch.object(MOD, "WINDOWS_APPS", (self.app("sumatra-arm64"),)):
+                found = MOD.stage1_windows(str(folder))
+        self.assertEqual(found, [])
+        result = [r for r in MOD.RESULTS if r["id"] == "windows-install-sumatra-arm64"][0]
+        self.assertEqual(result["status"], "info")
+        self.assertIn("optional installer", result["detail"])
+
+    def test_sumatra_installer_with_a_wrong_hash_is_never_run(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            home, bindir, folder = Path(d, "home"), Path(d, "bin"), Path(d, "windows")
+            for path in (home, bindir, folder):
+                path.mkdir()
+            source = folder / "SumatraPDF-3.6.1-arm64-install.exe"
+            source.write_bytes(b"not the pinned installer")
+            marker = Path(d, "called")
+            self.fake_wine_run(bindir)
+            env = self.env(home, bindir, str(home / ".local/share/fz-wine/prefixes/sumatrapdf-3.6.1-arm64-i-0123456789ab"))
+            env["FZ_TEST_MARKER"] = str(marker)
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(MOD, "WINDOWS_APPS",
+                                      (dict(self.app("sumatra-arm64"), installer=source.name, sha256="0" * 64),)):
+                found = MOD.stage1_windows(str(folder))
+        self.assertEqual(found, [])
+        self.assertFalse(marker.exists())
+        result = [r for r in MOD.RESULTS if r["id"] == "windows-install-sumatra-arm64"][0]
+        self.assertEqual(result["status"], "fail")
+        self.assertIn("not run", result["detail"])
+
+    def test_sumatra_install_and_list_printers_run_survive_the_reboot(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            home, bindir, folder = Path(d, "home"), Path(d, "bin"), Path(d, "windows")
+            for path in (home, bindir, folder):
+                path.mkdir()
+            source = folder / "SumatraPDF-3.6.1-arm64-install.exe"
+            source.write_bytes(b"pinned installer")
+            digest = MOD.sha256_file(str(source))
+            prefix = str(home / ".local/share/fz-wine/prefixes/sumatrapdf-3.6.1-arm64-i-0123456789ab")
+            Path(prefix).parent.mkdir(parents=True)
+            Path(prefix + ".ready").write_text("image 0123456789ab\n")
+            calls = Path(d, "calls")
+            self.fake_wine_run(bindir)
+            env = dict(self.env(home, bindir, prefix), FZ_TEST_LOG=str(calls))
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(MOD, "WINDOWS_APPS",
+                                      (dict(self.app("sumatra-arm64"), installer=source.name, sha256=digest),)):
+                found = MOD.stage1_windows(str(folder))
+            exe = str(Path(prefix, "drive_c/users/tester/AppData/Local/SumatraPDF/SumatraPDF.exe"))
+            self.assertEqual(found, [{"arch": "arm64", "sid": "sumatra-arm64", "label": "SumatraPDF",
+                                      "exe": exe, "prefix": prefix}])
+            statuses = {r["id"]: r["status"] for r in MOD.RESULTS}
+            self.assertEqual(statuses["windows-install-sumatra-arm64"], "pass")
+            self.assertEqual(statuses["windows-run-sumatra-arm64"], "pass")
+            logged = calls.read_text(encoding="utf-8")
+            self.assertIn("-install -silent", logged)
+            self.assertIn("-list-printers -silent", logged)
+            state = {"windows": found}
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(MOD, "PERSIST", str(Path(d, "persist"))):
+                MOD.stage2_windows(state)
+            self.assertEqual(Path(exe).is_file(), False)
+        statuses = {r["id"]: r["status"] for r in MOD.RESULTS}
+        self.assertEqual(statuses["windows-survived-sumatra-arm64"], "pass")
+        self.assertEqual(statuses["windows-cleanup"], "pass")
+        self.assertIsNone(state["windows"])
+
+    def test_installer_exit_3010_and_1641_are_accepted(self):
+        from unittest import mock
+        for rc in ("3010", "1641"):
+            with self.subTest(rc=rc), tempfile.TemporaryDirectory() as d:
+                MOD.RESULTS.clear()
+                home, bindir, folder = Path(d, "home"), Path(d, "bin"), Path(d, "windows")
+                for path in (home, bindir, folder):
+                    path.mkdir()
+                source = folder / "7z2606-arm64.exe"
+                source.write_bytes(b"pinned installer")
+                digest = MOD.sha256_file(str(source))
+                prefix = str(home / ".local/share/fz-wine/prefixes/7z2606-arm64")
+                self.fake_wine_run(bindir)
+                env = dict(self.env(home, bindir, prefix), FZ_TEST_INSTALL_RC=rc)
+                with mock.patch.dict(os.environ, env), \
+                        mock.patch.object(MOD, "WINDOWS_APPS",
+                                          (dict(self.app("arm64"), installer=source.name, sha256=digest),)):
+                    found = MOD.stage1_windows(str(folder))
+                self.assertEqual([e["prefix"] for e in found], [prefix])
+                result = [r for r in MOD.RESULTS if r["id"] == "windows-install-arm64"][0]
+                self.assertEqual(result["status"], "pass")
+                self.assertIn("installer exit %d" % (int(rc) % 256), result["detail"])
+
+    def test_stage2_fails_when_the_installed_sumatra_exe_is_missing(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            home, bindir = Path(d, "home"), Path(d, "bin")
+            for path in (home, bindir):
+                path.mkdir()
+            prefix = home / ".local/share/fz-wine/prefixes/sumatrapdf-3.6.1-arm64-i-0123456789ab"
+            prefix.mkdir(parents=True)
+            exe = prefix / "drive_c/users/tester/AppData/Local/SumatraPDF/SumatraPDF.exe"
+            self.fake_wine_run(bindir)
+            state = {"windows": [{"arch": "arm64", "sid": "sumatra-arm64", "label": "SumatraPDF",
+                                  "exe": str(exe), "prefix": str(prefix)}]}
+            with mock.patch.dict(os.environ, self.env(home, bindir, str(prefix))), \
+                    mock.patch.object(MOD, "PERSIST", str(Path(d, "persist"))):
+                MOD.stage2_windows(state)
+        result = [r for r in MOD.RESULTS if r["id"] == "windows-survived-sumatra-arm64"][0]
+        self.assertEqual(result["status"], "fail")
+        self.assertIn("installed program missing", result["detail"])
 
     def test_stage2_passes_and_cleans_only_the_test_prefix(self):
         from unittest import mock

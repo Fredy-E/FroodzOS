@@ -31,17 +31,23 @@ It also exists in the application menu as "FroodzOS acceptance test". Run it as 
 
 ## Windows test programs and the Open Anything log (in source after `0.2.0-alpha.2`)
 
-The owner puts the official 7-Zip 26.06 installers `7z2606-arm64.exe` and `7z2606-x64.exe` (not shipped in the image or this repository)
-in `FroodzOS-addons/windows-tests/` on the stick; `--windows-dir` or `FZ_ACCEPT_WINDOWS_DIR` names another folder. Without a file the
-check is skipped; a file whose SHA-256 differs from the one pinned in `fz-accept` is **not run** and fails.
+The owner puts the official 7-Zip 26.06 installers `7z2606-arm64.exe` and `7z2606-x64.exe` and, optionally, the official
+SumatraPDF 3.6.1 ARM64 installer `SumatraPDF-3.6.1-arm64-install.exe` from
+`https://www.sumatrapdfreader.org/dl/rel/3.6.1/` (AGPL-3.0; none of them shipped in the image or this repository)
+in `FroodzOS-addons/windows-tests/` on the stick; `--windows-dir` or `FZ_ACCEPT_WINDOWS_DIR` names another folder. Without the
+SumatraPDF file its line is information (an older stick still passes); without a 7-Zip file its check is skipped. A file whose
+SHA-256 differs from the one pinned in `fz-accept` is **not run** and fails.
 
 | Stage | What is checked |
 |---|---|
-| 1 | each installer is copied to a private folder under `~/.cache`, installed with `fz-wine-run ... /S`, and the installed program starts in the installer's prefix |
-| 2 | the installed programs still start after the reboot; then only the test prefixes (`7z2606-*`) and the test cache are removed (the shared Windows base stays) |
+| 1 | each installer is copied to a private folder under `~/.cache`, installed with `fz-wine-run` (7-Zip `/S`, SumatraPDF `-install -silent`), and the installed program starts in the installer's prefix (7-Zip `7z i`, SumatraPDF `-list-printers -silent`) |
+| 2 | the installed programs still start after the reboot; then only the test prefixes (`7z2606-*`, `sumatrapdf-3.6.1-*`) and the test cache are removed (the shared Windows base stays) |
 
-An installer that ends with a bad exit status fails its line even when the program was installed; the program is still tried and
-checked after the reboot, and the report carries the end of the Windows log.
+Installer exit status 0, 3010 and 1641 count as success (the POSIX shell reports the last two as 194 and 105, and both forms
+are accepted). An installer that ends with any other exit status fails its line even
+when the program was installed; the program is still tried and checked after the reboot, and the report carries the end of the
+Windows log. The SumatraPDF installer installs below `%LOCALAPPDATA%\SumatraPDF` when run without `-all-users`, so the check
+accepts the program under the prefix's `drive_c/users/*/AppData/Local/SumatraPDF` folder.
 
 A new report line says whether `/dev/ntsync` exists (information only). The Open Anything click question counts as passed without being
 asked when `fz-open`'s own run log (`~/.local/state/fz-open/runs.jsonl`) already shows a Dolphin click.
@@ -74,7 +80,8 @@ the restart 40 s (ARM64) and 1 s (x64). One run each. The recorder and the scree
 `fz-accept` through both stages (stage detection, report, restore checks). It proves the tool and the path, not the laptop.
 
 With `FZ_WINDOWS_DIR` (and `FZ_PERSIST_MB=3072`) the cycle also puts the test installers on the stick and requires the Windows lines
-(ARM64 only: emulating the x64 program as well takes very long), including that the install used the base carried by the image. On 2026-12-03 one such run of a `0.3.0-dev.1` test image saw the
+(ARM64 only: emulating the x64 program as well takes very long), including that the install used the base carried by the image. If
+the folder also holds the SumatraPDF installer, its install and survival lines are required too. On 2026-12-03 one such run of a `0.3.0-dev.1` test image saw the
 7-Zip installer end with exit status 137 (killed) on its first-ever start, although its files were installed; two later first-ever
 starts in the emulator ended with 0. The cause is not known.
 

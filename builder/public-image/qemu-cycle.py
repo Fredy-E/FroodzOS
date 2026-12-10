@@ -95,11 +95,12 @@ def evaluate_cycle_markers(b1, b2, app='htop'):
 CYCLE_MARKER_KEYS = tuple(evaluate_cycle_markers('', '').keys())
 
 
-def evaluate_windows_markers(b1, b2):
-    """Only the ARM64 installer is required: emulating the x64 one too (FEX on TCG) takes very long."""
+def evaluate_windows_markers(b1, b2, require_sumatra=False):
+    """Only the ARM64 installer is required: emulating the x64 one too (FEX on TCG) takes very long.
+    SumatraPDF is optional on the stick; when it is there, its markers are required too."""
     s1 = seg(b1, '===B1===', '===B1END===')
     s2 = seg(b2, '===B2===', '===B2END===')
-    return {
+    markers = {
         'cycle_windows_installed': all(('[PASS] ' + t) in s1 for t in (
             'Install the pinned 7-Zip arm64', 'The installed 7-Zip arm64 starts')),
         # nothing was set up in the guest: the program runs on the shared base the image carries
@@ -108,6 +109,17 @@ def evaluate_windows_markers(b1, b2):
         'cycle_windows_survived': '[PASS] The installed 7-Zip arm64 still starts after the reboot' in s2,
         'cycle_windows_removed': '[PASS] Removed the test Windows prefixes' in s2,
     }
+    if require_sumatra:
+        markers['cycle_windows_sumatra_installed'] = all(('[PASS] ' + t) in s1 for t in (
+            'Install the pinned SumatraPDF arm64', 'The installed SumatraPDF arm64 starts'))
+        markers['cycle_windows_sumatra_survived'] = \
+            '[PASS] The installed SumatraPDF arm64 still starts after the reboot' in s2
+    return markers
+
+
+def has_sumatra_installer(directory):
+    """Whether the FZ_WINDOWS_DIR folder carries the optional SumatraPDF ARM64 installer."""
+    return any('sumatrapdf' in f.name.lower() for f in Path(directory).glob('*.exe'))
 
 
 def add_windows_files(image, directory):
@@ -202,7 +214,7 @@ def main():
     markers = evaluate_cycle_markers(results['b1'][0], results['b2'][0], APP)
     required = list(CYCLE_MARKER_KEYS)
     if windows:
-        extra = evaluate_windows_markers(results['b1'][0], results['b2'][0])
+        extra = evaluate_windows_markers(results['b1'][0], results['b2'][0], has_sumatra_installer(windows))
         markers.update(extra)
         required += list(extra)
     markers['panic'] = any('Kernel panic' in results[k][0] for k in results)
