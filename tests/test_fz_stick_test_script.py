@@ -27,12 +27,46 @@ def bcdedit_calls(text):
 
 class Safety(unittest.TestCase):
     def test_actions(self):
-        self.assertIn("'Status', 'Setup', 'Run', 'OneShot', 'Cancel', 'Report', 'Remove'", SCRIPT)
+        self.assertIn("'Status', 'Setup', 'Run', 'OneShot', 'Start', 'Cancel', 'Report', 'Remove'", SCRIPT)
 
     def test_every_changing_action_needs_yes(self):
-        for action in ("Setup", "Run", "OneShot", "Remove"):
+        for action in ("Setup", "Run", "OneShot", "Start", "Remove"):
             with self.subTest(action=action):
                 self.assertRegex(SCRIPT, r"'%s' \{\s*\n(\s*#[^\n]*\n)*\s*if \(-not \$Yes\) \{ throw" % action)
+
+    def test_start_needs_yes_and_an_entry(self):
+        block = SCRIPT[SCRIPT.index("'Start' {"):SCRIPT.index("'Cancel' {")]
+        self.assertRegex(block, r"\A'Start' \{\s*\n\s*if \(-not \$Yes\) \{ throw")
+        self.assertRegex(block, r"if \(-not \$Entry\) \{ throw")
+
+    def test_start_refuses_while_a_test_request_is_waiting(self):
+        block = SCRIPT[SCRIPT.index("'Start' {"):SCRIPT.index("'Cancel' {")]
+        self.assertIn("'FroodzOS-autorun\\request.json'", block)
+        self.assertRegex(block, r"if \(Test-Path -LiteralPath \$request\) \{ throw '[^']*request is waiting[^']*Cancel first")
+
+    def test_start_validates_the_entry_against_the_menu(self):
+        block = SCRIPT[SCRIPT.index("'Start' {"):SCRIPT.index("'Cancel' {")]
+        self.assertIn("Resolve-MenuEntry $stick $menuEntry", block)
+        self.assertIn("$title", block)
+        fn = SCRIPT[SCRIPT.index("function Resolve-MenuEntry"):SCRIPT.index("function Set-OneTimeStart")]
+        self.assertIn("boot\\grub\\grub.cfg", fn)
+        self.assertIn("^menuentry ", fn)
+        self.assertIn("--id", fn)
+        self.assertIn("[regex]::Escape($Entry)", fn)
+        self.assertIn("'^\\d+$'", fn)
+        self.assertIn(r"^menuentry\s+'([^']*)'", fn)
+
+    def test_start_checks_the_stick_before_it_arms_anything(self):
+        block = SCRIPT[SCRIPT.index("'Start' {"):SCRIPT.index("'Cancel' {")]
+        order = [block.index(x) for x in ("Get-TestStick", "Assert-StickReady", "request.json", "Resolve-MenuEntry",
+                                          "Get-OurEntry", "Set-NextEntry", "Set-OneTimeStart")]
+        self.assertEqual(order, sorted(order))
+
+    def test_start_never_overwrites_the_entry_parameter(self):
+        # PowerShell variable names ignore case: '$entry = ...' at script scope would replace -Entry
+        block = SCRIPT[SCRIPT.index("'Start' {"):SCRIPT.index("'Cancel' {")]
+        self.assertNotRegex(block, r"(?i)\$entry\s*=")
+        self.assertIn("Set-NextEntry $stick $menuEntry", block)
 
     def test_the_windows_boot_manager_entry_is_only_ever_copied(self):
         for call in bcdedit_calls(SCRIPT):
@@ -49,12 +83,16 @@ class Safety(unittest.TestCase):
 
     def test_the_one_shot_start_is_set_in_one_place_only(self):
         sets = [m.start() for m in re.finditer(r"'bootsequence'", SCRIPT)]
-        runs = SCRIPT.index("function Invoke-Run")
-        ends = SCRIPT.index("if (-not (Test-Admin))")
+        fn = SCRIPT.index("function Set-OneTimeStart")
+        fn_end = SCRIPT.index("function Invoke-Restart")
         deletes = [i for i in sets if SCRIPT[i - 60:i].count("deletevalue")]
         setters = [i for i in sets if i not in deletes]
         self.assertEqual(len(setters), 1)
-        self.assertTrue(runs < setters[0] < ends)
+        self.assertTrue(fn < setters[0] < fn_end)
+        run = SCRIPT[SCRIPT.index("function Invoke-Run"):SCRIPT.index("if (-not (Test-Admin))")]
+        start = SCRIPT[SCRIPT.index("'Start' {"):SCRIPT.index("'Cancel' {")]
+        self.assertIn("Set-OneTimeStart $entry", run)
+        self.assertIn("Set-OneTimeStart $fwEntry", start)
 
     def test_the_stick_is_identified_before_anything_changes(self):
         for needle in ("$StickLabel = 'KESTREL_A64'", "$StickModel = 'Kingston DataTraveler 3.0'",
