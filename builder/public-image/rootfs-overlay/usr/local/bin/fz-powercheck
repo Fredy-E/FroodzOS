@@ -4,9 +4,10 @@
 
 By default it only reads sysfs, the block-device read-only flags and a generated test pattern.
 The optional CPU load (--load --minutes N --abort-c C) is the only thing that heats the machine;
-it samples every thermal zone, stops every worker at or above the abort temperature, on Ctrl-C,
-on any error and when the program exits.  It never writes a thermal, cooling, EC, hwmon, cpufreq
-or power-state attribute and never writes to the internal disk.
+it samples every thermal zone and, read-only, each cpufreq policy's scaling_max_freq, stops every
+worker at or above the abort temperature, on Ctrl-C, on any error and when the program exits.
+It never writes a thermal, cooling, EC, hwmon, cpufreq or power-state attribute and never writes
+to the internal disk.
 """
 import argparse
 import glob
@@ -36,6 +37,7 @@ def _sysfs(path):
 THERMAL_ROOT = os.environ.get("FZ_POWERCHECK_THERMAL", _sysfs("/sys/class/thermal"))
 POWER_SUPPLY_ROOT = os.environ.get("FZ_POWERCHECK_POWER_SUPPLY", _sysfs("/sys/class/power_supply"))
 CPU_ROOT = os.environ.get("FZ_POWERCHECK_CPU", _sysfs("/sys/devices/system/cpu"))
+CPFREQ_ROOT = os.environ.get("FZ_POWERCHECK_CPUFREQ", _sysfs("/sys/devices/system/cpu/cpufreq"))
 BLOCK_ROOT = os.environ.get("FZ_POWERCHECK_BLOCK", _sysfs("/sys/class/block"))
 DEV_ROOT = os.environ.get("FZ_POWERCHECK_DEV", "/dev")
 BLUETOOTH_ROOT = os.environ.get("FZ_POWERCHECK_BLUETOOTH", _sysfs("/sys/class/bluetooth"))
@@ -707,8 +709,93 @@ class LoadStop(Exception):
     """A signal that must stop the load and still write the report."""
 
 
-def run_load(minutes=DEFAULT_MINUTES, abort_c=DEFAULT_ABORT_C, thermal_root=None, workers=None,
-             interval=SAMPLE_SECONDS, results=None):
+def _khz(path):
+    """A positive frequency in kHz, or None when the file is absent or unreadable."""
+    raw = fz_diag.read(path)
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+def cpufreq_cap_start(root=None):
+    """One tracker per cpufreq policy; cpuinfo_max_freq and the starting scaling_max_freq are read once.
+
+    A sample counts as capped when scaling_max_freq is below its value at the start of the load (the
+    guard only lowers it during the load); cpuinfo_max_freq is the fallback when the start value is
+    unreadable, because the normal limit can sit below cpuinfo_max_freq on boost-capable CPUs.
+    """
+    root = root or CPFREQ_ROOT
+    trackers = []
+    for path in sorted(glob.glob(os.path.join(root, "policy*")), key=_natural_key):
+        if not os.path.isdir(path):
+            continue
+        cpuinfo_max = _khz(os.path.join(path, "cpuinfo_max_freq"))
+        start_max = _khz(os.path.join(path, "scaling_max_freq"))
+        trackers.append({"path": path, "policy": os.path.basename(path),
+                         "cpuinfo_max_khz": cpuinfo_max, "start_scaling_max_khz": start_max,
+                         "reference_khz": start_max if start_max is not None else cpuinfo_max,
+                         "min_scaling_max_khz": None, "last_scaling_max_khz": None,
+                         "last_scaling_cur_khz": None, "samples": 0, "capped_samples": 0,
+                         "first_capped_s": None, "unreadable_samples": 0})
+    return trackers
+
+
+def cpufreq_cap_sample(trackers, started):
+    """Read scaling_max_freq and scaling_cur_freq for one load sample; never writes anything."""
+    now = time.monotonic()
+    for entry in trackers:
+        maximum = _khz(os.path.join(entry["path"], "scaling_max_freq"))
+        current = _khz(os.path.join(entry["path"], "scaling_cur_freq"))
+        if maximum is None:
+            entry["unreadable_samples"] += 1
+            continue
+        entry["samples"] += 1
+        entry["last_scaling_max_khz"] = maximum
+        entry["last_scaling_cur_khz"] = current
+        if entry["min_scaling_max_khz"] is None or maximum < entry["min_scaling_max_khz"]:
+            entry["min_scaling_max_khz"] = maximum
+        if entry["reference_khz"] is not None and maximum < entry["reference_khz"]:
+            entry["capped_samples"] += 1
+            if entry["first_capped_s"] is None:
+                entry["first_capped_s"] = round(now - started, 2)
+
+
+def cpufreq_cap_rows(trackers):
+    keys = ("policy", "cpuinfo_max_khz", "start_scaling_max_khz", "min_scaling_max_khz", "last_scaling_max_khz",
+            "last_scaling_cur_khz", "samples", "capped_samples", "first_capped_s",
+            "unreadable_samples")
+    return [{key: entry[key] for key in keys} for entry in trackers]
+
+
+def cpufreq_cap_phrase(rows):
+    """Short load-detail text; unreadable files are named, and they never fail the load."""
+    if not rows:
+        return "guard cap: no cpufreq policy"
+    fragments, capped, unreadable = [], False, False
+    for row in rows:
+        name = row["policy"]
+        if row["samples"] == 0:
+            unreadable = True
+            fragments.append("%s unreadable" % name)
+        elif row["start_scaling_max_khz"] is None and row["cpuinfo_max_khz"] is None:
+            unreadable = True
+            fragments.append("%s cap unreadable" % name)
+        elif row["capped_samples"]:
+            capped = True
+            reference = row["start_scaling_max_khz"] or row["cpuinfo_max_khz"]
+            fragments.append("%s min %d/%d kHz in %d of %d samples"
+                             % (name, row["min_scaling_max_khz"], reference, row["capped_samples"], row["samples"]))
+        else:
+            fragments.append("%s not capped" % name)
+    if not capped and not unreadable:
+        return "no cap seen"
+    return "guard cap: " + ", ".join(fragments)
+
+
+def run_load(minutes=DEFAULT_MINUTES, abort_c=DEFAULT_ABORT_C, thermal_root=None, cpufreq_root=None,
+             workers=None, interval=SAMPLE_SECONDS, results=None):
     """Run the opt-in all-core load and add one `load` result. Returns the recorded details."""
     results = RESULTS if results is None else results
     abort_c = min(float(abort_c), MAX_ABORT_C)
@@ -721,8 +808,9 @@ def run_load(minutes=DEFAULT_MINUTES, abort_c=DEFAULT_ABORT_C, thermal_root=None
                   % (len(cpu), REQUIRED_CPU_ZONES))
         fz_diag.add(results, "load", "Opt-in CPU load below %.1f C" % abort_c, FAIL, detail, source="fz-powercheck-load")
         return {"minutes": minutes, "abort_c": abort_c, "samples": 0, "workers": 0,
-                "stopped": detail, "max_c": None, "per_zone": []}
+                "stopped": detail, "max_c": None, "per_zone": [], "cpufreq_cap": []}
     count = workers or _worker_count()
+    cap_trackers = cpufreq_cap_start(cpufreq_root)
     stop = None
     procs = []
     per_zone = {}
@@ -731,7 +819,8 @@ def run_load(minutes=DEFAULT_MINUTES, abort_c=DEFAULT_ABORT_C, thermal_root=None
     hottest_zone = None
     stopped = "completed"
     leftover = []
-    deadline = time.monotonic() + float(minutes) * 60.0
+    load_started = time.monotonic()
+    deadline = load_started + float(minutes) * 60.0
     try:
         stop, procs = start_workers(count)
         while True:
@@ -743,6 +832,7 @@ def run_load(minutes=DEFAULT_MINUTES, abort_c=DEFAULT_ABORT_C, thermal_root=None
                            % (len(cpu_valid), REQUIRED_CPU_ZONES))
                 break
             samples += 1
+            cpufreq_cap_sample(cap_trackers, load_started)
             for zone in valid:
                 entry = per_zone.setdefault(zone["zone"], {"zone": zone["zone"], "type": zone["type"],
                                                            "min_mc": zone["temp_mc"], "max_mc": zone["temp_mc"],
@@ -780,14 +870,17 @@ def run_load(minutes=DEFAULT_MINUTES, abort_c=DEFAULT_ABORT_C, thermal_root=None
     if leftover:
         ok = False
         stopped += "; workers still alive: %s" % ", ".join(str(pid) for pid in leftover)
-    detail = ("%d worker(s), %d sample(s) in %.2f min; abort %.1f C; max %s at %s; stopped: %s"
+    cap_rows = cpufreq_cap_rows(cap_trackers)
+    detail = ("%d worker(s), %d sample(s) in %.2f min; abort %.1f C; max %s at %s; stopped: %s; %s"
               % (count, samples, float(minutes), abort_c,
-                 "?" if max_c is None else "%.1f C" % max_c, max_zone, stopped))
+                 "?" if max_c is None else "%.1f C" % max_c, max_zone, stopped,
+                 cpufreq_cap_phrase(cap_rows)))
     fz_diag.add(results, "load", "Opt-in CPU load below %.1f C" % abort_c,
                  PASS if ok else FAIL, detail, source="fz-powercheck-load")
     return {"minutes": float(minutes), "abort_c": float(abort_c), "samples": samples, "workers": count,
             "max_c": max_c, "max_zone": max_zone, "stopped": stopped,
-            "per_zone": sorted(per_zone.values(), key=lambda item: item["zone"])}
+            "per_zone": sorted(per_zone.values(), key=lambda item: item["zone"]),
+            "cpufreq_cap": cap_rows}
 
 
 def _select(args, flags):
