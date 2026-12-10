@@ -2,10 +2,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Static safety checks for tools/fz-stick-test.ps1 and its launcher (One-Shot BootNext, Windows side).
 
-The script changes firmware boot settings, so these tests pin what it may and may not do. They read the text only: the
-script itself needs Windows, an elevated shell and the real stick.
+The script changes firmware boot settings, so these tests pin what it may and may not do. They mostly read the text: the
+script itself needs Windows, an elevated shell and the real stick. Only its displayorder parser is run (with pwsh, on
+sample bcdedit output), when pwsh is installed.
 """
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -87,6 +91,67 @@ class Safety(unittest.TestCase):
         names = {a or b for a, b in written}
         self.assertTrue(names <= {"request.json", "boot\\grub\\grubenv", "FroodzOS-autorun", "boot\\grub\\grub.cfg",
                                   "FroodzOS-autorun\\request.json", "FroodzOS-autorun\\done", "Logs"}, names)
+
+
+class GptStick(unittest.TestCase):
+    """GPT test sticks (2026-12-08): the EFI system partition gets no drive letter, and Setup once left its entry in
+    the normal boot order because only the first line of the multi-line displayorder was read."""
+
+    def test_the_stick_is_found_without_a_drive_letter_and_lettered_only_after_the_usb_check(self):
+        block = SCRIPT[SCRIPT.index("function Get-TestStick"):SCRIPT.index("function Get-FirmwareEntries")]
+        self.assertNotIn("-and $_.DriveLetter", block)
+        self.assertIn("$_.AccessPaths -contains $vol.Path", block)
+        self.assertLess(block.index("$disk.BusType -ne 'USB'"), block.index("Add-PartitionAccessPath"))
+        self.assertIn("-AssignDriveLetter", block)
+        self.assertEqual(SCRIPT.count("Add-PartitionAccessPath"), 1)
+        self.assertLess(block.index("Add-PartitionAccessPath"), block.index("NOT Dirty"))
+
+    def test_every_displayorder_read_uses_the_multi_line_parser(self):
+        parser = SCRIPT[SCRIPT.index("function Get-DisplayOrder"):SCRIPT.index("function Get-OurEntry")]
+        self.assertEqual(len(re.findall(r"\^\(?displayorder", SCRIPT)), 1)
+        self.assertRegex(parser, r"\^displayorder")
+        setup = SCRIPT[SCRIPT.index("function Invoke-Setup"):SCRIPT.index("function Invoke-Run")]
+        self.assertIn("if ((Get-DisplayOrder) -contains $id) { Invoke-Bcdedit", setup)
+        self.assertIn("is still in the normal boot order", setup)
+
+
+def _run_display_order(text):
+    fn = SCRIPT[SCRIPT.index("function Get-DisplayOrder"):SCRIPT.index("function Get-OurEntry")]
+    with tempfile.TemporaryDirectory() as tmp:
+        sample = Path(tmp) / "fw.txt"
+        sample.write_text(text, encoding="utf-8")
+        code = fn + "\n(Get-DisplayOrder ([IO.File]::ReadAllText($args[0]))) -join ','\n"
+        script = Path(tmp) / "t.ps1"
+        script.write_text(code, encoding="utf-8")
+        out = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", str(script), str(sample)],
+                             capture_output=True, text=True, timeout=120, check=True)
+    return out.stdout.strip()
+
+
+PWSH = shutil.which("pwsh")
+FWBOOTMGR = """Firmware Boot Manager
+---------------------
+identifier              {fwbootmgr}
+displayorder            {bootmgr}
+                        {b8d59113-93f8-11f1-9cb8-00155de6ba00}
+                        {26f9b278-f336-11f1-9de1-806e6f6e6963}
+timeout                 0
+"""
+
+
+@unittest.skipUnless(PWSH, "needs pwsh")
+class DisplayOrderParser(unittest.TestCase):
+    def test_reads_every_line_of_the_display_order(self):
+        self.assertEqual(_run_display_order(FWBOOTMGR),
+                         "{bootmgr},{b8d59113-93f8-11f1-9cb8-00155de6ba00},{26f9b278-f336-11f1-9de1-806e6f6e6963}")
+
+    def test_windows_line_endings_and_a_following_bootsequence(self):
+        text = FWBOOTMGR.replace("timeout                 0", "bootsequence            {abc}").replace("\n", "\r\n")
+        self.assertEqual(_run_display_order(text).count("{"), 3)
+        self.assertNotIn("{abc}", _run_display_order(text))
+
+    def test_single_entry(self):
+        self.assertEqual(_run_display_order("displayorder            {bootmgr}\ntimeout 0\n"), "{bootmgr}")
 
 
 class Launcher(unittest.TestCase):

@@ -21,7 +21,8 @@
     3. Report  prints the one-boot summary the stick wrote.
     4. Cancel  withdraws the request and the one-shot start.
     5. Remove  deletes the firmware entry that Setup created (only that entry). Needs -Yes.
-    6. Status  shows all of the above; changes nothing.
+    6. Status  shows all of the above; changes nothing (except, like every action, giving the stick's partition a
+               drive letter when Windows gave it none, as it does for the EFI system partition of a GPT stick).
 
   Safety:
     * The firmware's boot order is never changed. The one-shot start is consumed by the firmware at the next start,
@@ -75,12 +76,27 @@ function Invoke-Bcdedit {
 }
 
 function Get-TestStick {
-    $vols = @(Get-Volume | Where-Object { $_.FileSystemLabel -eq $StickLabel -and $_.DriveLetter })
+    # GPT sticks: Windows gives the EFI system partition no drive letter, so the volume is found by label first
+    $vols = @(Get-Volume | Where-Object { $_.FileSystemLabel -eq $StickLabel })
     if ($vols.Count -ne 1) { throw "Expected exactly one volume labelled $StickLabel, found $($vols.Count). Plug in the test stick only." }
-    $letter = [string]$vols[0].DriveLetter
-    $part = Get-Partition -DriveLetter $letter
+    $vol = $vols[0]
+    if ($vol.DriveLetter) {
+        $part = Get-Partition -DriveLetter $vol.DriveLetter
+    } else {
+        $part = @(Get-Partition | Where-Object { $_.AccessPaths -contains $vol.Path })
+        if ($part.Count -ne 1) { throw "Could not find the partition of the volume labelled $StickLabel." }
+        $part = $part[0]
+    }
     $disk = Get-Disk -Number $part.DiskNumber
-    if ($disk.BusType -ne 'USB' -or $disk.FriendlyName -ne $StickModel) { throw "${letter}: is not the $StickModel test stick." }
+    if ($disk.BusType -ne 'USB' -or $disk.FriendlyName -ne $StickModel) { throw "The volume labelled $StickLabel is not on the $StickModel test stick." }
+    if (-not $vol.DriveLetter) {
+        # only after the USB + model check: give the stick's partition a drive letter (Windows keeps it until unplugged)
+        Add-PartitionAccessPath -DiskNumber $part.DiskNumber -PartitionNumber $part.PartitionNumber -AssignDriveLetter
+        $part = Get-Partition -DiskNumber $part.DiskNumber -PartitionNumber $part.PartitionNumber
+        if (-not $part.DriveLetter) { throw "Could not give the $StickLabel partition a drive letter." }
+        Write-Host ("Gave the stick's {0} partition the drive letter {1}:" -f $StickLabel, $part.DriveLetter)
+    }
+    $letter = [string]$part.DriveLetter
     $dirty = (& fsutil.exe dirty query "${letter}:" 2>&1 | Out-String)
     if ($dirty -notmatch 'NOT Dirty') { throw "${letter}: is marked dirty; repair it first (chkdsk ${letter}: /f)." }
     return [pscustomobject]@{ Letter = $letter; Root = "${letter}:\"; Disk = $disk.Number }
@@ -100,6 +116,20 @@ function Get-FirmwareEntries {
         if ($id) { $entries += [pscustomobject]@{ Id = $id; Description = $desc } }
     }
     return $entries
+}
+
+function Get-DisplayOrder {
+    # the ids of the firmware's normal boot order. bcdedit prints the first id on the 'displayorder' line and
+    # every further id on its own indented line below it, so all those lines are read, not only the first one.
+    param([string]$Text = (Invoke-Bcdedit @('/enum', '{fwbootmgr}')))
+    $ids = @()
+    $inside = $false
+    foreach ($line in ($Text -split "\r?\n")) {
+        if ($line -match '^displayorder\s+(\{[^}]+\})\s*$') { $ids += $Matches[1]; $inside = $true; continue }
+        if ($inside -and $line -match '^\s+(\{[^}]+\})\s*$') { $ids += $Matches[1]; continue }
+        $inside = $false
+    }
+    return , $ids
 }
 
 function Get-OurEntry {
@@ -173,7 +203,9 @@ function Show-Status {
     param($Stick, $Entry)
     Write-Output ("Stick:           {0}: (disk {1}, {2}, not dirty)" -f $Stick.Letter, $Stick.Disk, $StickModel)
     Write-Output ("Firmware entry:  {0}" -f $(if ($Entry) { $Entry.Id + '  ' + $Entry.Description } else { 'none (run: Setup -Yes)' }))
-    $order = (Invoke-Bcdedit @('/enum', '{fwbootmgr}')) -split "\r?\n" | Where-Object { $_ -match '^(displayorder|bootsequence)\s' }
+    $fw = Invoke-Bcdedit @('/enum', '{fwbootmgr}')
+    Write-Output ("Firmware boot:   displayorder {0}" -f ((Get-DisplayOrder $fw) -join ' '))
+    $order = $fw -split "\r?\n" | Where-Object { $_ -match '^bootsequence\s' }
     foreach ($line in $order) { Write-Output ("Firmware boot:   {0}" -f ($line -replace '\s+', ' ')) }
     $req = Join-Path $Stick.Root 'FroodzOS-autorun\request.json'
     Write-Output ("Request on stick: {0}" -f $(if (Test-Path -LiteralPath $req) { (Get-Content -LiteralPath $req -Raw).Trim() -replace '\s+', ' ' } else { 'none' }))
@@ -187,7 +219,7 @@ function Show-Status {
 function Invoke-Setup {
     param($Stick)
     if (Get-OurEntry) { Write-Output 'The firmware entry already exists; nothing to do.'; return }
-    $before = (Invoke-Bcdedit @('/enum', '{fwbootmgr}')) -split "\r?\n" | Where-Object { $_ -match '^displayorder\s' }
+    $before = Get-DisplayOrder
     $copied = Invoke-Bcdedit @('/copy', '{bootmgr}', '/d', $EntryName)
     if ($copied -notmatch '(\{[0-9a-fA-F-]{36}\})') { throw "Could not read the new entry's id from: $copied" }
     $id = $Matches[1]
@@ -195,8 +227,9 @@ function Invoke-Setup {
         Invoke-Bcdedit @('/set', $id, 'device', ("partition={0}:" -f $Stick.Letter)) | Out-Null
         Invoke-Bcdedit @('/set', $id, 'path', $EntryPath) | Out-Null
         # the new entry must never become part of the normal boot order
-        $order = (Invoke-Bcdedit @('/enum', '{fwbootmgr}')) -split "\r?\n" | Where-Object { $_ -match '^displayorder\s' }
-        if ($order -match [regex]::Escape($id)) { Invoke-Bcdedit @('/set', '{fwbootmgr}', 'displayorder', $id, '/remove') | Out-Null }
+        # (bcdedit /copy can put it there; it may be on any line of the multi-line displayorder)
+        if ((Get-DisplayOrder) -contains $id) { Invoke-Bcdedit @('/set', '{fwbootmgr}', 'displayorder', $id, '/remove') | Out-Null }
+        if ((Get-DisplayOrder) -contains $id) { throw "The new entry $id is still in the normal boot order." }
     } catch {
         # never leave a half-made entry behind: it would look like a good one next time
         $why = $_.Exception.Message
@@ -206,9 +239,8 @@ function Invoke-Setup {
     Write-Output "Created firmware entry $id ('$EntryName') -> ${EntryPath} on $($Stick.Letter):"
     $detail = ((Invoke-Bcdedit @('/enum', $id)) -split "\r?\n" | Where-Object { $_ -match '^(device|path|description)\s' }) -replace '\s+', ' '
     foreach ($line in $detail) { Write-Output ("  {0}" -f $line) }
-    Write-Output ("Boot order before: {0}" -f ($before -replace '\s+', ' '))
-    $after = (Invoke-Bcdedit @('/enum', '{fwbootmgr}')) -split "\r?\n" | Where-Object { $_ -match '^displayorder\s' }
-    Write-Output ("Boot order after:  {0}" -f ($after -replace '\s+', ' '))
+    Write-Output ("Boot order before: {0}" -f ($before -join ' '))
+    Write-Output ("Boot order after:  {0}" -f ((Get-DisplayOrder) -join ' '))
 }
 
 function Invoke-Run {

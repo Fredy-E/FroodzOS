@@ -135,3 +135,10 @@ Findings:
 2. **The charger was not connected during the test.** Linux read all supply nodes as 0 and the battery went 98 % to 97 % discharging, although Windows saw AC just before. The load was not requested, so nothing depended on it; the load run needs the charger.
 3. **Cosmetic.** The boot 2 console still prints the old hint "NEXT: shut down normally; boot the recovery text entry for fz-04-recovery." before the ending; harmless, to be cleaned up in a later build.
 4. **Not done.** The 10-minute load, the questions-based checks and a forced power-off during a one-time start were not part of this run.
+
+## GPT sticks (candidate c1, 2026-12-08): two tool fixes
+
+The c1 candidate image made the stick GPT: partition 1 is now an EFI system partition (FAT32, label `KESTREL_A64`) and the persistent ext4 partition stays behind it. Two things in `fz-stick-test.ps1` broke on that layout and are fixed:
+
+1. **No drive letter.** Windows gives an EFI system partition no drive letter, so the tool found no stick. It now finds the volume by its label alone, checks that it sits on the USB Kingston test stick, and only then gives that partition a drive letter (`Add-PartitionAccessPath -AssignDriveLetter`); the dirty check follows as before. Windows keeps the letter until the stick is unplugged. Reading or writing that partition needs an elevated shell, which the tool already requires.
+2. **The entry stayed in the boot order.** `bcdedit /copy {bootmgr}` put the new firmware entry into `displayorder`, and Setup did not notice because it read only the first line of that list (bcdedit prints each further id on its own indented line). The entry was removed by hand (`bcdedit /set {fwbootmgr} displayorder <id> /remove`). Setup, Status and the before/after lines now read the whole list; Setup removes the entry if it is anywhere in it and rolls the entry back if it is still there afterwards.
