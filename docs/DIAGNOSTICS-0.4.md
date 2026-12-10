@@ -70,6 +70,13 @@ fz-powercheck [--battery] [--ac] [--cpu] [--thermal] [--disk]
   Workers set `PR_SET_PDEATHSIG` and check their parent after the call, so a fork/`prctl` race
   cannot leave them behind. They are joined, terminated and killed if needed; the report names
   any survivor and is still written on Ctrl-C, SIGTERM, SIGHUP or an internal error.
+- At every load sample it also reads, read-only, each cpufreq policy's `scaling_max_freq` and
+  `scaling_cur_freq`, and `cpuinfo_max_freq` once before the load. The load JSON records
+  `cpufreq_cap` next to `per_zone`: per policy the hardware maximum, the minimum and last cap
+  seen, the number of capped samples, the seconds to the first capped sample and the last current
+  frequency; the load detail appends `guard cap: policy0 min 710400/2956800 kHz in 40 samples,
+  policy4 not capped` or `no cap seen`. Unreadable files are recorded as null and named
+  "unreadable" and never fail the load. `FZ_POWERCHECK_CPUFREQ` overrides the cpufreq root.
 - **Do not run `--load` inside the desktop.** The desktop session is watched by
   `kestrel-graphics.service`, whose experiment stop ends the whole session (and the test shell
   with it) when any CPU sensor reaches 80 C; the load takes the processor from about 35 C past

@@ -55,6 +55,7 @@ class PowerCheck(unittest.TestCase):
             mock.patch.object(MOD, "THERMAL_ROOT", str(self.thermal)),
             mock.patch.object(MOD, "POWER_SUPPLY_ROOT", str(self.power)),
             mock.patch.object(MOD, "CPU_ROOT", str(self.cpu)),
+            mock.patch.object(MOD, "CPFREQ_ROOT", str(self.cpu / "cpufreq")),
             mock.patch.object(MOD, "BLOCK_ROOT", str(self.block)),
             mock.patch.object(MOD, "DEV_ROOT", str(self.dev)),
         ]
@@ -89,6 +90,17 @@ class PowerCheck(unittest.TestCase):
         state = idle / "state0"
         state.mkdir()
         (state / "name").write_text("WFI\n")
+
+    def make_policy(self, name="policy0", cpuinfo_max="2956800", scaling_max="2956800",
+                    scaling_cur="1800000"):
+        policy = self.cpu / "cpufreq" / name
+        policy.mkdir(parents=True, exist_ok=True)
+        for filename, value in (("cpuinfo_max_freq", cpuinfo_max),
+                                ("scaling_max_freq", scaling_max),
+                                ("scaling_cur_freq", scaling_cur)):
+            if value is not None:
+                (policy / filename).write_text(value + "\n")
+        return policy
 
     def make_disk(self):
         disk = self.block / "nvme0n1"
@@ -353,6 +365,85 @@ class PowerCheck(unittest.TestCase):
             info = MOD.run_load(minutes=1, abort_c=95, workers=1, interval=0.01)
         self.assertIn("required CPU/cpuss zones readable during load", info["stopped"])
         self.assertEqual(self.status("load"), "fail")
+        self.assert_no_load_children()
+
+    def test_load_records_no_guard_cap_when_scaling_max_is_the_hardware_max(self):
+        self.make_policy()
+        info = MOD.run_load(minutes=0.003, abort_c=95, workers=1, interval=0.01)
+        cap = info["cpufreq_cap"][0]
+        self.assertEqual(cap["policy"], "policy0")
+        self.assertEqual(cap["cpuinfo_max_khz"], 2956800)
+        self.assertEqual(cap["min_scaling_max_khz"], 2956800)
+        self.assertEqual(cap["last_scaling_max_khz"], 2956800)
+        self.assertEqual(cap["capped_samples"], 0)
+        self.assertIsNone(cap["first_capped_s"])
+        self.assertIn("no cap seen", MOD.RESULTS[-1]["detail"])
+        self.assertEqual(self.status("load"), "pass")
+        self.assert_no_load_children()
+
+    def test_load_records_when_the_guard_caps_a_policy(self):
+        capped = self.make_policy()
+        self.make_policy("policy4")
+        real_sleep = time.sleep
+        calls = []
+
+        def sleep_and_cap(seconds):
+            calls.append(seconds)
+            if len(calls) == 1:
+                (capped / "scaling_max_freq").write_text("710400\n")
+            elif len(calls) == 2:
+                for zone in self.thermal.iterdir():
+                    (zone / "temp").write_text("96000\n")
+            real_sleep(0.02)
+
+        with mock.patch.object(MOD.time, "sleep", sleep_and_cap):
+            info = MOD.run_load(minutes=1, abort_c=95, workers=1, interval=0.01)
+        rows = {row["policy"]: row for row in info["cpufreq_cap"]}
+        self.assertEqual(rows["policy0"]["samples"], 3)
+        self.assertEqual(rows["policy0"]["capped_samples"], 2)
+        self.assertEqual(rows["policy0"]["min_scaling_max_khz"], 710400)
+        self.assertEqual(rows["policy0"]["last_scaling_max_khz"], 710400)
+        self.assertIsNotNone(rows["policy0"]["first_capped_s"])
+        self.assertEqual(rows["policy4"]["capped_samples"], 0)
+        detail = MOD.RESULTS[-1]["detail"]
+        self.assertIn("policy0 min 710400/2956800 kHz in 2 of 3 samples", detail)
+        self.assertIn("policy4 not capped", detail)
+        self.assertEqual(self.status("load"), "fail")
+        self.assert_no_load_children()
+
+    def test_load_records_unreadable_cpufreq_files_as_null_and_still_passes(self):
+        info = MOD.run_load(minutes=0.003, abort_c=95, workers=1, interval=0.01)
+        cap = info["cpufreq_cap"][0]
+        self.assertIsNone(cap["cpuinfo_max_khz"])
+        self.assertIsNone(cap["min_scaling_max_khz"])
+        self.assertIsNone(cap["last_scaling_max_khz"])
+        self.assertIsNone(cap["first_capped_s"])
+        self.assertEqual(cap["samples"], 0)
+        self.assertGreaterEqual(cap["unreadable_samples"], 1)
+        self.assertIn("policy0 unreadable", MOD.RESULTS[-1]["detail"])
+        self.assertEqual(self.status("load"), "pass")
+        self.assert_no_load_children()
+
+    def test_load_compares_with_the_start_value_when_cpuinfo_max_is_missing(self):
+        self.make_policy(cpuinfo_max=None)
+        info = MOD.run_load(minutes=0.003, abort_c=95, workers=1, interval=0.01)
+        cap = info["cpufreq_cap"][0]
+        self.assertIsNone(cap["cpuinfo_max_khz"])
+        self.assertEqual(cap["start_scaling_max_khz"], 2956800)
+        self.assertEqual(cap["min_scaling_max_khz"], 2956800)
+        self.assertEqual(cap["capped_samples"], 0)
+        self.assertIn("no cap seen", MOD.RESULTS[-1]["detail"])
+        self.assertEqual(self.status("load"), "pass")
+        self.assert_no_load_children()
+
+    def test_a_normal_limit_below_the_boost_maximum_is_not_a_cap(self):
+        # boost-capable CPUs can run with scaling_max_freq below cpuinfo_max_freq before the guard acts
+        self.make_policy(cpuinfo_max="3417600", scaling_max="2956800")
+        info = MOD.run_load(minutes=0.003, abort_c=95, workers=1, interval=0.01)
+        cap = info["cpufreq_cap"][0]
+        self.assertEqual(cap["start_scaling_max_khz"], 2956800)
+        self.assertEqual(cap["capped_samples"], 0)
+        self.assertIn("no cap seen", MOD.RESULTS[-1]["detail"])
         self.assert_no_load_children()
 
     def test_load_is_refused_inside_the_desktop_because_its_80_c_stop_would_end_the_session(self):
