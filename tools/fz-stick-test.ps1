@@ -18,10 +18,13 @@
                Windows when it is done. The firmware uses up the one-time start at the first boot, so the request also
                allows the stick to set the one-time start once more (BootNext, for this entry only) before the restart
                in the middle of the test; -NoRearm leaves that out (the test then does not restart in the middle).
-    3. Report  prints the one-boot summary the stick wrote.
-    4. Cancel  withdraws the request and the one-shot start.
-    5. Remove  deletes the firmware entry that Setup created (only that entry). Needs -Yes.
-    6. Status  shows all of the above; changes nothing (except, like every action, giving the stick's partition a
+    3. Start   starts the stick ONCE and opens the menu entry given with -Entry by itself, without a request, so
+               no automatic test runs; for interactive checks. Needs -Yes and -Entry (a menu number counted from 0,
+               or an id such as fz_windows). -Restart works as for Run.
+    4. Report  prints the one-boot summary the stick wrote.
+    5. Cancel  withdraws the request and the one-shot start.
+    6. Remove  deletes the firmware entry that Setup created (only that entry). Needs -Yes.
+    7. Status  shows all of the above; changes nothing (except, like every action, giving the stick's partition a
                drive letter when Windows gave it none, as it does for the EFI system partition of a GPT stick).
 
   Safety:
@@ -37,12 +40,13 @@
       .\tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Load]   (Setup if needed + Run, in one go)
       .\tools\fz-stick-test.ps1 Setup -Yes
       .\tools\fz-stick-test.ps1 Run -Yes -Then windows -Restart
+      .\tools\fz-stick-test.ps1 Start -Entry 2 -Yes -Restart   (one start of menu entry 2; no automatic test)
       .\tools\fz-stick-test.ps1 Report
 #>
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('Status', 'Setup', 'Run', 'OneShot', 'Cancel', 'Report', 'Remove')]
+    [ValidateSet('Status', 'Setup', 'Run', 'OneShot', 'Start', 'Cancel', 'Report', 'Remove')]
     [string]$Action = 'Status',
     [switch]$Yes,
     [switch]$Load,
@@ -52,6 +56,7 @@ param(
     [string]$Then = 'windows',
     [switch]$Restart,
     [switch]$NoRearm,
+    [string]$Entry,
     [ValidateRange(10, 600)]
     [int]$Delay = 30
 )
@@ -191,6 +196,42 @@ function Set-NextEntry {
     Write-Output ("Set the stick's one-shot menu entry to {0} (the first boot after the one-time start)." -f $EntryId)
 }
 
+function Resolve-MenuEntry {
+    # -Entry is either the menu order counted from 0 or an id (--id <value>); returns the title the menu shows
+    param($Stick, [string]$Entry)
+    $cfg = Join-Path $Stick.Root 'boot\grub\grub.cfg'
+    $menu = @(Get-Content -LiteralPath $cfg | Where-Object { $_ -match '^menuentry ' })
+    if ($menu.Count -eq 0) { throw "The stick's menu has no entries." }
+    if ($Entry -match '^\d+$') {
+        $index = [int]$Entry
+        if ($index -ge $menu.Count) { throw ("Menu entry {0} does not exist: the stick's menu has entries 0..{1}." -f $Entry, ($menu.Count - 1)) }
+        $line = $menu[$index]
+    } else {
+        $pattern = '--id\s+' + [regex]::Escape($Entry) + '(\s|$)'
+        $found = @($menu | Where-Object { $_ -match $pattern })
+        if ($found.Count -eq 0) { throw ("Menu entry id '{0}' is not in the stick's menu (entries 0..{1})." -f $Entry, ($menu.Count - 1)) }
+        $line = $found[0]
+    }
+    if ($line -match "^menuentry\s+'([^']*)'") { return $Matches[1] }
+    return 'untitled entry'
+}
+
+function Set-OneTimeStart {
+    # the firmware's one-time start (BootNext): used up at the next start, the normal boot order is never touched
+    param($Entry)
+    Invoke-Bcdedit @('/set', '{fwbootmgr}', 'bootsequence', $Entry.Id) | Out-Null
+}
+
+function Invoke-Restart {
+    # the same optional, cancellable restart for Run and Start
+    if ($Restart) {
+        & shutdown.exe /r /t $Delay /c "FroodzOS stick test starts in $Delay s. Cancel with: shutdown /a" | Out-Null
+        Write-Output "Restarting in $Delay s. Cancel with:  shutdown /a   (then: fz-stick-test.ps1 Cancel)"
+    } else {
+        Write-Output 'Restart when you are ready (nothing happens until then). To withdraw: Cancel.'
+    }
+}
+
 function Assert-StickReady {
     param($Stick)
     $cfg = Join-Path $Stick.Root 'boot\grub\grub.cfg'
@@ -261,16 +302,11 @@ function Invoke-Run {
     $json = ($request | ConvertTo-Json -Compress)
     [IO.File]::WriteAllText((Join-Path $dir 'request.json'), $json, (New-Object Text.UTF8Encoding($false)))
     Write-VolumeCache -DriveLetter $Stick.Letter -ErrorAction SilentlyContinue
-    Invoke-Bcdedit @('/set', '{fwbootmgr}', 'bootsequence', $entry.Id) | Out-Null
+    Set-OneTimeStart $entry
     Write-Output "Request $stamp written to the stick: $json"
     Write-Output "The firmware will start the stick ONCE on the next restart ($($entry.Id))."
     if ($Load) { Write-Output 'The load part needs you at the laptop with the charger plugged in.' }
-    if ($Restart) {
-        & shutdown.exe /r /t $Delay /c "FroodzOS stick test starts in $Delay s. Cancel with: shutdown /a" | Out-Null
-        Write-Output "Restarting in $Delay s. Cancel with:  shutdown /a   (then: fz-stick-test.ps1 Cancel)"
-    } else {
-        Write-Output 'Restart when you are ready (nothing happens until then). To withdraw: Cancel.'
-    }
+    Invoke-Restart
 }
 
 if (-not (Test-Admin)) { throw 'Run this from an elevated PowerShell (Run as administrator): it uses bcdedit.' }
@@ -295,6 +331,24 @@ switch ($Action) {
         Assert-StickReady $stick
         Invoke-Setup $stick
         Invoke-Run $stick
+    }
+    'Start' {
+        if (-not $Yes) { throw 'Refusing: Start arms a one-shot start of the stick on the next restart. Pass -Yes.' }
+        if (-not $Entry) { throw 'Refusing: Start needs -Entry (a menu number counted from 0, or an id such as fz_windows).' }
+        $stick = Get-TestStick
+        Assert-StickReady $stick
+        $request = Join-Path $stick.Root 'FroodzOS-autorun\request.json'
+        if (Test-Path -LiteralPath $request) { throw 'A test request is waiting on the stick; run Cancel first.' }
+        $menuEntry = [string]$Entry
+        $title = Resolve-MenuEntry $stick $menuEntry
+        # not $entry: PowerShell names ignore case, so that would overwrite the -Entry parameter
+        $fwEntry = Get-OurEntry
+        if (-not $fwEntry) { throw 'No firmware entry yet: run  Setup -Yes  first (or OneShot -Yes).' }
+        Set-NextEntry $stick $menuEntry
+        Set-OneTimeStart $fwEntry
+        Write-Output ("The firmware will start the stick ONCE on the next restart ({0}) and open menu entry '{1}' ({2})." -f $fwEntry.Id, $title, $menuEntry)
+        Write-Output 'No request is written, so the automatic test cannot start. To withdraw:  fz-stick-test.ps1 Cancel'
+        Invoke-Restart
     }
     'Cancel' {
         & shutdown.exe /a 2>$null | Out-Null

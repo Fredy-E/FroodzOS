@@ -41,6 +41,21 @@ cleared. `Cancel` clears it in both cases, and `Status` shows the value and whet
 `next_entry=fz_selftest` itself, so the second boot also opens the self-test entry. Until then a middle restart on a
 release menu lands on the menu default (entry 0, the plain desktop, without `fz_test_autorun=1`).
 
+## Start one menu entry once (no automatic test)
+
+`Start` boots the stick once into a chosen menu entry and writes no request, so `fz-04-autorun` does nothing and the
+entry runs by itself for interactive checks. It needs `-Yes` and the firmware entry from `Setup`, and it refuses while
+a test request is waiting on the stick (run `Cancel` first).
+
+```
+tools\fz-stick-test.ps1 Start -Entry 2 -Yes -Restart   # desktop with sound and persistence, for the B1 questions
+tools\fz-stick-test.ps1 Start -Entry 4 -Yes -Restart   # recovery text console, for B3
+```
+
+`-Entry` is either the menu order counted from 0 (entry 0 is the first `menuentry` line in `boot/grub/grub.cfg`) or
+an entry id such as `fz_windows`. The tool prints the chosen entry's title before it arms the start. `Cancel`
+withdraws the one-time start and clears the stick's one-shot `next_entry`.
+
 ## Why it is safe to try
 
 - The firmware boot order, timeout and default are never written. The one extra firmware entry is not added to the display
