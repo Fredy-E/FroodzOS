@@ -3,6 +3,14 @@
 > **Draft of 2026-12-04; c1 evidence added 2026-12-10. Nothing is released.** Do not publish this
 > file as release notes before the owner has authorised the release (`POLICY.md`, gate 6).
 
+> **Owner decision (2026-12-11): B1's human questions are skipped for 0.4 and will not be asked.**
+> Touchpad gestures, the desktop's response to the volume/mute keys, microphone level, headphone
+> jack, Bluetooth pairing, the camera picture and the software video picture stay unproven and not
+> claimed. Nothing becomes a PASS; the c1 B1 verdict stays INCOMPLETE as recorded. The brightness
+> key and volume/mute key checks keep their earlier carried results. B1's automatic checks and the
+> 10-minute load passed on c1. B3 (`fz-04-recovery`) has not run on the laptop; the plan is to make
+> it part of the automatic one-boot test in the next candidate, which is not built yet.
+
 **An alpha for one laptop only:** the Lenovo IdeaPad Slim 3 15Q8X10 (83N3, Snapdragon X1-26-100).
 It will not boot on other machines. It is a live system that runs from a USB stick. The internal
 disk is intended to be visible but read-only; candidate c1's boot checks found the internal NVMe
@@ -28,7 +36,8 @@ These were proposals for 0.4. Candidate c1 now carries most of them, and the c1 
 - **Input and panel:** the volume/mute key check passed on c1. Tap-to-click, natural scrolling and
   brightness persistence were not separately confirmed. Touchpad gestures remain unproven.
 - **Audio:** two microphone routes in the device tree and a jack check without a listening test.
-  The microphone remains unproven: c1 did not ask the human question.
+  The microphone remains unproven: c1 did not ask the human question, and the owner decided on
+  2026-12-11 to skip it for 0.4.
 - **Devices:** the Bluetooth adapter and service, one camera frame and software video playback
   passed on c1. Bluetooth pairing with a device was not tested.
 - **Graphics:** GPU acceleration is **not shipped and not claimed**. External displays stay out.
@@ -46,7 +55,7 @@ These were proposals for 0.4. Candidate c1 now carries most of them, and the c1 
 | Pre-udev internal-NVMe guard | Candidate c1's `fz-04-boot1` found the internal NVMe nodes read-only after boot on 2026-12-08. That the flag is set before udev opens them is still shown only in QEMU. |
 | Kernel `CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS` | Candidate c1's kernel is built with `10000` ms. `fz-04-boot1` passed the kernel-backstop check with the pinned `#4 SMP PREEMPT_DYNAMIC Tue Dec  8 21:26:37 EET 2026` kernel on 2026-12-08. This records the setting; a forced power-off was not exercised. |
 | Brightness persistence and touchpad defaults | Code only, merged into main but in no release; the backlight service and touchpad default file ran in QEMU on combined test builds, which are not release candidates. Not tested on candidate c1. |
-| Microphone device-tree routes | Change only in main, no device tree rebuilt from it; UCM files unchanged. Candidate c1 did not test the microphone: only the human question exists and it was not asked, so the microphone stays unproven. |
+| Microphone device-tree routes | Change only in main, no device tree rebuilt from it; UCM files unchanged. Candidate c1 did not test the microphone: only the human question exists, the owner skipped it for 0.4 on 2026-12-11, and the microphone stays unproven. |
 | Bluetooth packages, camera work, video work, volume-key work | In candidate c1 and covered by the c1 boot 1 checks: Bluetooth adapter and service PASS (scan found 0 devices), camera PASS, software video PASS, keys PASS. Bluetooth pairing was not tested. |
 | GPU test A | Optional private side track in the combined tree; not staged, not booted, not release evidence. |
 | 0.3 release | Not released. The Windows 7-Zip carry is therefore not available to 0.4. |
@@ -138,10 +147,12 @@ image.
 - Forced power-off during a one-time start.
 - A 30-60 minute load.
 - GPU test A (optional, parked).
-- B1's human questions: both runs were hands-off, so touchpad gestures, brightness keys, the
+- B1's human questions: both c1 runs were hands-off, so touchpad gestures, brightness keys, the
   desktop's response to the volume/mute keys, microphone level, headphone jack, Bluetooth pairing,
-  the camera picture and the software video picture were not asked. B1 stays INCOMPLETE until a
-  person answers them; its automatic checks and the 10-minute load passed.
+  the camera picture and the software video picture were not asked. The owner decided on
+  2026-12-11 to skip them for 0.4; they will not be asked, and the c1 verdict stays INCOMPLETE as
+  recorded. Gestures, the desktop response, microphone, jack, pairing and the two pictures stay
+  unproven; the brightness key check keeps its earlier carried result.
 - B3: `fz-04-recovery` (text console) has not run on c1.
 - `fz-04-all` runs the load with an abort limit of 100 C on purpose, so that the thermal guard (from
   90 C), not the load tool, limits the heat. The peak of 90.7 C stayed below the 95 C gate, but the
@@ -149,8 +160,12 @@ image.
 
 ### Release status
 
-No tag and no release. B1-B3 are not complete on c1 (see above). `v0.4.0-alpha.1` stays blocked on
-B1-B3, the owner's rights review (Helium trademark/artwork) and the signing key.
+No tag and no release. The owner decided on 2026-12-11 that B1's human questions are skipped for
+0.4 and will not be asked; the c1 B1 verdict stays INCOMPLETE as recorded and those items are not
+claimed. B1's automatic checks and the 10-minute load passed. B3 (`fz-04-recovery`) has not run on
+the laptop; the plan is to make it part of the automatic one-boot test in the next candidate,
+which is not built yet. `v0.4.0-alpha.1` stays blocked on B3, the owner's rights review (Helium
+trademark/artwork) and the signing key.
 
 ## Supported, not supported, experimental
 
