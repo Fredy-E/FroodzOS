@@ -172,6 +172,7 @@ GRUBENV_SIZE = 1024
 GRUBENV_HEADER = "# GRUB Environment Block\n"
 WINDOWS_ENTRY_ID = "fz_windows"   # the menu entry that hands over to the internal disk's Windows Boot Manager
 SELFTEST_ENTRY_ID = "fz_selftest"   # the release menu's 0.4 self-test entry (kernel line with fz_test_autorun=1)
+RECOVERY_ENTRY_ID = "fz_recovery"   # the release menu's text-console recovery entry (kernel line with fz_recovery_autorun=1)
 
 
 def grubenv_encode(variables):
@@ -207,6 +208,11 @@ def selftest_entry_available():
 def windows_entry_available():
     """True when the stick's menu has the entry that boots the internal disk's Windows."""
     return ("--id %s" % WINDOWS_ENTRY_ID) in read(os.path.join(BOOTMNT, "boot", "grub", "grub.cfg"))
+
+
+def recovery_entry_available():
+    """True when the stick's menu has the text-console recovery entry the opt-in B3 leg restarts into."""
+    return ("--id %s" % RECOVERY_ENTRY_ID) in read(os.path.join(BOOTMNT, "boot", "grub", "grub.cfg"))
 
 
 def _update_grubenv(change):

@@ -27,6 +27,9 @@ the exact release image can be tested from its own menu instead of a hand-made t
 - `FroodzOS - 0.4 self-test (restarts once)` (id `fz_selftest`): the desktop kernel line with `cow_spacesize=3G`
   and `fz_sound=1 fz_persist=1 fz_test_autorun=1`. Only a boot with `fz_test_autorun=1` lets `fz-04-autorun` act on
   a request, so a normal start of the release image does not run the test.
+- `recovery - text console, nothing saved` (id `fz_recovery`): the same text-console recovery entry as before, now
+  carrying `fz_recovery_autorun=1` and still no `fz_persist=1`. The flag gates the opt-in automatic B3 leg; the entry
+  itself saves nothing.
 - `Windows (internal disk)` (id `fz_windows`): the same chain-load entry as the stick menu.
 
 The top of the menu also reads the one-shot `next_entry` from `boot/grub/grubenv` (`insmod loadenv`,
@@ -37,9 +40,33 @@ When the stick's menu has `--id fz_selftest`, `tools/fz-stick-test.ps1 Run`/`One
 self-test entry instead of entry 0. A menu without that id (older test menus) behaves as before: the value is only
 cleared. `Cancel` clears it in both cases, and `Status` shows the value and whether the entry exists.
 
-**Planned, not in this change:** before the restart in the middle, the stick's `fz-04-all` will set
-`next_entry=fz_selftest` itself, so the second boot also opens the self-test entry. Until then a middle restart on a
-release menu lands on the menu default (entry 0, the plain desktop, without `fz_test_autorun=1`).
+Before the restart in the middle, the stick's `fz-04-all` sets `next_entry=fz_selftest` itself, so the second boot
+also opens the self-test entry instead of falling back to the menu default (entry 0, the plain desktop, without
+`fz_test_autorun=1`). Older test menus without that id are left alone.
+
+## The opt-in recovery leg (B3)
+
+`Run`/`OneShot -Recovery` (default off) adds the last automated leg. The request carries `"recovery": true`; after
+boot 2 (and the load) `fz-04-all` records the leg, writes `FroodzOS-autorun/recovery.json` on the stick, sets the
+stick menu's one-shot `next_entry=fz_recovery` and, when the request allows a rearm, `BootNext` for the same firmware
+entry once more, then restarts. `fz-04-recovery-autorun.service` runs only on that entry (`fz_recovery_autorun=1`)
+and only while the request file exists: it moves the file to `done/` before running `fz-04-all --recovery-leg`, which
+runs `fz-04-recovery`, writes the final `fz-04-all` summary with all legs, and ends as asked (Windows, power off or
+stay).
+
+Safety of the leg:
+
+- The recovery entry stays the text console that saves nothing: no persistence flag, no state in RAM carried over.
+  The only state is the request file on the stick and the pending state on the persistent partition, both written
+  before the restart.
+- The request is archived before `fz-04-recovery` starts, so a crash, hang or forced power-off cannot run it twice;
+  it is also refused and set aside when it is older than 6 hours or malformed.
+- The restart uses only the existing one-time mechanisms (`BootNext` via `fz_diag.arm_one_shot_restart` and the
+  menu's `next_entry`); the firmware boot order is never touched. If the recovery entry is missing from the menu, the
+  rearm fails, the menu cannot be set, or the restart command fails, no restart happens: the summary records the
+  recovery check as not run with the reason and the run ends as asked.
+- On every other entry the unit does nothing: the recovery entry's kernel flag is absent, and normally no request
+  file exists either. `sudo fz-04-all --cancel` also removes a leftover recovery request.
 
 ## Start one menu entry once (no automatic test)
 

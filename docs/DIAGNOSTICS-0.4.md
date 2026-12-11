@@ -158,6 +158,18 @@ state and powers off after 30 s (only when the summary was saved to the stick).
   `kestrel-graphics.service` (the supervisor closes its own session) and runs
   `fz-04-boot1 --load-only` from that background service; the screen switches to the text
   console. Stay with the laptop for that part.
+- `--recovery` (opt-in, off by default) adds the B3 leg after boot 2 and the load: `fz-04-all`
+  records the pending leg, writes `FroodzOS-autorun/recovery.json` on the stick, selects the
+  release menu's `fz_recovery` entry with the stick's one-shot `next_entry`, rearms `BootNext`
+  when the request allows it, and restarts. On that text-console boot
+  `fz-04-recovery-autorun.service` (gated by `fz_recovery_autorun=1` and the request file) runs
+  `fz-04-all --recovery-leg`: the request is archived first, `fz-04-recovery` runs by itself and
+  writes its report to the stick Logs as before, then the final `fz-04-all` summary includes
+  boot 1, boot 2, the load and the recovery verdict and the run ends as asked. The recovery entry
+  still saves nothing (no `fz_persist`). If the entry is missing, the rearm fails or the menu
+  cannot be set, there is no extra restart: the summary records the recovery check as not run
+  and the run still ends as asked. A malformed or older-than-6-hours request is refused and set
+  aside, so a hang or power-off cannot loop it.
 - A pending state older than 6 hours is forgotten when a new test starts (a request from Windows also replaces a younger unfinished
   one), and is ignored by the resume step, as is one found in the
   boot that wrote it; only one `fz-04-all` can run at a time (lock `/run/fz-04-all.lock`, a second start is refused); a second half
@@ -191,7 +203,7 @@ create itself. `tools/fz-stick-test.ps1` (elevated PowerShell) does, and only fo
 |---|---|
 | `Status` | shows the stick, the menu support, the firmware entry, a pending request; changes nothing |
 | `Setup -Yes` | creates ONE firmware entry `FroodzOS test stick (one-shot)` for `\EFI\BOOT\BOOTAA64.EFI` on the stick (`bcdedit /copy {bootmgr}`); it is not added to the normal boot order |
-| `Run -Yes [-Load] [-Minutes N] [-Then windows, poweroff or stay] [-Restart]` | sets the stick's one-shot menu entry (`next_entry=fz_selftest` when the menu has that entry, otherwise it clears it), writes `FroodzOS-autorun\request.json` on the stick and sets a one-shot start (`bootsequence`) of that entry; with `-Restart` restarts after `-Delay` seconds (`shutdown /a` cancels) |
+| `Run -Yes [-Load] [-Recovery] [-Minutes N] [-Then windows, poweroff or stay] [-Restart]` | sets the stick's one-shot menu entry (`next_entry=fz_selftest` when the menu has that entry, otherwise it clears it), writes `FroodzOS-autorun\request.json` on the stick and sets a one-shot start (`bootsequence`) of that entry; with `-Restart` restarts after `-Delay` seconds (`shutdown /a` cancels). `-Recovery` (default off) adds the B3 leg described above |
 | `OneShot -Yes [same options as Run]` | `Setup` (only when the entry is missing) and `Run` in one go; the stick is checked first, so nothing is created for a stick that is not ready. `tools/one-shot-bootnext.cmd` (copied to `FroodzOS-autorun\One-Shot BootNext.cmd` on the stick) asks for Administrator rights, shows what it will do, waits for a key press and runs `OneShot -Yes -Then windows -Restart -Delay 60` |
 | `Cancel` | withdraws the request and the one-shot start |
 | `Report` | prints the latest `fz-04-all-*.txt` summary from the stick |
@@ -209,6 +221,18 @@ optional `rearm`; any other field refuses the request), moves it to
 `fz-04-all --auto --then <ending> [--load --minutes N]`. `--auto` waits for the desktop session and the
 app restore plus 120 s, then runs the first half. `sudo fz-04-autorun --check` shows what is pending.
 The older private hook `fz-stick-autorun` (flag `fz_autorun=1`) is a different mechanism and is not triggered.
+
+**The opt-in recovery leg (B3).** A request may carry `"recovery": true` (`-Recovery` on the Windows tool,
+default off; old requests behave exactly as before). After boot 2 and the load, `fz-04-all` writes
+`FroodzOS-autorun/recovery.json` on the stick with the half results and the requested ending, sets the menu's
+one-shot `next_entry=fz_recovery`, rearms `BootNext` when the request has `rearm`, and restarts. The recovery entry
+is the same text console that saves nothing; its kernel line carries `fz_recovery_autorun=1`, which no other entry
+has. `fz-04-recovery-autorun.service` starts `fz-04-all --recovery-leg` only on that entry and only while the request
+file exists; the tool moves the request to `done/` before running `fz-04-recovery`, so it can never run twice. It then
+writes the final summary (boot 1, boot 2, load, recovery) and ends as asked. The request is refused when older than
+6 hours or malformed, and a missing recovery entry, a failed rearm or a failed restart means no restart in the middle:
+the summary records the recovery check as not run and the run ends as asked. The persistent state is marked
+`recovery-pending` before that restart; `--status` and `--cancel` handle it.
 
 **The restart in the middle (r52).** The firmware uses the one-time start up at the first boot and the stick is not in
 the firmware's boot order, so the restart between the two halves would land in Windows (the first real run showed
@@ -234,10 +258,14 @@ See [ONE-SHOT-BOOTNEXT.md](ONE-SHOT-BOOTNEXT.md).
 
 ## Tests
 
-`tests/test_fz_powercheck.py`, `tests/test_fz_boot_wrappers.py`, `tests/test_fz_04_all.py`, `tests/test_fz_04_autorun.py` and `tests/test_fz_diag.py`
+`tests/test_fz_powercheck.py`, `tests/test_fz_boot_wrappers.py`, `tests/test_fz_04_all.py`, `tests/test_fz_04_autorun.py`,
+`tests/test_fz_04_recovery_leg.py` and `tests/test_fz_diag.py`
 use fake sysfs trees and stub the child commands. They cover source-qualified lookups, the
 20-zone load guard, mid-run zone loss, the 100 C clamp, real PMIC zone names, disk expectation,
 sane battery values, signal-safe reports, the persistence mount check and INCOMPLETE verdicts.
+`test_fz_04_recovery_leg.py` covers the opt-in recovery leg: off by default, boot 2 ordering and handover,
+the recovery entry doing nothing without a valid request or on any other boot, no third restart when the
+leg cannot be armed or selected, the request archived before the check, the combined summary and no loop.
 `DeviceChecks` in `test_fz_powercheck.py` adds fake trees for every 0.4 device check: the pinned
 kernel backstop (missing pin, matching pin, mismatched `uname -v`, wrong delay, malformed pin,
 path and running-version overrides), Bluetooth

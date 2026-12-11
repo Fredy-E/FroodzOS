@@ -6,6 +6,7 @@ Run it once from the first test menu entry (record log), with the charger plugge
 
     sudo fz-04-all             checks, restart by itself, checks again, power off
     sudo fz-04-all --load      the same, plus the 10-minute all-core load at the end (stay with the laptop)
+    sudo fz-04-all --recovery  the same, plus a third restart into the recovery text console (B3)
 
 What it does, in order, without anything to type in between:
   1. fz-04-boot1 --no-prompts --no-load   (the desktop checks of boot 1)
@@ -14,7 +15,10 @@ What it does, in order, without anything to type in between:
   4. fz-04-boot2 --no-prompts             (the persistence checks of boot 2)
   5. with --load only: the desktop is closed on purpose (its 80 C safety stop would end the test
      otherwise) and fz-04-boot1 --load-only runs the load on the text screen
-  6. one summary report is written next to the others and the laptop powers off
+  6. with --recovery only: a pending recovery request is left on the stick, the stick menu's one-shot
+     next_entry selects the recovery entry (fz_recovery) and the laptop restarts once more; on that
+     text-console boot fz-04-all --recovery-leg runs fz-04-recovery by itself and writes the summary
+  7. one summary report is written next to the others and the laptop ends as asked
 
 The restart in step 2 cannot be left out: boot 2 proves that files and installed programs survive a
 restart.  Every step writes its own report to the stick as before; this tool adds fz-04-all-<time>.json/.txt.
@@ -28,17 +32,25 @@ One-Shot BootNext: when Windows started the stick through its one-time firmware 
 by the first boot, so the restart in step 2 would land in Windows.  --rearm-bootnext (passed by fz-04-autorun
 for such a request) makes this tool set the firmware's one-time start (BootNext) once more, for that same entry
 only, right before the restart.  Nothing else in the firmware is written; if it cannot be done the test does not
-restart in the middle, it writes the summary and ends as asked.
+restart in the middle, it writes the summary and ends as asked.  The recovery restart uses the same one-time
+mechanism and is skipped (summary says so) when it cannot be armed.
 
 Release menu: its default entry is the desktop, so before the restart in step 2 (and the power-off with --cold) this tool
 sets the stick menu's one-shot next_entry to the self-test entry (fz_selftest) and the menu starts that entry once after the
 restart; if the menu cannot be set, an unattended run (--rearm-bootnext) does not restart in the middle, and the setting is
 taken back when the restart does not happen.  Older test menus, whose first entry is the test, are left alone.
 
+The recovery leg (opt-in: request field "recovery" or --recovery) never touches the persistent partition on its own
+boot: the recovery entry stays a text console that saves nothing, and its pending request lives on the stick
+(FroodzOS-autorun/recovery.json).  It is moved out of the way before fz-04-recovery starts, so a crash, a hang or a
+power-off cannot make it run twice.  The recovery autorun unit does nothing without that valid request and the
+recovery entry's own kernel flag (fz_recovery_autorun=1); no other entry carries it.
+
 Only one run at a time: a second start (by hand while the automatic one is waiting) is refused.
 """
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
@@ -62,6 +74,12 @@ POWEROFF_GRACE_S = 30
 DEFAULT_MINUTES = 10.0
 DEFAULT_ABORT_C = 100.0          # the guard test: the guard starts stepping down at 90 C, powers off at 105 C
 THEN_CHOICES = ("poweroff", "windows", "stay")
+RECOVERY_VERSION = 1
+RECOVERY_MAX_AGE_S = 6 * 3600    # an old pending recovery leg is refused instead of surprising a later boot
+RECOVERY_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
+RUN_STAMP_RE = re.compile(r"^\d{8}T\d{6}Z$")
+RECOVERY_KEYS = frozenset(("version", "id", "created_epoch", "then", "rearm", "load_requested",
+                           "stamp", "started_epoch", "boot1", "boot2", "load", "dirs"))
 
 
 def resolve_then(requested):
@@ -81,6 +99,127 @@ def boot1_tool():
 
 def boot2_tool():
     return os.environ.get("FZ_BOOT2_TOOL") or fz_diag.tool_path("fz-04-boot2", HERE)
+
+
+def recovery_tool():
+    return os.environ.get("FZ_RECOVERY_TOOL") or fz_diag.tool_path("fz-04-recovery", HERE)
+
+
+def recovery_request_path():
+    return os.path.join(fz_diag.BOOTMNT, "FroodzOS-autorun", "recovery.json")
+
+
+def clear_recovery_request():
+    try:
+        os.unlink(recovery_request_path())
+    except OSError:
+        pass
+
+
+def read_recovery_request():
+    try:
+        with open(recovery_request_path(), encoding="utf-8") as fh:
+            return fh.read(), ""
+    except FileNotFoundError:
+        return None, "no request"
+    except OSError as exc:
+        return None, "cannot read the request: %s" % exc
+
+
+def write_recovery_request(body):
+    path = recovery_request_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(body, fh, indent=1, sort_keys=True)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def archive_recovery(request_id, outcome):
+    """Move the recovery request out of the way before anything runs (it can never run twice); (ok, why)."""
+    src = recovery_request_path()
+    done = os.path.join(os.path.dirname(src), "done")
+    safe = request_id if request_id and RECOVERY_ID_RE.match(request_id) else "invalid-" + fz_diag.utc_stamp()
+    dst = os.path.join(done, "%s-%s-recovery.json" % (safe, fz_diag.utc_stamp()))
+    try:
+        os.makedirs(done, exist_ok=True)
+        os.replace(src, dst)
+    except OSError as exc:
+        return False, "cannot move the recovery request out of the way (%s)" % exc
+    try:  # best effort: record what happened to it
+        try:
+            with open(dst, encoding="utf-8") as fh:
+                body = json.load(fh)
+        except (OSError, ValueError):
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        body["outcome"] = outcome
+        body["boot_id"] = fz_diag.boot_id()
+        with open(dst, "w", encoding="utf-8") as fh:
+            json.dump(body, fh, indent=1, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except OSError:
+        pass
+    return True, ""
+
+
+def clean_stage(value):
+    """Only the three strings a wrapper verdict line carries, never arbitrary nested data from the stick."""
+    if not isinstance(value, dict):
+        return {}
+    return {key: value[key] for key in ("verdict", "counts", "report") if isinstance(value.get(key), str)}
+
+
+def validate_recovery(raw, now=None):
+    """(request, reason): the cleaned recovery request, or None and why it is refused."""
+    now = time.time() if now is None else now
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        return None, "not valid JSON (%s)" % exc
+    if not isinstance(data, dict):
+        return None, "not a JSON object"
+    unknown = sorted(set(data) - RECOVERY_KEYS)
+    if unknown:
+        return None, "unknown field(s): %s" % ", ".join(repr(name)[:24] for name in unknown[:4])
+    version = data.get("version")
+    if type(version) is not int or version != RECOVERY_VERSION:
+        return None, "unknown version %r" % (version,)
+    ident = data.get("id")
+    if not isinstance(ident, str) or not RECOVERY_ID_RE.match(ident):
+        return None, "missing or unsafe id"
+    then = data.get("then")
+    if then not in THEN_CHOICES:
+        return None, "unknown ending %r" % (then,)
+    rearm = data.get("rearm", False)
+    if not isinstance(rearm, bool):
+        return None, "rearm must be true or false"
+    load_requested = data.get("load_requested", False)
+    if not isinstance(load_requested, bool):
+        return None, "load_requested must be true or false"
+    stamp = data.get("stamp")
+    if not isinstance(stamp, str) or not RUN_STAMP_RE.match(stamp):
+        return None, "missing or unsafe stamp"
+    created = data.get("created_epoch")
+    if isinstance(created, bool) or not isinstance(created, (int, float)) or not math.isfinite(created):
+        return None, "created_epoch must be a number"
+    if abs(now - created) > RECOVERY_MAX_AGE_S:
+        return None, "the request is more than %d hours away from the clock; it is stale" % (RECOVERY_MAX_AGE_S // 3600)
+    started = data.get("started_epoch")
+    if isinstance(started, bool) or not isinstance(started, (int, float)) or not math.isfinite(started):
+        return None, "started_epoch must be a number"
+    dirs = data.get("dirs")
+    if not isinstance(dirs, list) or not dirs or len(dirs) > 8 or any(
+            not isinstance(directory, str) or not directory.startswith("/") for directory in dirs):
+        return None, "dirs must be a non-empty list of report folder paths"
+    return {"id": ident, "then": then, "rearm": rearm, "load_requested": load_requested, "stamp": stamp,
+            "created_epoch": float(created), "started_epoch": float(started),
+            "boot1": clean_stage(data.get("boot1")), "boot2": clean_stage(data.get("boot2")),
+            "load": clean_stage(data.get("load")), "dirs": list(dirs)}, ""
 
 
 def state_path():
@@ -203,9 +342,10 @@ def run_tool(tool, args, timeout):
 
 
 def parse_stage(text):
-    """The wrapper prints '<B1|B2|B1-load> verdict: X (...)' and 'Report: a, b'."""
+    """The wrapper prints '<B1|B2|B1-load|B3|Recovery> verdict: X (...)' and 'Report: a, b'."""
     # the wrapper echoes its children's lines first ("Stage 1 verdict: ..."); its own line is the last one
-    verdicts = list(re.finditer(r"^(?:B1|B2|B1-load) verdict: (PASS|FAIL|INCOMPLETE)\b(?: \(([^)]*)\))?", text, re.M))
+    verdicts = list(re.finditer(r"^(?:B1|B2|B1-load|B3|Recovery) verdict: (PASS|FAIL|INCOMPLETE)\b(?: \(([^)]*)\))?",
+                                text, re.M))
     reports = list(re.finditer(r"^Report: (.+)$", text, re.M))
     last = verdicts[-1] if verdicts else None
     return {"verdict": last.group(1) if last else None,
@@ -270,10 +410,11 @@ def stage_result(results, cid, title, info, ran=True):
     fz_diag.add(results, cid, title, status, detail, source=TOOL)
 
 
-def write_summary(results, started, extra):
+def write_summary(results, started, extra, stamp=None, dirs=None):
     value, counts = fz_diag.verdict(results)
-    dirs = fz_diag.report_dirs("", create=True)
-    written = fz_diag.write_reports(TOOL, results, dirs, started, extra=extra)
+    if dirs is None:
+        dirs = fz_diag.report_dirs("", create=True)
+    written = fz_diag.write_reports(TOOL, results, dirs, started, extra=extra, stamp=stamp)
     print("\nOne-boot test verdict: %s (%s)" % (value, ", ".join("%s %d" % (k, n) for k, n in counts.items())), flush=True)
     if written:
         print("Report: " + ", ".join(written), flush=True)
@@ -312,6 +453,10 @@ def start(args, sleep=time.sleep):
 
 def _start(args, sleep):
     old = load_state()
+    if old and old.get("stage") == "recovery-pending":
+        # the recovery boot cannot reach this file (nothing is mounted there to save); the leg itself lives on the stick
+        clear_state()
+        old = None
     if old and (state_is_stale(old) or args.auto):
         # a request from Windows is the newer wish: it replaces an unfinished earlier test instead of being refused
         print("NOTE: an earlier unfinished test (%s, started %s) was set aside: %s.\n"
@@ -326,8 +471,11 @@ def _start(args, sleep):
               % (old.get("stage"), old.get("created")), file=sys.stderr)
         return 2
     started = time.time()
+    clear_recovery_request()   # a new run replaces any leftover recovery handover from an earlier one
     then, note = resolve_then("stay" if args.no_poweroff else args.then)
     plan = "checks, restart, checks again" + (", %g-minute load" % args.minutes if args.load else "")
+    if args.recovery:
+        plan += ", recovery check on the text console"
     ending = {"poweroff": "power off", "windows": "restart into Windows", "stay": "stay on"}[then]
     print("FroodzOS 0.4 one-boot test: %s, then %s.\nKeep the charger plugged in%s.\n"
           % (plan, ending, " and stay with the laptop for the last part" if args.load else ""), flush=True)
@@ -352,7 +500,7 @@ def _start(args, sleep):
     state = {"version": STATE_VERSION, "stage": "boot1-done", "created": fz_diag.utc_stamp(),
              "created_epoch": time.time(), "boot_id": fz_diag.boot_id(), "load": bool(args.load),
              "minutes": args.minutes, "abort_c": args.abort_c, "poweroff": then != "stay", "then": then,
-             "rearm_bootnext": bool(args.rearm_bootnext), "boot1": info}
+             "rearm_bootnext": bool(args.rearm_bootnext), "recovery": bool(args.recovery), "boot1": info}
     save_state(state)
     again = "powers off" if args.cold else "restarts"
     if args.no_reboot:
@@ -511,6 +659,10 @@ def graphics_closed(sleep=time.sleep):
 
 def _resume(args, sleep=time.sleep):
     state = load_state()
+    if state and state.get("stage") == "recovery-pending":
+        clear_state()   # a later boot with the persistent partition: the handed-over leg is over or was given up
+        print("fz-04-all: the recovery check was handed over earlier; nothing else is pending.", flush=True)
+        return 0
     if not state or state.get("stage") != "boot1-done":
         print("fz-04-all: nothing pending.", flush=True)
         return 0
@@ -524,11 +676,13 @@ def _resume(args, sleep=time.sleep):
     state["stage"] = "boot2-running"
     save_state(state)
     started = time.time()
+    stamp = fz_diag.utc_stamp()
     results = []
     extra = {"boot_entry": "ALL", "load_requested": bool(state.get("load"))}
     print("FroodzOS 0.4 one-boot test, second half. Do not touch anything.\n", flush=True)
     fz_diag.add(results, "note", "How to read this", fz_diag.INFO,
-                "INCOMPLETE on a half is expected: no questions are asked, and without --load the load is skipped", source=TOOL)
+                "INCOMPLETE on a half is expected: no questions are asked, and without --load the load is skipped",
+                source=TOOL)
     stage_result(results, "boot1", "First half (fz-04-boot1, before the restart)", state.get("boot1") or {})
     settle(sleep, notice=lambda: notify("The second half of the test is running by itself. Do not type test commands."))
     boot2 = {}
@@ -552,9 +706,153 @@ def _resume(args, sleep=time.sleep):
                         "not requested (run sudo fz-04-all --load for it)", source=TOOL)
     then = state.get("then") or ("poweroff" if state.get("poweroff", True) else "stay")
     extra.update({"boot1": state.get("boot1"), "boot2": boot2, "load": boot3, "then": then})
-    value, written = write_summary(results, started, extra)
+    if state.get("recovery"):
+        return hand_over_to_recovery(state, results, extra, started, stamp, then, sleep)
+    value, written = write_summary(results, started, extra, stamp=stamp)
     clear_state()
     finish(then, written, sleep)
+    return 0 if value != "FAIL" else 1
+
+
+def stick_report_dirs():
+    """The report folders on the stick itself, never the persistent partition's copy (not mounted on the recovery boot)."""
+    persist_reports = os.path.abspath(os.path.join(fz_diag.PERSIST, "accept", "reports"))
+    return [directory for directory in fz_diag.report_dirs("", create=True)
+            if os.path.abspath(directory) != persist_reports]
+
+
+def hand_over_to_recovery(state, results, extra, started, stamp, then, sleep):
+    """Boot 2 has finished: leave a pending recovery request on the stick and restart once into the recovery entry.
+    Every check comes first; if the leg cannot be armed or selected, no restart happens, the summary says the recovery
+    check did not run and the run ends as asked.  A preliminary summary (same stamp, stick Logs only) is replaced by
+    the final one on the recovery boot."""
+    row = fz_diag.add(results, "recovery", "Recovery check (fz-04-recovery, after the second restart)", fz_diag.SKIP,
+                      "pending: the laptop restarts into the recovery entry", source=TOOL)
+
+    def not_possible(why):
+        row["status"] = fz_diag.FAIL
+        row["detail"] = "not run: " + why
+        _value, written = write_summary(results, started, extra, stamp=stamp)
+        clear_state()
+        clear_recovery_request()
+        finish(then, written, sleep)
+        return 1
+
+    if not fz_diag.recovery_entry_available():
+        return not_possible("this stick's menu has no recovery entry (needs the release menu with fz_recovery)")
+    log_dirs = stick_report_dirs()
+    if not log_dirs:
+        return not_possible("no report destination (no stick Logs folder)")
+    request = {"version": RECOVERY_VERSION, "id": stamp, "created_epoch": time.time(), "then": then,
+               "rearm": bool(state.get("rearm_bootnext")), "load_requested": bool(state.get("load")),
+               "stamp": stamp, "started_epoch": started, "boot1": clean_stage(state.get("boot1")),
+               "boot2": clean_stage(extra.get("boot2")), "load": clean_stage(extra.get("load")),
+               "dirs": log_dirs}
+    try:
+        state["stage"] = "recovery-pending"
+        save_state(state)                      # the leg is recorded before any restart
+        write_recovery_request(request)        # ... and consumed by the recovery boot, once
+    except OSError as exc:
+        return not_possible("the pending recovery state could not be saved (%s)" % exc)
+    value, written = write_summary(results, started, extra, stamp=stamp, dirs=log_dirs)   # replaced later
+    if not written:
+        return not_possible("no report destination (no stick Logs folder)")
+    armed = False
+    try:
+        if state.get("rearm_bootnext"):
+            armed, why = fz_diag.arm_one_shot_restart()
+            if not armed:
+                return not_possible("the firmware's one-time start could not be set again (%s)" % why)
+        ok, why = fz_diag.set_next_boot_entry(fz_diag.RECOVERY_ENTRY_ID)
+        if not ok:
+            withdraw_one_shot(armed)
+            fz_diag.clear_next_boot_entry()
+            return not_possible("the stick's menu could not be set to start the recovery entry (%s)" % why)
+        rc, out = systemctl("--no-block", "reboot")
+    except (KeyboardInterrupt, fz_diag.Interrupted):
+        withdraw_one_shot(armed)
+        fz_diag.clear_next_boot_entry()
+        clear_state()
+        clear_recovery_request()
+        print("\nStopped. Nothing is pending any more.", flush=True)
+        return 130
+    if rc != 0:
+        withdraw_one_shot(armed)
+        fz_diag.clear_next_boot_entry()
+        return not_possible("the restart command failed (%s)" % out)
+    print("The laptop restarts by itself into the recovery entry once; the recovery check runs there and the run then "
+          "ends as asked.", flush=True)
+    return 0
+
+
+def on_recovery_entry():
+    """True only on a boot whose kernel line carries the recovery entry's own flag (no other entry has it)."""
+    return "fz_recovery_autorun=1" in fz_diag.read("/proc/cmdline").split()
+
+
+def recovery_leg(sleep=time.sleep):
+    """The recovery boot: run fz-04-recovery and finish the run, but only for a valid pending request left by boot 2."""
+    if not is_root():
+        print("fz-04-all: run as root (fz-04-recovery-autorun.service does).", file=sys.stderr)
+        return 2
+    if not on_recovery_entry():
+        print("fz-04-all: this is not the recovery entry; nothing to do.", flush=True)
+        return 0
+    lock, holder = acquire_lock()
+    if lock is None:
+        print("fz-04-all: another run is active (%s); the recovery check is not started twice." % holder, flush=True)
+        return 2
+    try:
+        raw, why = read_recovery_request()
+        if raw is None:
+            print("fz-04-all: no recovery check is pending (%s)." % why, flush=True)
+            return 0
+        request, why = validate_recovery(raw)
+        if request is None:
+            archive_recovery(None, "refused: " + why)
+            print("fz-04-all: the recovery request was refused and set aside: %s." % why, flush=True)
+            return 1
+        ok, why = archive_recovery(request["id"], "started")
+        if not ok:
+            print("fz-04-all: not running the recovery check: %s." % why, flush=True)
+            return 1
+        return _recovery_leg(request, sleep)
+    finally:
+        release_lock(lock)
+
+
+def _recovery_leg(request, sleep):
+    started = request["started_epoch"] or time.time()
+    results = []
+    extra = {"boot_entry": "ALL", "load_requested": request["load_requested"],
+             "boot1": request["boot1"], "boot2": request["boot2"], "load": request["load"],
+             "recovery_requested": True, "then": request["then"]}
+    print("FroodzOS 0.4 one-boot test, recovery check. Do not touch anything.\n", flush=True)
+    fz_diag.add(results, "note", "How to read this", fz_diag.INFO,
+                "the recovery check runs on the text console; only the stick's Logs folders are written", source=TOOL)
+    stage_result(results, "boot1", "First half (fz-04-boot1, before the restart)", request["boot1"])
+    stage_result(results, "boot2", "Second half (fz-04-boot2, after the restart)", request["boot2"])
+    if request["load_requested"]:
+        stage_result(results, "load", "CPU load on the text screen (fz-04-boot1 --load-only)", request["load"])
+    else:
+        fz_diag.add(results, "load", "Opt-in CPU load", fz_diag.SKIP,
+                    "not requested (run sudo fz-04-all --load for it)", source=TOOL)
+    info = {}
+    with fz_diag.report_even_if_stopped(results, TOOL, "Recovery check"):
+        rc, text = run_tool(recovery_tool(), [], 1800)
+        info = parse_stage(text)
+    stage_result(results, "recovery", "Recovery check (fz-04-recovery, after the second restart)", info)
+    extra["recovery"] = info
+    dirs = request["dirs"] or fz_diag.report_dirs("", create=True)
+    written = fz_diag.write_reports(TOOL, results, dirs, started, extra=extra, stamp=request["stamp"])
+    value, counts = fz_diag.verdict(results)
+    print("\nOne-boot test verdict: %s (%s)" % (value, ", ".join("%s %d" % (k, n) for k, n in counts.items())),
+          flush=True)
+    if written:
+        print("Report: " + ", ".join(written), flush=True)
+    else:
+        print("WARNING: no report destination (no stick Logs folder)", flush=True)
+    finish(request["then"], written, sleep)
     return 0 if value != "FAIL" else 1
 
 
@@ -630,6 +928,10 @@ def status():
     if state.get("stage") == "boot2-running":
         print("The second half started and did not finish. Run it by hand: sudo fz-04-boot2 --no-prompts, "
               "then sudo fz-04-all --cancel.")
+    if state.get("stage") == "recovery-pending":
+        print("The recovery check was handed over to the recovery entry (request on the stick: %s).\n"
+              "If it did not run, boot that entry once more; if the run is over, sudo fz-04-all --cancel."
+              % recovery_request_path())
     return 0
 
 
@@ -651,23 +953,31 @@ def main(argv=None):
                         help="One-Shot BootNext: before the restart, set the firmware's one-time start once more for "
                         "the stick's own one-shot entry (only the BootNext variable is written; without the entry the "
                         "test does not restart in the middle)")
+    parser.add_argument("--recovery", action="store_true",
+                        help="after the second half, restart once into the text-console recovery entry and run "
+                        "fz-04-recovery by itself (B3); the recovery entry still saves nothing")
     parser.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)  # started by fz-04-autorun
     parser.add_argument("--delay", type=int, default=20, help="seconds before the restart (default 20)")
     parser.add_argument("--status", action="store_true", help="show a pending test")
     parser.add_argument("--cancel", action="store_true", help="forget a pending test")
     parser.add_argument("--resume", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--recovery-leg", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.status:
         return status()
+    if args.recovery_leg:
+        return recovery_leg()
     if args.cancel:
         lock, holder = acquire_lock()
         if lock is None:
             print("fz-04-all: a run is active right now (%s), so it is not cancelled from here.\n"
-                  "Press Ctrl+C in its window, or:  sudo systemctl stop fz-04-autorun.service fz-04-all-resume.service"
+                  "Press Ctrl+C in its window, or:  sudo systemctl stop fz-04-autorun.service fz-04-all-resume.service "
+                  "fz-04-recovery-autorun.service"
                   % holder, file=sys.stderr)
             return 2
         try:
             clear_state()
+            clear_recovery_request()
         finally:
             release_lock(lock)
         print("fz-04-all: pending test forgotten.")
