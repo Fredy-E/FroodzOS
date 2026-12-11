@@ -14,6 +14,9 @@
     2. Run     writes a request file on the stick, sets the stick's one-shot menu entry (next_entry=fz_selftest when
                the menu has that entry, otherwise it is only cleared), and tells the firmware to start that entry ONCE
                on the next restart (BootNext / bootsequence). Needs -Yes.
+               -Recovery adds the B3 recovery leg (opt-in, default off): after boot 2 (and the load) the stick restarts
+               once into its text-console recovery entry, runs fz-04-recovery by itself and then ends as asked. The
+               recovery entry still saves nothing; only the existing one-shot start is used for that restart.
                The stick then runs fz-04-all by itself (fz-04-autorun) and, with -Then windows, restarts into this
                Windows when it is done. The firmware uses up the one-time start at the first boot, so the request also
                allows the stick to set the one-time start once more (BootNext, for this entry only) before the restart
@@ -37,7 +40,7 @@
 
   Needs an elevated PowerShell (bcdedit). Run from the repository folder, for example:
       .\tools\fz-stick-test.ps1 Status
-      .\tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Load]   (Setup if needed + Run, in one go)
+      .\tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Load] [-Recovery]   (Setup if needed + Run, in one go)
       .\tools\fz-stick-test.ps1 Setup -Yes
       .\tools\fz-stick-test.ps1 Run -Yes -Then windows -Restart
       .\tools\fz-stick-test.ps1 Start -Entry 2 -Yes -Restart   (one start of menu entry 2; no automatic test)
@@ -50,6 +53,7 @@ param(
     [string]$Action = 'Status',
     [switch]$Yes,
     [switch]$Load,
+    [switch]$Recovery,
     [ValidateRange(1, 60)]
     [double]$Minutes = 10,
     [ValidateSet('windows', 'poweroff', 'stay')]
@@ -287,6 +291,9 @@ function Invoke-Setup {
 function Invoke-Run {
     param($Stick)
     Assert-StickReady $Stick
+    if ($Recovery -and -not ((Get-Content -LiteralPath (Join-Path $Stick.Root 'boot\grub\grub.cfg') -Raw) -match '--id fz_recovery')) {
+        throw "The stick's menu has no recovery entry (--id fz_recovery); -Recovery needs a build with the opt-in B3 leg."
+    }
     $entry = Get-OurEntry
     if (-not $entry) { throw 'No firmware entry yet: run  Setup -Yes  first (or OneShot -Yes).' }
     if (Test-SelftestMenu $Stick) {
@@ -298,7 +305,7 @@ function Invoke-Run {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
     $epoch = [int64][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-    $request = [ordered]@{ version = 1; id = $stamp; created_epoch = $epoch; load = [bool]$Load; minutes = $Minutes; then = $Then; rearm = (-not $NoRearm) }
+    $request = [ordered]@{ version = 1; id = $stamp; created_epoch = $epoch; load = [bool]$Load; recovery = [bool]$Recovery; minutes = $Minutes; then = $Then; rearm = (-not $NoRearm) }
     $json = ($request | ConvertTo-Json -Compress)
     [IO.File]::WriteAllText((Join-Path $dir 'request.json'), $json, (New-Object Text.UTF8Encoding($false)))
     Write-VolumeCache -DriveLetter $Stick.Letter -ErrorAction SilentlyContinue
@@ -306,6 +313,7 @@ function Invoke-Run {
     Write-Output "Request $stamp written to the stick: $json"
     Write-Output "The firmware will start the stick ONCE on the next restart ($($entry.Id))."
     if ($Load) { Write-Output 'The load part needs you at the laptop with the charger plugged in.' }
+    if ($Recovery) { Write-Output 'The recovery check (B3) is included: the stick restarts into its text-console recovery entry once, runs the check by itself, then ends as asked.' }
     Invoke-Restart
 }
 
@@ -359,6 +367,8 @@ switch ($Action) {
         if ($stick) {
             $req = Join-Path $stick.Root 'FroodzOS-autorun\request.json'
             if (Test-Path -LiteralPath $req) { Remove-Item -LiteralPath $req; Write-Output 'Removed the request from the stick.' }
+            $leg = Join-Path $stick.Root 'FroodzOS-autorun\recovery.json'
+            if (Test-Path -LiteralPath $leg) { Remove-Item -LiteralPath $leg; Write-Output 'Removed the pending recovery check from the stick.' }
             Clear-NextEntry $stick
         }
     }

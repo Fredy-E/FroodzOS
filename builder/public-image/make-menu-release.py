@@ -26,7 +26,7 @@ DESKTOP_CMDLINE = (
 SELFTEST_CMDLINE = DESKTOP_CMDLINE.replace('cow_spacesize=2G', 'cow_spacesize=3G') + (
     ' fz_sound=1 fz_persist=1 fz_test_autorun=1')
 RECOVERY_CMDLINE = DESKTOP_CMDLINE.replace('kestrel_graphics=1', 'kestrel_graphics=0').replace(
-    ' kestrel_graphics_unbounded=1', '')
+    ' kestrel_graphics_unbounded=1', '') + ' fz_recovery_autorun=1'
 WINDOWS_ENTRY = """\
 menuentry 'Windows (internal disk)' --id fz_windows {
     terminal_output console
@@ -109,7 +109,7 @@ def menu(version):
         entry('FroodzOS - keep files, with sound (needs FROODZ_PERSIST)', MAIN_UKI,
               DESKTOP_CMDLINE + ' fz_sound=1 fz_persist=1'),
         entry('FroodzOS - fallback touchpad driver', FALLBACK_UKI, DESKTOP_CMDLINE),
-        entry('recovery - text console, nothing saved', MAIN_UKI, RECOVERY_CMDLINE),
+        entry('recovery - text console, nothing saved', MAIN_UKI, RECOVERY_CMDLINE, 'fz_recovery'),
         entry('FroodzOS - 0.4 self-test (restarts once)', MAIN_UKI, SELFTEST_CMDLINE, 'fz_selftest'),
         WINDOWS_ENTRY,
         "menuentry 'Firmware boot menu' {\n    exit\n}",

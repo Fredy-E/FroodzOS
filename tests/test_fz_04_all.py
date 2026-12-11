@@ -43,7 +43,8 @@ LOAD_TEXT = "\nB1-load verdict: PASS (pass 3, fail 0)\nReport: /bm/Logs/b2/fz-04
 
 def args(**kw):
     base = dict(load=False, minutes=10.0, abort_c=100.0, cold=False, no_reboot=False, no_poweroff=False, delay=0,
-                status=False, cancel=False, resume=False, then="poweroff", auto=False, rearm_bootnext=False)
+                status=False, cancel=False, resume=False, then="poweroff", auto=False, rearm_bootnext=False,
+                recovery=False)
     base.update(kw)
     return Namespace(**base)
 

@@ -25,7 +25,7 @@ DESKTOP = (
 SELFTEST = DESKTOP.replace('cow_spacesize=2G', 'cow_spacesize=3G') + (
     ' fz_sound=1 fz_persist=1 fz_test_autorun=1')
 RECOVERY = DESKTOP.replace('kestrel_graphics=1', 'kestrel_graphics=0').replace(
-    ' kestrel_graphics_unbounded=1', '')
+    ' kestrel_graphics_unbounded=1', '') + ' fz_recovery_autorun=1'
 TITLES = [
     'FroodzOS %s Maverick' % VERSION,
     'FroodzOS - with sound setup',
@@ -108,8 +108,9 @@ class MenuRelease(unittest.TestCase):
 
     def test_entry_zero_is_still_the_desktop_and_the_only_ids_are_the_new_ones(self):
         self.assertEqual(('FroodzOS %s Maverick' % VERSION, None), self.entries[0][:2])
-        self.assertEqual([None, None, None, None, None, 'fz_selftest', 'fz_windows', None],
+        self.assertEqual([None, None, None, None, 'fz_recovery', 'fz_selftest', 'fz_windows', None],
                          [ident for _, ident, _ in self.entries])
+        self.assertEqual(1, self.text.count('--id fz_recovery'))
         self.assertEqual(1, self.text.count('--id fz_selftest'))
         self.assertEqual(1, self.text.count('--id fz_windows'))
 
@@ -175,6 +176,14 @@ class MenuRelease(unittest.TestCase):
     def test_fz_test_autorun_is_only_on_the_selftest_entry(self):
         self.assertEqual(1, self.text.count('fz_test_autorun=1'))
         self.assertEqual(1, self.linux_line(self.entries[SELFTEST_INDEX][2]).count('fz_test_autorun=1'))
+        self.assertEqual(0, self.linux_line(self.entries[4][2]).count('fz_test_autorun=1'))
+
+    def test_fz_recovery_autorun_is_only_on_the_recovery_entry_and_saves_nothing(self):
+        line = self.linux_line(self.entries[4][2])
+        self.assertTrue(line.endswith(' fz_recovery_autorun=1'))
+        self.assertNotIn('fz_persist', line)
+        self.assertEqual(1, self.text.count('fz_recovery_autorun=1'))
+        self.assertEqual(0, self.linux_line(self.entries[SELFTEST_INDEX][2]).count('fz_recovery_autorun=1'))
 
     def test_windows_entry_is_the_stick_menu_entry_verbatim(self):
         title, ident, body = self.entries[WINDOWS_INDEX]

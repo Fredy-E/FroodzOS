@@ -40,12 +40,13 @@ def request(**kw):
 class Validate(unittest.TestCase):
     def test_a_good_request_is_cleaned(self):
         got, why = AUTO.validate(request())
-        self.assertEqual((got, why), ({"id": "20261207T100000Z", "then": "windows", "load": False, "minutes": 10.0,
-                                       "rearm": False}, ""))
+        self.assertEqual((got, why), ({"id": "20261207T100000Z", "then": "windows", "load": False, "recovery": False,
+                                       "minutes": 10.0, "rearm": False}, ""))
 
     def test_defaults_when_optional_keys_are_missing(self):
         got, _ = AUTO.validate(json.dumps({"version": 1, "id": "abc", "created_epoch": int(time.time())}))
-        self.assertEqual(got, {"id": "abc", "then": "poweroff", "load": False, "minutes": 10.0, "rearm": False})
+        self.assertEqual(got, {"id": "abc", "then": "poweroff", "load": False, "recovery": False, "minutes": 10.0,
+                               "rearm": False})
 
     def test_things_that_are_refused(self):
         for raw, fragment in (
@@ -64,6 +65,8 @@ class Validate(unittest.TestCase):
             (request(id=5), "unsafe id"),
             (request(then="reboot"), "unknown ending"),
             (request(load="yes"), "load must be"),
+            (request(recovery="yes"), "recovery must be"),
+            (request(recovery=1), "recovery must be"),
             (request(rearm="yes"), "rearm must be"),
             (request(rearm=1), "rearm must be"),
             (request(minutes=0), "minutes must be"),
@@ -144,13 +147,24 @@ class Run(unittest.TestCase):
         self.run_main()
         self.assertNotIn("--rearm-bootnext", self.calls[0])
 
+    def test_recovery_is_passed_on_only_when_the_request_asks_for_it(self):
+        self.put(request(recovery=True))
+        self.run_main()
+        self.assertEqual(self.calls, [["/usr/local/bin/fz-04-all", "--auto", "--then", "windows", "--recovery"]])
+        self.calls.clear()
+        self.put(request())
+        self.run_main()
+        self.assertNotIn("--recovery", self.calls[0])
+
     def test_check_names_the_rearm(self):
-        self.put(request(rearm=True))
+        self.put(request(rearm=True, recovery=True))
         _, out, _ = self.run_main(["--check"])
         self.assertIn("one-time start set again", out)
+        self.assertIn("recovery check", out)
         self.put(request())
         _, out, _ = self.run_main(["--check"])
         self.assertNotIn("one-time start", out)
+        self.assertNotIn("recovery check", out)
 
     def test_the_request_is_set_aside_before_anything_starts(self):
         self.put(request(id="run1"))

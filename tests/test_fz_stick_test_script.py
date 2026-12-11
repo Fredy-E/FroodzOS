@@ -125,6 +125,14 @@ class Safety(unittest.TestCase):
         # the stick, not this script, sets the second one-time start: this script still sets bootsequence in one place only
         self.assertEqual(len(re.findall(r"'bootsequence'", SCRIPT)), 2)    # Run sets it, Remove clears it
 
+    def test_the_recovery_leg_is_an_opt_in_request_field_off_by_default(self):
+        self.assertIn("[switch]$Recovery", SCRIPT)
+        self.assertIn("recovery = [bool]$Recovery", SCRIPT)
+        self.assertIn("$request = [ordered]@{ version = 1;", SCRIPT)
+        run = SCRIPT[SCRIPT.index("function Invoke-Run"):SCRIPT.index("if (-not (Test-Admin))")]
+        self.assertIn("--id fz_recovery", run)
+        self.assertLess(run.index("'--id fz_recovery'"), run.index("Set-OneTimeStart"))
+
     def test_the_restart_is_opt_in_and_cancellable(self):
         self.assertRegex(SCRIPT, r"if \(\$Restart\) \{\s*\n\s*& shutdown\.exe /r /t \$Delay")
         self.assertIn("shutdown /a", SCRIPT)
@@ -134,7 +142,7 @@ class Safety(unittest.TestCase):
         written = re.findall(r"WriteAllText\(\(Join-Path \$dir '([^']+)'\)|\$Stick\.Root '([^']+)'", SCRIPT)
         names = {a or b for a, b in written}
         self.assertTrue(names <= {"request.json", "boot\\grub\\grubenv", "FroodzOS-autorun", "boot\\grub\\grub.cfg",
-                                  "FroodzOS-autorun\\request.json", "FroodzOS-autorun\\done", "Logs"}, names)
+                                  "FroodzOS-autorun\\request.json", "FroodzOS-autorun\\recovery.json", "FroodzOS-autorun\\done", "Logs"}, names)
 
 
 class GptStick(unittest.TestCase):
