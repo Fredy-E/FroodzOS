@@ -1,0 +1,20 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# fz-first-run-help: show fz-help in a terminal once for a new user. Started by
+# etc/xdg/autostart/fz-first-run-help.desktop; running fz-help by hand is unchanged.
+#
+# The marker is per user under the XDG state directory. A live boot without the keep-files
+# entry (fz_persist=1) keeps HOME in RAM, so the marker lasts only for that boot and the help
+# appears again after the next power-on. With a persistent home the help appears once.
+marker_dir=${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/froodzos
+marker=$marker_dir/first-run-help
+[ -f "$marker" ] && exit 0
+command -v konsole > /dev/null 2>&1 || {
+  echo "fz-first-run-help: konsole not found; run fz-help by hand" >&2
+  exit 0
+}
+# Write the marker before opening the window so a second autostart in the same session is silent.
+# If the directory cannot be written, still show the help rather than hiding it.
+mkdir -p "$marker_dir" 2>/dev/null && : > "$marker" 2>/dev/null
+# --hold keeps the window, and the warnings fz-help prints, on screen after fz-help exits
+exec konsole --hold -e /usr/local/bin/fz-help

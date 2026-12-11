@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=FroodzOS first-run help
+Comment=Show the fz-* commands and the data-loss warnings once per user, at the first desktop login
+Exec=/usr/local/lib/fz-first-run-help/fz-first-run-help
+Icon=help-contents
+Terminal=false
+Categories=System;
