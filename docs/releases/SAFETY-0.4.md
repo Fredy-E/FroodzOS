@@ -22,7 +22,8 @@ The safety case rests on five things:
 4. an internal-NVMe read-only guard that runs before udev; c1's boot check found the internal NVMe
    nodes read-only after boot;
 5. B1-B3 evidence from the exact candidate, including a clean shutdown and recovery; on c1, B1's automatic
-   checks and load and B2 passed, B1's human questions were not asked, and B3 has not run.
+   checks and load and B2 passed; the owner decided on 2026-12-11 to skip B1's human questions for
+   0.4 (they stay unproven), and B3 has not run.
 
 ## Current code state
 
@@ -43,6 +44,9 @@ The safety case rests on five things:
 - `sudo fz-04-boot1` runs `fz-accept` stage 1, then
   `fz-powercheck --battery --ac --cpu --thermal --disk --expect-disk`, then the human checks, then
   the load last.
+- **Owner decision 2026-12-11: B1's human checks are skipped for 0.4 and will not be asked.** The
+  c1 verdict stays INCOMPLETE as recorded and the human answers stay unproven; B1's automatic
+  checks and the load passed on c1.
 - The load is `fz-powercheck --load --minutes 10 --abort-c 95`. It starts only on external power
   and with readable CPU temperatures. A `--no-load` run or a load shorter than 10 minutes ends
   INCOMPLETE, not PASS.
@@ -120,8 +124,9 @@ The safety case rests on five things:
 1. 0.3 released and its safety list closed; otherwise 0.4 is re-scoped.
 2. Owner acceptance of this safety list and the claim boundary in
    [SUPPORT-MATRIX-0.4.md](SUPPORT-MATRIX-0.4.md).
-3. B1's human questions and B3 (`fz-04-recovery`) on candidate c1; B1's automatic checks, B2 and
-   the 10-minute load have passed.
+3. B3 (`fz-04-recovery`) on candidate c1. B1's automatic checks, B2 and the 10-minute load have
+   passed; B1's human questions are skipped for 0.4 by owner decision (2026-12-11) and will not be
+   asked.
 4. A forced power-off during a one-time start and a 30-60 minute load have not been tested.
 5. The candidate's reports name the board, the evidence class and every check.
 6. Rights review, signing, the release checks and the owner's tag authorisation. The alpha tag

@@ -20,9 +20,8 @@ The beta requires all core rows. A failed core row keeps the version at `0.5.0-a
 Raptor name does not force Beta.
 
 1. **Inherited safety.** The 0.4 safety closure passes again on the 0.5 candidate: the built
-   kernel's emergency-poweroff setting is recorded. Every kernel built so far
-   uses `0`, so there is no forced power-off fallback; `10000` (set in main, not yet built into a kernel) adds a 10 s
-   delay only after a rebuild. The pre-udev
+   kernel's emergency-poweroff setting is recorded. Candidate c1's 0.4 kernel has `10000` (a 10 s
+   delay), but a forced power-off was not exercised; no 0.5 kernel exists yet. The pre-udev
    internal-NVMe guard wins before udev, the read-only flag is present on the laptop, and recovery
    still gives a text console with the USB stick writable.
 2. **Critical input.** The 0.4 input set is verified by automated checks. A human question is not
@@ -58,8 +57,8 @@ Raptor name does not force Beta.
 ## Thresholds and records
 
 - The load is 30-60 minutes, all cores, with the owner present, the charger connected, the lid open
-  and the laptop on a hard surface. `fz-powercheck --load --minutes 45 --abort-c 95` is the
-  planned form. The exact minutes used are recorded.
+  and the laptop on a hard surface. `fz-05-load` (45 minutes, abort 95 C) is the planned form. The
+  exact minutes used are recorded.
 - The thermal check requires 20 readable CPU/cpuss zones; 32 active zones are expected when every
   sensor validates. Fewer than 20 is a fail.
 - B1-B3 are the release evidence as well as the test evidence. The exact candidate is written once,
