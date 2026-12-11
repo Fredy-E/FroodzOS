@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-05-load - the 0.5 long CPU load gate: 45 minutes, abort at 95 C, charger required.
+
+Reuses the read-only fz-powercheck AC/thermal/kernel-backstop precheck and its all-core load, and
+the shared fz_diag report writer: one JSON and one text report (label B5-load, file
+fz-05-load-<utc>) go to the stick's boot Logs folder, through a temporary file and fsync.  The
+precheck must pass and the charger must be online; the load aborts and fails at 95 C, the highest
+abort this gate allows.  The desktop's 80 C safety stop would end the session and with it the
+load, so the gate refuses to start inside a desktop and must be run from the text-console boot
+entry.  A partial report is saved before the load starts and replaced by the final one, so a
+power-off or a closed session during the load cannot lose the earlier results.
+"""
+import argparse
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "lib", "fz-diag")))
+import fz_diag  # noqa: E402
+
+TOOL = "fz-05-load"
+BOOT_ENTRY = "B5-load"
+DEFAULT_MINUTES = 45.0
+MIN_MINUTES = 1.0
+MAX_MINUTES = 60.0
+DEFAULT_ABORT_C = 95.0
+MAX_ABORT_C = 95.0
+
+
+def powercheck_tool():
+    return os.environ.get("FZ_POWERCHECK_TOOL") or fz_diag.tool_path("fz-powercheck", HERE)
+
+
+def precheck_problem(results):
+    """Why the load must not start, or None when the AC and thermal prechecks both pass."""
+    if fz_diag.result_status(results, "thermal", source="fz-powercheck") != fz_diag.PASS:
+        return "the thermal precheck did not pass"
+    if fz_diag.result_status(results, "ac", source="fz-powercheck") != fz_diag.PASS:
+        return "no charger is online (the external power precheck did not pass)"
+    return None
+
+
+def write_partial(results, args, started, stamp):
+    """Save what is known before the load starts; the final report uses the same stamp."""
+    partial = list(results) + [{"id": "load-pending", "title": "Partial report", "status": fz_diag.SKIP,
+                                "detail": "written before the load; the final report replaces this file",
+                                "required": True}]
+    try:
+        dirs = fz_diag.report_dirs(args.report_dir, create=not args.report_dir)
+        fz_diag.write_reports(TOOL, partial, dirs, started, extra={"boot_entry": BOOT_ENTRY}, stamp=stamp)
+    except Exception:  # noqa: BLE001 - a failed early save must not hide the test itself
+        pass
+
+
+def load_detail(results, source=None):
+    for item in results:
+        if item.get("id") == "load" and (source is None or item.get("source") == source):
+            return item.get("detail", "")
+    return ""
+
+
+def guard_cap_phrase(results):
+    """The load detail's last phrase, e.g. "guard cap: policy0 ..." or "no cap seen"."""
+    detail = load_detail(results, "fz-powercheck-load")
+    return detail.rsplit("; ", 1)[-1] if detail else "no guard cap recorded"
+
+
+def summary(value, minutes, load, results):
+    """One line: verdict, minutes, maximum and zone, and the guard cap phrase."""
+    if isinstance(load, dict) and load.get("minutes") is not None:
+        maximum = "?" if load.get("max_c") is None else "%.1f C" % load["max_c"]
+        return ("%s %s: %g min, max %s at %s, %s"
+                % (BOOT_ENTRY, value, load["minutes"], maximum, load.get("max_zone") or "none",
+                   guard_cap_phrase(results)))
+    return "%s %s: %g min planned, no load was started (%s)" % (
+        BOOT_ENTRY, value, minutes, load_detail(results) or "no load result")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="FroodzOS 0.5 B5 long CPU load gate (45 min, abort 95 C).")
+    parser.add_argument("--minutes", type=float, default=DEFAULT_MINUTES,
+                        help="load duration in minutes, 1 to 60 (default 45)")
+    parser.add_argument("--abort-c", type=float, default=DEFAULT_ABORT_C,
+                        help="load abort/fail temperature, at most 95 C (default 95)")
+    parser.add_argument("--report-dir", default="", help="write the report here instead of the stick")
+    args = parser.parse_args(argv)
+    if not MIN_MINUTES <= args.minutes <= MAX_MINUTES:
+        parser.error("--minutes must be between %g and %g" % (MIN_MINUTES, MAX_MINUTES))
+    if args.abort_c <= 0:
+        parser.error("--abort-c must be greater than zero")
+    if args.abort_c > MAX_ABORT_C:
+        print("fz-05-load: --abort-c clamped to %.1f C for this gate" % MAX_ABORT_C, flush=True)
+        args.abort_c = MAX_ABORT_C
+    started = time.time()
+    stamp = fz_diag.utc_stamp()
+    results = []
+    staging = tempfile.mkdtemp(prefix="fz-05-load-")
+    written = []
+    load = None
+    print("FroodzOS 0.5 B5 long CPU load gate: %g min, abort %.1f C\n"
+          % (args.minutes, args.abort_c), flush=True)
+    try:
+        os.chmod(staging, 0o777)
+        power_dir = os.path.join(staging, "power")
+        load_dir = os.path.join(staging, "load")
+        for directory in (power_dir, load_dir):
+            os.makedirs(directory)
+            os.chmod(directory, 0o777)
+        with fz_diag.report_even_if_stopped(results, TOOL, BOOT_ENTRY):
+            fz_diag.run_and_collect(powercheck_tool(), ["--ac", "--thermal", "--expect-kernel-backstop"],
+                                    power_dir, 900, results, "fz-powercheck")
+            problem = precheck_problem(results)
+            if fz_diag.desktop_thermal_stop_active():
+                fz_diag.add(results, "load", "Long CPU load below %.1f C" % args.abort_c, fz_diag.FAIL,
+                            "not started: " + fz_diag.DESKTOP_STOP_TEXT, source=TOOL)
+            elif problem:
+                fz_diag.add(results, "load", "Long CPU load below %.1f C" % args.abort_c, fz_diag.FAIL,
+                            "not started: " + problem, source=TOOL)
+            else:
+                write_partial(results, args, started, stamp)
+                timeout = max(180, int(args.minutes * 60) + 180)
+                body = fz_diag.run_and_collect(
+                    powercheck_tool(), ["--load", "--minutes", str(args.minutes), "--abort-c", str(args.abort_c)],
+                    load_dir, timeout, results, "fz-powercheck-load")
+                if isinstance(body, dict) and isinstance(body.get("load"), dict):
+                    load = body["load"]
+        value, counts = fz_diag.verdict(results)
+        extra = {"boot_entry": BOOT_ENTRY}
+        if load is not None:
+            extra["load"] = load
+        dirs = fz_diag.report_dirs(args.report_dir, create=not args.report_dir)
+        written = fz_diag.write_reports(TOOL, results, dirs, started, extra=extra, stamp=stamp)
+        if not written:
+            print("WARNING: no report destination (no stick Logs folder and no --report-dir)", flush=True)
+        print("\n%s verdict: %s (%s)" % (BOOT_ENTRY, value, ", ".join("%s %d" % (k, n) for k, n in counts.items())))
+        if written:
+            print("Report: " + ", ".join(written))
+        print("SUMMARY " + summary(value, args.minutes, load, results))
+        print("NEXT: shut down (systemctl poweroff); this gate is evidence only if the summary says PASS.")
+        return 0 if value == "PASS" else 1
+    finally:
+        if written:
+            shutil.rmtree(staging, ignore_errors=True)
+        else:  # the child reports in here are then the only copy
+            print("WARNING: kept staging reports at %s" % staging, flush=True)
+
+
+if __name__ == "__main__":
+    fz_diag.catch_stop_signals()
+    sys.exit(main())

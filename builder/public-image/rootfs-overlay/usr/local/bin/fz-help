@@ -16,6 +16,7 @@ have fz-04-autorun "start the 0.4 test by itself after a Windows request (test m
 have fz-04-boot1 "first 0.4 record boot: stage 1, power, thermal, disk and device checks; --load-only runs the CPU load (text console)"
 have fz-04-boot2 "second 0.4 record boot: stage 2, persistence, brightness, Wi-Fi and disk re-check"
 have fz-04-recovery "recovery boot check: text console, internal disk read-only, stick writable"
+have fz-05-load "0.5 long CPU load gate: 45 min, abort at 95 C, charger and text console required"
 have fz-accept "run the two-stage acceptance test; run it again after a reboot for stage 2"
 have fz-addon "install optional extras (COSMIC, Debian container, Nix, distrobox) or enter Debian"
 have fz-app "record and restore apps on a FROODZ_PERSIST partition (status, list, install, remove, restore, appimage)"
