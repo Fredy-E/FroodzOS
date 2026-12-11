@@ -68,6 +68,12 @@ class Safety(unittest.TestCase):
         self.assertNotRegex(block, r"(?i)\$entry\s*=")
         self.assertIn("Set-NextEntry $stick $menuEntry", block)
 
+    def test_no_action_overwrites_the_entry_parameter(self):
+        # -Entry is a [string] parameter: at script scope an object assigned to $entry turns into text and loses its Id
+        # (Remove once ran "bcdedit /delete" with an empty id this way)
+        block = SCRIPT[SCRIPT.index("switch ($Action) {"):]
+        self.assertNotRegex(block, r"(?i)\$entry\s*=[^=]")
+
     def test_the_windows_boot_manager_entry_is_only_ever_copied(self):
         for call in bcdedit_calls(SCRIPT):
             if "{bootmgr}" in call:
@@ -109,7 +115,7 @@ class Safety(unittest.TestCase):
     def test_remove_deletes_only_the_entry_it_created(self):
         block = SCRIPT[SCRIPT.index("'Remove' {"):]
         self.assertIn("Get-OurEntry", block)
-        self.assertIn("'/delete', $entry.Id", block)
+        self.assertIn("'/delete', $fwEntry.Id", block)
         self.assertNotRegex(block, r"/delete', '\{")
         self.assertIn("$_.Description -eq $EntryName", SCRIPT)
 

@@ -375,11 +375,12 @@ switch ($Action) {
         if ($done) { Write-Output ("Last request handled: {0}" -f (Get-Content -LiteralPath $done.FullName -Raw).Trim()) }
     }
     'Remove' {
+        # not $entry: PowerShell names ignore case, and -Entry is a [string] parameter (an object assigned to it loses its Id)
         if (-not $Yes) { throw "Refusing: Remove deletes the firmware entry '$EntryName'. Pass -Yes." }
-        $entry = Get-OurEntry
-        if (-not $entry) { Write-Output 'No such firmware entry; nothing to remove.'; break }
+        $fwEntry = Get-OurEntry
+        if (-not $fwEntry) { Write-Output 'No such firmware entry; nothing to remove.'; break }
         try { Invoke-Bcdedit @('/deletevalue', '{fwbootmgr}', 'bootsequence') | Out-Null } catch { Write-Verbose 'no one-shot start was set' }
-        Invoke-Bcdedit @('/delete', $entry.Id) | Out-Null
-        Write-Output "Removed firmware entry $($entry.Id) ('$EntryName')."
+        Invoke-Bcdedit @('/delete', $fwEntry.Id) | Out-Null
+        Write-Output "Removed firmware entry $($fwEntry.Id) ('$EntryName')."
     }
 }
