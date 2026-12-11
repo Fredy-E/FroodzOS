@@ -10,8 +10,8 @@
 #                            (it only loads the kernel module binder_linux); prints READY or the list of problems
 #   sudo fz-waydroid report  while Android runs: container state, boot_completed, Android error log lines, kernel lines (also logged to the journal)
 #   sudo fz-waydroid init    keeps Waydroid's data on the FROODZ_PERSIST partition (bind mount over /var/lib/waydroid; with
-#                            --ram it stays in memory instead), starts the container service and runs `waydroid init`, which
-#                            DOWNLOADS the Android system image (about 1 GB) from the Waydroid project's servers.
+#                            --ram it stays in memory instead), runs `waydroid init` (which DOWNLOADS the Android system image,
+#                            about 1 GB, from the Waydroid project's servers) and then starts the container service.
 #                            It refuses to init with less than 4 GB free on the persistent partition.
 #   sudo fz-waydroid lifecycle --before|--after --apks DIR [--state FILE] [--report FILE]
 #                            app-lifecycle check for the 0.5 Android row. --before needs initialised images, starts the
@@ -51,6 +51,7 @@ set -- "${POS[@]}"
 free_bytes() { local b; b=$(df -B1 --output=avail "$1" 2>/dev/null | tail -n 1 | tr -d ' '); case "$b" in ''|*[!0-9]*) b=$(df -B1 "$1" 2>/dev/null | awk 'NR==2 {print $4}');; esac; case "$b" in ''|*[!0-9]*) echo "";; *) echo "$b";; esac; }
 gib() { awk -v b="${1:-0}" 'BEGIN {printf "%.1f", b/1073741824}'; }
 config_text() { local t; case "$1" in *.gz) t=$(zcat "$1" 2>/dev/null) || return 1;; *) t=$(cat "$1" 2>/dev/null) || return 1;; esac; printf '%s\n' "$t"; }
+images_ready() { [ -s "$W/images/system.img" ] && [ -s "$W/images/vendor.img" ]; }
 
 # One report writer shared by selftest and lifecycle: it refuses a symlink, a non-regular file or a non-empty
 # file that belongs to another writer, writes beside the target and renames over it, so an interrupted run
@@ -114,9 +115,11 @@ init() {
     say "no persistent partition (boot with fz_persist=1). To keep the image in memory instead, run: sudo fz-waydroid init --ram"; exit 1
   fi
   getent hosts ota.waydro.id >/dev/null 2>&1 || { say "no network: ota.waydro.id cannot be resolved (connect Wi-Fi first)"; exit 1; }
-  systemctl start waydroid-container 2>&1 | tee -a "$LOG"
   say "downloading the Android image (about 1 GB); this can take a while"
   waydroid init -s VANILLA 2>&1 | tee -a "$LOG"
+  local rc=${PIPESTATUS[0]}
+  [ "$rc" -eq 0 ] || { say "waydroid init failed (exit $rc); the container was not started"; exit 1; }
+  systemctl start waydroid-container 2>&1 | tee -a "$LOG"
   say "next, as the desktop user (not root):  waydroid session start &   then   waydroid show-full-ui   (log: $LOG)"
 }
 
@@ -173,7 +176,7 @@ selftest() {
   fi
 
   local space="" data="" avail initialised=0
-  [ -s "$W/images/system.img" ] && [ -s "$W/images/vendor.img" ] && initialised=1
+  images_ready && initialised=1
   if mountpoint -q "$P" 2>/dev/null; then
     space=$P; data="$P/waydroid (not bound yet; init binds it)"
     if mountpoint -q "$W" 2>/dev/null; then space=$W; data="$P/waydroid (already bound)"; fi
@@ -211,7 +214,7 @@ selftest() {
   elif [ "$arch" = arm64 ]; then line "arch=$arch ($src; expected arm64_only) [BLOCKER]"; bad=$((bad+1)); line "STOP: init would choose the larger normal arm64 image; ask the owner before any larger download"
   else line "arch=$arch ($src; cannot confirm arm64_only) [BLOCKER]"; bad=$((bad+1)); fi
 
-  if [ -s "$W/images/system.img" ] && [ -s "$W/images/vendor.img" ]; then line "images: initialised ($W/images/system.img and vendor.img) [ok]"
+  if images_ready; then line "images: initialised ($W/images/system.img and vendor.img) [ok]"
   elif [ -e "$cfg" ] || [ -e "$W/images" ]; then line "images: present but incomplete in $W/images (re-run fz-waydroid init) [warn]"; warn=$((warn+1))
   else line "images: not initialised yet (fz-waydroid init downloads them only on request) [info]"; fi
 
@@ -225,6 +228,7 @@ selftest() {
 
 report() {
   command -v waydroid >/dev/null 2>&1 || { say "waydroid is not installed in this image"; exit 1; }
+  images_ready || { say "images: not initialised ($W/images/system.img or vendor.img missing); run 'sudo fz-waydroid init' first and let Android boot once"; exit 1; }
   say "report: container $(systemctl is-active waydroid-container 2>&1)"
   timeout 20 waydroid status 2>&1 | sed 's/^/  /' | tee -a "$LOG" >(logger -t fz-waydroid)
   for p in sys.boot_completed ro.build.version.release ro.product.cpu.abi; do say "report: getprop $p = $(timeout 15 waydroid shell getprop "$p" 2>&1 | tr -d '' | tail -n 1)"; done
@@ -298,6 +302,10 @@ lc_session_running() { lc_run 20 status 2>/dev/null | grep -Eq 'Session:[[:space
 
 lc_start_session() {
   local u uid n i=0 fallback=0
+  if ! images_ready; then
+    lc_line "session: not started; images are not initialised ($W/images/system.img or vendor.img missing) [FAIL]: run 'sudo fz-waydroid init' first and let Android boot once"
+    return 1
+  fi
   if command -v systemctl >/dev/null 2>&1; then systemctl start waydroid-container >>"$LOG" 2>&1; fi
   u=$(lc_desktop_user); uid=$(id -u "$u" 2>/dev/null)
   if [ -n "$u" ] && [ -n "$uid" ] && command -v runuser >/dev/null 2>&1; then
@@ -408,7 +416,7 @@ lc_before() {
   local apks=$1 i pkg apk sha path want got now verified=0
   lc_line "before restart; APK folder $apks; nothing is downloaded"
   if ! command -v waydroid >/dev/null 2>&1; then lc_line "waydroid: MISSING from PATH [FAIL]"; LC_FAIL=$((LC_FAIL+1)); fi
-  if [ -s "$W/images/system.img" ] && [ -s "$W/images/vendor.img" ]; then
+  if images_ready; then
     lc_line "images: initialised in $W/images [ok]"
   else
     lc_line "images: not initialised ($W/images/system.img or vendor.img missing) [FAIL]: run 'sudo fz-waydroid init' first and let Android boot once"; LC_FAIL=$((LC_FAIL+1))
@@ -473,6 +481,7 @@ lc_after() {
   state_phase=$(awk -F '\t' '$1=="phase"{print $2; exit}' "$STATE" 2>/dev/null)
   if [ "$state_phase" != before ]; then lc_line "state: $STATE is not a --before state file [FAIL]"; lc_line "RESULT: FAIL (1 problem(s))"; return 1; fi
   if ! command -v waydroid >/dev/null 2>&1; then lc_line "waydroid: MISSING from PATH [FAIL]"; lc_line "RESULT: FAIL (1 problem(s))"; return 1; fi
+  if ! images_ready; then lc_line "images: not initialised ($W/images/system.img or vendor.img missing) [FAIL]: run 'sudo fz-waydroid init' first and let Android boot once"; lc_line "RESULT: FAIL (1 problem(s))"; return 1; fi
   if lc_session_running; then lc_line "session: RUNNING [ok]"
   elif lc_start_session; then lc_line "session: started [ok]"
   else lc_line "session: could not be started (see $LOG) [FAIL]"; lc_line "RESULT: FAIL (1 problem(s))"; return 1

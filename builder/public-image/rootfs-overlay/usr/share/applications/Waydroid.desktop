@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Waydroid
+Comment=Android apps in a container (experimental)
+Exec=/usr/local/bin/fz-waydroid-ui
+Icon=waydroid
+Terminal=false
+Categories=X-WayDroid-App;Utility;
+X-Purism-FormFactor=Workstation;Mobile;

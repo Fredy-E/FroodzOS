@@ -4,6 +4,8 @@ Documentation=file:/usr/local/sbin/fz-ui-capture
 ConditionKernelCommandLine=fz_record=full
 ConditionPathExists=/usr/local/sbin/fz-ui-capture
 ConditionPathExists=/usr/bin/waydroid
+ConditionPathExists=/var/lib/waydroid/images/system.img
+ConditionPathExists=/var/lib/waydroid/images/vendor.img
 After=waydroid-container.service fz-smartlog.service
 BindsTo=waydroid-container.service
 
