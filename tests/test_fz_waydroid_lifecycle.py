@@ -1,0 +1,416 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Tests for `fz-waydroid lifecycle`: a fake waydroid on PATH, no root, Android or hardware."""
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOL = ROOT / "builder/public-image/rootfs-overlay/usr/local/sbin/fz-waydroid"
+BASH = shutil.which("bash")
+
+APP = "org.fz.alpha"
+APK = "alpha.apk"
+DATA = b"fake apk bytes\n"
+SHA = hashlib.sha256(DATA).hexdigest()
+
+FAKE_WAYDROID = r"""#!/bin/sh
+echo "$*" >> "$FAKE_CALLS"
+case "$1" in
+  status)
+    if [ -e "$FAKE_RUNNING" ]; then echo "Session: RUNNING"; else echo "Session: STOPPED"; fi
+    exit 0
+    ;;
+  session)
+    if [ "$2" = start ]; then : > "$FAKE_RUNNING"; fi
+    exit 0
+    ;;
+  app)
+    [ "$2" = install ] && [ -f "$3" ] || { echo "app: bad install" >&2; exit 1; }
+    name=$(basename "$3")
+    pkg=$(awk -F '\t' -v n="$name" '$1==n {print $2; exit}' "$FAKE_APK_MAP")
+    [ -n "$pkg" ] || { echo "no package for $name" >&2; exit 1; }
+    if [ -f "$FAKE_FAIL_INSTALL" ] && grep -qx "$pkg" "$FAKE_FAIL_INSTALL"; then exit 1; fi
+    printf '%s\n' "$pkg" >> "$FAKE_INSTALLED"
+    [ -e "$FAKE_NO_DATA" ] || mkdir -p "$FAKE_ANDROID/data/data/$pkg"
+    exit 0
+    ;;
+  shell)
+    shift
+    cmd=$1; shift
+    case "$cmd" in
+      getprop)
+        case "$1" in
+          ro.product.cpu.abilist) cat "$FAKE_ABI_FILE" ;;
+          ro.product.cpu.abi) head -n 1 "$FAKE_ABI_FILE" ;;
+          *) echo "" ;;
+        esac
+        exit 0
+        ;;
+      ping)
+        [ -e "$FAKE_NET_FAIL" ] && exit 1
+        exit 0
+        ;;
+      wget|busybox|toybox)
+        if [ -e "$FAKE_NO_WGET" ]; then echo "wget: not found" >&2; exit 127; fi
+        if [ -e "$FAKE_HTTPS_FAIL" ]; then echo "wget: connection refused" >&2; exit 1; fi
+        exit 0
+        ;;
+      pm)
+        [ "$1" = list ] && [ "$2" = packages ] || exit 1
+        if [ -n "$3" ]; then
+          if [ -f "$FAKE_INSTALLED" ] && grep -qx "$3" "$FAKE_INSTALLED"; then echo "package:$3"; fi
+        elif [ -f "$FAKE_INSTALLED" ]; then
+          sed 's/^/package:/' "$FAKE_INSTALLED"
+        fi
+        exit 0
+        ;;
+      monkey)
+        pkg=
+        while [ $# -gt 0 ]; do
+          if [ "$1" = -p ]; then pkg=$2; shift; fi
+          shift
+        done
+        if [ -f "$FAKE_FAIL_LAUNCH" ] && grep -qx "$pkg" "$FAKE_FAIL_LAUNCH"; then
+          echo "No activities found to run, monkey aborted" >&2; exit 1
+        fi
+        if [ ! -f "$FAKE_INSTALLED" ] || ! grep -qx "$pkg" "$FAKE_INSTALLED"; then
+          echo "No activities found to run, monkey aborted" >&2; exit 1
+        fi
+        echo "Events injected: 1"
+        exit 0
+        ;;
+      ls)
+        if [ "$1" = -d ]; then
+          [ -d "$FAKE_ANDROID$2" ] || exit 1
+          echo "$2"; exit 0
+        fi
+        if [ "$1" = -a ]; then
+          [ -d "$FAKE_ANDROID$2" ] || exit 1
+          ls -a "$FAKE_ANDROID$2"; exit $?
+        fi
+        exit 1
+        ;;
+      touch)
+        p="$FAKE_ANDROID$1"
+        mkdir -p "$(dirname "$p")" 2>/dev/null
+        : > "$p"
+        exit 0
+        ;;
+      *) exit 0 ;;
+    esac
+    ;;
+esac
+exit 0
+"""
+
+FAKE_RUNUSER = """#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -u) shift 2 ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+exec "$@"
+"""
+
+
+@unittest.skipIf(sys.platform == "win32" or not BASH, "needs a POSIX host with bash")
+class WaydroidLifecycle(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="fz-waydroid-lifecycle-"))
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.apks = self.tmp / "apks"
+        self.apks.mkdir()
+        self.way = self.tmp / "var/lib/waydroid"
+        self.write(self.way / "images/system.img", "system\n")
+        self.write(self.way / "images/vendor.img", "vendor\n")
+        self.persist = self.tmp / "run/fz-persist"
+        self.persist.mkdir(parents=True)
+        self.runuser = self.tmp / "run/user"
+        self.runuser.mkdir(parents=True)
+        self.calls = self.tmp / "calls"
+        self.installed = self.write(self.tmp / "installed", "")
+        self.running = self.tmp / "running"
+        self.android = self.tmp / "android"
+        self.android.mkdir()
+        self.map = self.write(self.tmp / "apk-map", "")
+        self.abi = self.write(self.tmp / "abi", "arm64-v8a\n")
+        self.state = self.way / "fz-lifecycle.state"
+
+        self.write(self.apks / APK, DATA, 0o644)
+        self.write(self.apks / "apps.tsv", "%s\t%s\t%s\n" % (APP, APK, SHA))
+
+        self.stub("waydroid", FAKE_WAYDROID)
+        self.stub("runuser", FAKE_RUNUSER)
+        self.stub("systemctl", 'echo "systemctl $*" >> "$FAKE_CALLS"\nexit 0')
+        self.stub("mountpoint", 'case ":$FAKE_MOUNTS:" in *":$2:"*) exit 0;; esac\nexit 1')
+        self.stub("id", 'case "$*" in "-u tester") echo "${FAKE_DESKTOP_UID:-1000}";; *) echo 0;; esac')
+        self.stub("getent", 'case "$1" in passwd) echo "tester:x:1000:1000::/home/tester:/bin/bash";; *) exit 0;; esac')
+        self.stub("logger", "exit 0")
+
+        env = dict(os.environ)
+        env.update({
+            "FZ_WAYDROID_PATH": str(self.bin) + os.pathsep + env.get("PATH", ""),
+            "FZ_WAYDROID_LOG": str(self.tmp / "fz-waydroid.log"),
+            "FZ_WAYDROID_DIR": str(self.way),
+            "FZ_WAYDROID_RUNUSER": str(self.runuser),
+            "FZ_WAYDROID_SESSION_WAIT": "5",
+            "FZ_PERSIST_MNT": str(self.persist),
+            "FAKE_MOUNTS": str(self.way),
+            "FAKE_CALLS": str(self.calls),
+            "FAKE_RUNNING": str(self.running),
+            "FAKE_INSTALLED": str(self.installed),
+            "FAKE_FAIL_INSTALL": str(self.tmp / "fail-install"),
+            "FAKE_FAIL_LAUNCH": str(self.tmp / "fail-launch"),
+            "FAKE_APK_MAP": str(self.map),
+            "FAKE_ANDROID": str(self.android),
+            "FAKE_NO_DATA": str(self.tmp / "no-data"),
+            "FAKE_ABI_FILE": str(self.abi),
+            "FAKE_NET_FAIL": str(self.tmp / "net-fail"),
+            "FAKE_HTTPS_FAIL": str(self.tmp / "https-fail"),
+            "FAKE_NO_WGET": str(self.tmp / "no-wget"),
+        })
+        self.env = env
+
+    def write(self, path, text, mode=None):
+        if isinstance(text, bytes):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(text)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "w", encoding="utf-8", newline="\n") as stream:
+                stream.write(text)
+        if mode is not None:
+            os.chmod(path, mode)
+        return path
+
+    def stub(self, name, body):
+        return self.write(self.bin / name, "#!/bin/sh\n" + body + "\n", 0o755)
+
+    def map_app(self, apk=APK, package=APP):
+        text = self.map.read_text(encoding="utf-8")
+        self.write(self.map, text + "%s\t%s\n" % (apk, package))
+
+    def before(self, *args):
+        return self.run_tool("lifecycle", "--before", "--apks", str(self.apks), *args)
+
+    def after(self, *args):
+        return self.run_tool("lifecycle", "--after", "--apks", str(self.apks), *args)
+
+    def run_tool(self, *args):
+        return subprocess.run([BASH, str(TOOL), *args], capture_output=True, text=True,
+                              env=self.env, timeout=180)
+
+    def call_log(self):
+        return self.calls.read_text(encoding="utf-8") if self.calls.exists() else ""
+
+    def test_before_installs_launches_writes_marker_and_saves_state(self):
+        self.map_app()
+        result = self.before()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("session: started [ok]", result.stdout)
+        self.assertIn("ABI: arm64-v8a (arm64 only) [ok]", result.stdout)
+        self.assertIn("DNS inside Android: f-droid.org", result.stdout)
+        self.assertIn("HTTPS inside Android: https://f-droid.org/ fetched [ok]", result.stdout)
+        self.assertIn("app %s: installed, launched, marker in /data/data/%s [ok]" % (APP, APP), result.stdout)
+        self.assertIn("RESULT: PREPARED (1 app(s)", result.stdout)
+        calls = self.call_log()
+        self.assertIn("app install", calls)
+        self.assertIn("shell monkey -p %s" % APP, calls)
+        self.assertNotIn("init", calls)
+        state = self.state.read_text(encoding="utf-8")
+        self.assertIn("phase\tbefore", state)
+        self.assertIn("\tmarker\t", state)
+        markers = list((self.android / "data/data" / APP).glob(".fz-lifecycle-*"))
+        self.assertEqual(len(markers), 1)
+        self.assertIn(markers[0].name.split("-", 2)[-1], state)
+
+    def test_after_verifies_install_launch_and_surviving_marker(self):
+        self.map_app()
+        first = self.before()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        before_calls = self.call_log()
+        result = self.after()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("app %s: still installed, launched, marker survived [ok]" % APP, result.stdout)
+        self.assertIn("RESULT: PASS (1 app(s) installed and launched after a restart", result.stdout)
+        self.assertNotIn(" app install", self.call_log()[len(before_calls):])
+
+    def test_after_fails_when_the_marker_did_not_survive(self):
+        self.map_app()
+        self.assertEqual(self.before().returncode, 0)
+        for marker in (self.android / "data/data" / APP).glob(".fz-lifecycle-*"):
+            marker.unlink()
+        result = self.after()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("marker did not survive", result.stdout)
+        self.assertIn("RESULT: FAIL", result.stdout)
+
+    def test_after_fails_when_the_app_is_no_longer_installed(self):
+        self.map_app()
+        self.assertEqual(self.before().returncode, 0)
+        self.write(self.installed, "")
+        result = self.after()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("no longer installed", result.stdout)
+
+    def test_after_without_a_before_state_fails_clearly(self):
+        self.map_app()
+        result = self.after()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("no readable state file", result.stdout)
+        self.assertIn("RESULT: FAIL", result.stdout)
+
+    def test_state_file_fallback_is_reported_as_unproven_data(self):
+        self.map_app()
+        self.write(self.tmp / "no-data", "")
+        first = self.before()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertIn("marker not feasible, state file only (app data not proven) [info]", first.stdout)
+        self.assertIn("\tstate\t", self.state.read_text(encoding="utf-8"))
+        result = self.after()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("state-only, app data not proven", result.stdout)
+        self.assertIn("1 state-only", result.stdout)
+        self.assertIn("RESULT: PASS", result.stdout)
+
+    def test_missing_apk_is_info_and_skipped(self):
+        self.map_app()
+        self.write(self.apks / "apps.tsv",
+                   "%s\t%s\t%s\nmissing.app\tmissing.apk\t%s\n" % (APP, APK, SHA, SHA))
+        result = self.before()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("missing.apk is missing", result.stdout)
+        self.assertIn("[info: skipped]", result.stdout)
+        self.assertIn("RESULT: PREPARED (1 app(s)", result.stdout)
+        self.assertNotIn("missing.app", self.installed.read_text(encoding="utf-8"))
+        after = self.after()
+        self.assertEqual(after.returncode, 0, after.stdout + after.stderr)
+        self.assertIn("skipped in --before", after.stdout)
+        self.assertIn("RESULT: PASS (1 app(s)", after.stdout)
+
+    def test_a_pinned_hash_mismatch_fails_before_installing(self):
+        self.map_app()
+        self.write(self.apks / "apps.tsv", "%s\t%s\t%s\n" % (APP, APK, "0" * 64))
+        result = self.before()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("sha256 mismatch", result.stdout)
+        self.assertIn("[FAIL]", result.stdout)
+        self.assertNotIn("app install", self.call_log())
+        self.assertIn("RESULT: FAIL", result.stdout)
+
+    def test_uninitialised_waydroid_is_reported_before_anything_starts(self):
+        (self.way / "images/vendor.img").unlink()
+        result = self.before()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("images: not initialised", result.stdout)
+        self.assertIn("fz-waydroid init", result.stdout)
+        self.assertEqual(self.call_log(), "")
+
+    def test_arm64_only_abi_is_required(self):
+        self.map_app()
+        self.write(self.abi, "arm64-v8a,armeabi-v7a\n")
+        result = self.before()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("ABI: arm64-v8a,armeabi-v7a", result.stdout)
+        self.assertIn("need arm64-v8a with no 32-bit ABI [FAIL]", result.stdout)
+
+    def test_dns_failure_fails_the_run(self):
+        self.map_app()
+        self.write(self.tmp / "net-fail", "")
+        result = self.before()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("DNS inside Android: ping f-droid.org failed [FAIL]", result.stdout)
+
+    def test_https_without_wget_is_incomplete_not_a_claim(self):
+        self.map_app()
+        self.write(self.tmp / "no-wget", "")
+        result = self.before()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("HTTPS inside Android: not verified", result.stdout)
+        self.assertIn("RESULT: INCOMPLETE", result.stdout)
+        self.assertTrue(self.state.is_file())
+
+    def test_https_failure_fails_the_run(self):
+        self.map_app()
+        self.write(self.tmp / "https-fail", "")
+        result = self.before()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("HTTPS inside Android: https://f-droid.org/ failed", result.stdout)
+
+    def test_launch_failure_fails_the_app(self):
+        self.map_app()
+        self.write(self.tmp / "fail-launch", APP + "\n")
+        result = self.before()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("launch failed", result.stdout)
+
+    def test_an_already_running_session_is_not_started_again(self):
+        self.map_app()
+        self.write(self.running, "")
+        result = self.before()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("session: already RUNNING [ok]", result.stdout)
+        self.assertNotIn("session start", self.call_log())
+
+    def test_google_apps_are_refused(self):
+        self.write(self.apks / "apps.tsv", "com.google.android.apps.docs\t%s\t\n" % APK)
+        result = self.before()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("Google app", result.stderr)
+        self.assertEqual(self.call_log(), "")
+
+    def test_report_file_gets_the_same_lines_and_is_reused_by_after(self):
+        self.map_app()
+        report = self.tmp / "lifecycle.txt"
+        first = self.before("--report", str(report))
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(report.read_text(encoding="utf-8"), first.stdout)
+        self.assertTrue(report.read_text(encoding="utf-8").startswith("fz-waydroid lifecycle:"))
+        second = self.after("--report", str(report))
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertEqual(report.read_text(encoding="utf-8"), second.stdout)
+        self.assertEqual(list(self.tmp.glob("lifecycle.txt.*")), [])
+
+    def test_report_file_refuses_a_symlink(self):
+        self.map_app()
+        target = self.write(self.tmp / "keep.txt", "keep\n")
+        link = self.tmp / "report-link"
+        os.symlink(target, link)
+        result = self.before("--report", str(link))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("symlink", result.stderr)
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep\n")
+
+    def test_usage_errors_exit_2(self):
+        self.assertEqual(self.run_tool("lifecycle", "--before").returncode, 2)
+        self.assertEqual(self.run_tool("lifecycle", "--apks", str(self.apks)).returncode, 2)
+        self.assertEqual(self.run_tool("lifecycle", "--before", "--after", "--apks", str(self.apks)).returncode, 2)
+        self.assertEqual(self.run_tool("lifecycle", "--before", "--apks", str(self.tmp / "absent")).returncode, 2)
+        self.assertEqual(self.run_tool("lifecycle", "--before", "--apks", str(self.apks), "--bogus").returncode, 2)
+
+    def test_app_option_forms_the_table_without_a_manifest(self):
+        self.map_app()
+        (self.apks / "apps.tsv").unlink()
+        result = self.run_tool("lifecycle", "--before", "--apks", str(self.apks), "--app", "%s=%s=%s" % (APP, APK, SHA))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("RESULT: PREPARED", result.stdout)
+
+    def test_the_table_has_three_columns_at_most(self):
+        self.write(self.apks / "apps.tsv", "%s\t%s\t%s\textra\n" % (APP, APK, SHA))
+        result = self.before()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("more than 3 fields", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

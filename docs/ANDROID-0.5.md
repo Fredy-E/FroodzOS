@@ -51,3 +51,74 @@ Android app data lives in `~/.local/share/waydroid/data` (persistent home), whil
 the images live in `/var/lib/waydroid` (the `FROODZ_PERSIST` partition). The test
 does not prove Android boots, an app installs or launches, network works, or data
 survives a reboot; those need the laptop.
+
+## App lifecycle check (0.5 Android row)
+
+The Android row needs F-Droid and one FOSS app to install, launch and keep data
+across a restart. `fz-waydroid lifecycle` runs that check in two phases around
+the reboot:
+
+```
+sudo fz-waydroid lifecycle --before --apks DIR [--report FILE]
+# restart the laptop, then:
+sudo fz-waydroid lifecycle --after --apks DIR [--report FILE]
+```
+
+`DIR` holds the APK files and a small table, `DIR/apps.tsv`, with one app per
+line: `package`, APK file name and an optional pinned sha256. Blank lines and
+lines starting with `#` are ignored. The file name must be a plain name in
+`DIR`. A table line can instead be given with `--app PKG=FILE[=SHA256]`, repeated
+for several apps; `--app` replaces the table file.
+
+```
+org.fdroid.fdroid      F-Droid.apk
+org.example.foss       example-1.2.3.apk  <64 hex digits>
+```
+
+Nothing is downloaded. The command only reads the APKs that are already in
+`DIR`. A missing APK is reported as `[info: skipped]`; a pinned hash that does
+not match is a hard failure. Google apps (`com.google.*` and
+`com.android.vending`) are refused, because this row makes no Google Play/GApps
+claim.
+
+`--before` requires initialised Waydroid images (`system.img` and `vendor.img`).
+It prints a clear blocker and changes nothing when they are absent. The desktop
+user must be able to read the APKs (keep `DIR` under that user's home), because
+the install runs as that user. Otherwise it starts `waydroid-container` and the
+desktop user's session if needed, installs
+each APK with `waydroid app install`, verifies the package with `pm list
+packages`, launches it with `monkey` and the `LAUNCHER` category, and writes a
+marker file named `.fz-lifecycle-<token>` in `/data/data/<package>` when that
+directory exists. If the marker is not feasible, it records the install time and
+token in a state file instead, and says that the app data is not proven.
+
+It then checks, from inside Android, that `f-droid.org` resolves and answers
+`ping` (DNS) and that `https://f-droid.org/` can be fetched with `wget`,
+`toybox wget` or `busybox wget` (HTTPS). If no usable `wget` is present, HTTPS is
+reported as not verified and the result is `INCOMPLETE`, never a pass. The ABI
+must be `arm64-v8a` with no `armeabi`, `x86` or `mips` entry in
+`ro.product.cpu.abilist`/`ro.product.cpu.abi`.
+
+The state file is `/var/lib/waydroid/fz-lifecycle.state` (override with
+`--state FILE` or `FZ_WAYDROID_STATE`). It survives a restart only when
+`/var/lib/waydroid` is the `FROODZ_PERSIST` bind mount; without that it is a
+warning and the `--after` check cannot pass after a real reboot.
+
+`--after` reads that state, starts the session if needed, repeats the ABI and
+DNS/HTTPS checks, and for every app checks that it is still installed, that its
+marker (or the state record) survived, and that it still launches. A state-only
+app is reported as `state-only, app data not proven`; a missing marker after a
+marker was written is a failure. The last line is one verdict:
+`RESULT: PREPARED`, `RESULT: PASS`, `RESULT: FAIL` or `RESULT: INCOMPLETE`.
+Exit codes are `0` for `PREPARED`/`PASS`, `1` for
+`FAIL`/`INCOMPLETE`, and `2` for usage or an unsafe report/state path. `--report`
+uses the same report-file rules as the selftest (refuses a symlink, a
+non-regular file or another tool's non-empty report; writes beside and renames
+over it).
+
+Limits: this command does not prove that Android boots or that an app renders,
+and it makes no video, camera, media, sensor, 3D or Google Play claim. Only the
+apps in the table are checked; an app that is not listed is not claimed. The
+whole command is unit-tested with a fake `waydroid`; it has never run on a real
+Waydroid install or on the laptop, and its results are not hardware evidence.
+`selftest`, `init` and `report` are unchanged.
