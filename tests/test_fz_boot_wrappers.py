@@ -33,6 +33,7 @@ def load(name):
 BOOT1 = load("fz-04-boot1")
 BOOT2 = load("fz-04-boot2")
 RECOVERY = load("fz-04-recovery")
+LOAD05 = load("fz-05-load")
 
 FAKE_ACCEPT = textwrap.dedent('''\
     #!/usr/bin/env python3
@@ -64,6 +65,8 @@ FAKE_POWERCHECK = textwrap.dedent('''\
     import argparse, json, os, sys
     parser = argparse.ArgumentParser()
     parser.add_argument("--load", action="store_true")
+    parser.add_argument("--minutes", type=float, default=10.0)
+    parser.add_argument("--abort-c", type=float, default=95.0)
     parser.add_argument("--report-dir", required=True)
     args, _ = parser.parse_known_args()
     marker = os.environ.get("FZ_FAKE_MARKER")
@@ -82,9 +85,12 @@ FAKE_POWERCHECK = textwrap.dedent('''\
             with open(seen, "w") as fh:
                 fh.write("\\n".join(lines))
         status = os.environ.get("FZ_FAKE_LOAD", "pass")
-        results = [{"id": "load", "title": "load", "status": status, "detail": "fake load"}]
+        results = [{"id": "load", "title": "load", "status": status,
+                    "detail": "fake load; guard cap: policy0 not capped"}]
         extra = {"load": {"per_zone": [{"zone": "thermal_zone0", "type": "cpu0-0-top-thermal",
-                                        "max_mc": 45000}]}}
+                                        "max_mc": 45000}],
+                          "minutes": args.minutes, "abort_c": args.abort_c, "max_c": 45.0,
+                          "max_zone": "thermal_zone0 cpu0-0-top-thermal", "stopped": "completed"}}
     else:
         results = [{"id": cid, "title": cid, "status": os.environ.get("FZ_FAKE_" + cid.upper().replace("-", "_"), "pass"),
                     "detail": "fake"}
@@ -371,6 +377,71 @@ class BootWrappers(unittest.TestCase):
         results.append({"id": "ac", "status": "fail", "source": "fz-accept-stage1"})
         self.assertTrue(BOOT1.load_allowed(results))
 
+    def test_05_load_defaults_to_45_minutes_95_c_and_its_own_report(self):
+        proc = self.run_wrapper(BIN / "fz-05-load", ["--report-dir", str(self.out)])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        calls = self.marker.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(calls), 2, calls)
+        self.assertTrue(calls[0].startswith("powercheck --ac --thermal "), calls[0])
+        self.assertIn("--expect-kernel-backstop", calls[0])
+        self.assertIn("--load --minutes 45.0 --abort-c 95.0", calls[1])
+        body = self.report("fz-05-load")
+        self.assertEqual(body["tool"], "fz-05-load")
+        self.assertEqual(body["boot_entry"], "B5-load")
+        self.assertEqual([r for r in body["results"] if r["id"] == "load"][0]["status"], "pass")
+        self.assertEqual(body["load"]["max_zone"], "thermal_zone0 cpu0-0-top-thermal")
+        self.assertIn("B5-load PASS", proc.stdout)
+        self.assertIn("45 min, max 45.0 C at thermal_zone0 cpu0-0-top-thermal, "
+                      "guard cap: policy0 not capped", proc.stdout)
+        self.assertEqual(list(self.out.glob("fz-04-boot1-*")), [])  # never overwrites a B1-load report
+
+    def test_05_load_clamps_the_abort_temperature_to_95_c(self):
+        proc = self.run_wrapper(BIN / "fz-05-load",
+                                ["--abort-c", "100", "--report-dir", str(self.out)])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("clamped to 95.0 C", proc.stdout)
+        self.assertIn("--abort-c 95.0", self.marker.read_text(encoding="utf-8").splitlines()[-1])
+
+    def test_05_load_minutes_are_limited_to_the_gate_range(self):
+        for minutes in ("0.5", "0", "61"):
+            proc = self.run_wrapper(BIN / "fz-05-load",
+                                    ["--minutes", minutes, "--report-dir", str(self.out)])
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            self.assertIn("between 1 and 60", proc.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_05_load_fails_without_an_online_charger(self):
+        proc = self.run_wrapper(BIN / "fz-05-load", ["--report-dir", str(self.out)], FZ_FAKE_AC="info")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertNotIn("--load", self.marker.read_text(encoding="utf-8"))
+        body = self.report("fz-05-load")
+        load = [r for r in body["results"] if r["id"] == "load"][0]
+        self.assertEqual(load["status"], "fail")
+        self.assertIn("charger", load["detail"])
+        self.assertEqual(body["verdict"], "FAIL")
+        self.assertIn("B5-load FAIL", proc.stdout)
+        self.assertIn("no charger is online", proc.stdout)
+
+    def test_05_load_refuses_inside_the_desktop(self):
+        proc = self.run_wrapper(BIN / "fz-05-load", ["--report-dir", str(self.out)],
+                                FZ_DIAG_DESKTOP_STOP="1")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertNotIn("--load", self.marker.read_text(encoding="utf-8"))
+        load = [r for r in self.report("fz-05-load")["results"] if r["id"] == "load"][0]
+        self.assertEqual(load["status"], "fail")
+        self.assertIn("not started", load["detail"])
+        self.assertIn("80 C", load["detail"])
+        self.assertIn("B5-load FAIL", proc.stdout)
+
+    def test_05_load_precheck_needs_the_powercheck_sources(self):
+        results = [{"id": "ac", "status": "pass", "source": "fz-accept"},
+                   {"id": "thermal", "status": "pass", "source": "fz-powercheck"}]
+        self.assertIn("charger", LOAD05.precheck_problem(results))
+        results.append({"id": "ac", "status": "pass", "source": "fz-powercheck"})
+        self.assertIsNone(LOAD05.precheck_problem(results))
+        results[1]["status"] = "fail"
+        self.assertIn("thermal", LOAD05.precheck_problem(results))
+
     def test_boot2_runs_stage2_and_asks_brightness_restore(self):
         proc = self.run_wrapper(BIN / "fz-04-boot2", ["--no-prompts", "--report-dir", str(self.out)])
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
@@ -437,6 +508,24 @@ class BootWrappers(unittest.TestCase):
         usb = [r for r in self.report("fz-04-recovery")["results"] if r["id"] == "recovery-usb"][0]
         self.assertEqual(usb["status"], "fail")
         self.assertIn("nothing is mounted", usb["detail"])
+
+
+class LoadGate05Wiring(unittest.TestCase):
+    def test_the_image_installs_the_gate_with_mode_755(self):
+        build = (ROOT / "builder/public-image/build-root.sh").read_text()
+        install = next(line for line in build.splitlines() if line.startswith("for f in "))
+        modes = next(line for line in build.splitlines() if line.lstrip().startswith("mode=644; case"))
+        self.assertIn(" usr/local/bin/fz-05-load ", install)
+        self.assertRegex(modes, r"usr/local/bin/fz-05-load[|)]")
+        self.assertTrue((BIN / "fz-05-load").is_file())
+
+    def test_fz_help_lists_the_gate(self):
+        self.assertIn("have fz-05-load ", (BIN / "fz-help").read_text())
+
+    def test_04_all_keeps_its_abort_100_thermal_guard_test(self):
+        all_tool = (BIN / "fz-04-all").read_text(encoding="utf-8")
+        self.assertIn("DEFAULT_ABORT_C = 100.0", all_tool)
+        self.assertNotIn("fz-05-load", all_tool)
 
 
 if __name__ == "__main__":
