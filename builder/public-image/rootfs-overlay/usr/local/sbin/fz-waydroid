@@ -13,9 +13,18 @@
 #                            --ram it stays in memory instead), starts the container service and runs `waydroid init`, which
 #                            DOWNLOADS the Android system image (about 1 GB) from the Waydroid project's servers.
 #                            It refuses to init with less than 4 GB free on the persistent partition.
+#   sudo fz-waydroid lifecycle --before|--after --apks DIR [--state FILE] [--report FILE]
+#                            app-lifecycle check for the 0.5 Android row. --before needs initialised images, starts the
+#                            session if needed, installs each APK listed in DIR/apps.tsv (package, apk file, optional
+#                            sha256; or repeat --app PKG=FILE[=SHA]), launches it, writes a marker in the app's data dir
+#                            when that is possible without hacks (otherwise records the install time in the state file),
+#                            checks DNS/HTTPS inside Android and that the ABI is arm64-only, then saves the state.
+#                            --after re-checks install, launch, marker/state and network after a restart and prints one
+#                            RESULT line. It downloads nothing and claims no Google/GApps support.
 # The Android image is not part of FroodzOS and is never uploaded anywhere by this script. Everything is logged to /run/fz-waydroid.log.
-# Test hooks (used by tests/test_fz_waydroid.py): FZ_WAYDROID_PATH, FZ_WAYDROID_PROC, FZ_WAYDROID_SYSFS,
-# FZ_WAYDROID_MODDIR, FZ_WAYDROID_DIR, FZ_WAYDROID_CONFIG, FZ_WAYDROID_RUNUSER and FZ_PERSIST_MNT.
+# Test hooks (used by tests/test_fz_waydroid*.py): FZ_WAYDROID_PATH, FZ_WAYDROID_PROC, FZ_WAYDROID_SYSFS,
+# FZ_WAYDROID_MODDIR, FZ_WAYDROID_DIR, FZ_WAYDROID_CONFIG, FZ_WAYDROID_RUNUSER, FZ_PERSIST_MNT,
+# FZ_WAYDROID_STATE and FZ_WAYDROID_SESSION_WAIT.
 export PATH=${FZ_WAYDROID_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin}
 LOG=${FZ_WAYDROID_LOG:-/run/fz-waydroid.log}
 P=${FZ_PERSIST_MNT:-/run/fz-persist}
@@ -42,6 +51,31 @@ set -- "${POS[@]}"
 free_bytes() { local b; b=$(df -B1 --output=avail "$1" 2>/dev/null | tail -n 1 | tr -d ' '); case "$b" in ''|*[!0-9]*) b=$(df -B1 "$1" 2>/dev/null | awk 'NR==2 {print $4}');; esac; case "$b" in ''|*[!0-9]*) echo "";; *) echo "$b";; esac; }
 gib() { awk -v b="${1:-0}" 'BEGIN {printf "%.1f", b/1073741824}'; }
 config_text() { local t; case "$1" in *.gz) t=$(zcat "$1" 2>/dev/null) || return 1;; *) t=$(cat "$1" 2>/dev/null) || return 1;; esac; printf '%s\n' "$t"; }
+
+# One report writer shared by selftest and lifecycle: it refuses a symlink, a non-regular file or a non-empty
+# file that belongs to another writer, writes beside the target and renames over it, so an interrupted run
+# leaves the previous report intact. $1 file, $2 required first-line prefix, $3 report name in the message.
+REPORT_TMP=
+report_cleanup() { [ -z "$REPORT_TMP" ] || rm -f -- "$REPORT_TMP"; }
+report_open() {
+  [ -n "$1" ] || return 0
+  if [ -L "$1" ]; then echo "fz-waydroid: refusing report file $1: it is a symlink" >&2; return 2; fi
+  if [ -e "$1" ]; then
+    [ -f "$1" ] || { echo "fz-waydroid: refusing report file $1: not a regular file" >&2; return 2; }
+    if [ -s "$1" ]; then
+      local first; first=$(sed -n '1p' "$1" 2>/dev/null)
+      case "$first" in "$2"*) ;; *) echo "fz-waydroid: refusing report file $1: first line is not an fz-waydroid $3 report" >&2; return 2;; esac
+    fi
+  fi
+  REPORT_TMP=$(mktemp -- "$1.XXXXXX" 2>/dev/null) && exec 3>"$REPORT_TMP" || { echo "fz-waydroid: cannot write report file: $1" >&2; REPORT_TMP=; return 2; }
+  trap report_cleanup EXIT
+}
+report_finish() {
+  [ -n "$REPORT_TMP" ] || return 0
+  exec 3>&-
+  chmod 644 -- "$REPORT_TMP" && mv -fT -- "$REPORT_TMP" "$1" || { echo "fz-waydroid: cannot write report file: $1" >&2; REPORT_TMP=; return 2; }
+  REPORT_TMP=
+}
 
 check() {
   local bad=()
@@ -88,21 +122,9 @@ init() {
 
 selftest() {
   [ $# -eq 0 ] || { echo "fz-waydroid: usage: fz-waydroid selftest [--report FILE]" >&2; return 2; }
-  local bad=0 warn=0 first tmp=
-  if [ -n "$REPORT" ]; then
-    if [ -L "$REPORT" ]; then echo "fz-waydroid: refusing report file $REPORT: it is a symlink" >&2; return 2; fi
-    if [ -e "$REPORT" ]; then
-      [ -f "$REPORT" ] || { echo "fz-waydroid: refusing report file $REPORT: not a regular file" >&2; return 2; }
-      if [ -s "$REPORT" ]; then
-        first=$(sed -n '1p' "$REPORT" 2>/dev/null)
-        case "$first" in "fz-waydroid selftest:"*) ;; *) echo "fz-waydroid: refusing report file $REPORT: first line is not an fz-waydroid selftest report" >&2; return 2;; esac
-      fi
-    fi
-    # written beside the report and renamed over it, so a link swapped in meanwhile is replaced, never followed
-    tmp=$(mktemp -- "$REPORT.XXXXXX" 2>/dev/null) && exec 3>"$tmp" || { echo "fz-waydroid: cannot write report file: $REPORT" >&2; return 2; }
-    trap 'rm -f -- "$tmp"' EXIT
-  fi
-  line() { local s="fz-waydroid selftest: $*"; printf '%s\n' "$s"; [ -z "$tmp" ] || printf '%s\n' "$s" >&3; }
+  local bad=0 warn=0
+  report_open "$REPORT" "fz-waydroid selftest:" "selftest" || return 2
+  line() { local s="fz-waydroid selftest: $*"; printf '%s\n' "$s"; [ -z "$REPORT_TMP" ] || printf '%s\n' "$s" >&3; }
   line "read-only preflight; nothing is downloaded, initialised, started or changed"
 
   local page; page=$(getconf PAGESIZE 2>/dev/null)
@@ -197,10 +219,7 @@ selftest() {
   if [ "$bad" -gt 0 ]; then line "RESULT: BLOCKED ($bad blocker(s))"; rc=1
   elif [ "$warn" -gt 0 ]; then line "RESULT: READY ($warn warning(s))"
   else line "RESULT: READY"; fi
-  if [ -n "$tmp" ]; then
-    exec 3>&-
-    chmod 644 -- "$tmp" && mv -fT -- "$tmp" "$REPORT" || { echo "fz-waydroid: cannot write report file: $REPORT" >&2; return 2; }
-  fi
+  report_finish "$REPORT" || return 2
   return $rc
 }
 
@@ -215,10 +234,329 @@ report() {
   dmesg 2>/dev/null | grep -iE 'libprocessgroup|binder_linux.*(fail|err)|waydroid0' | tail -n 12 | cut -c1-200 | sed 's/^/  /' | tee -a "$LOG" >(logger -t fz-waydroid)
 }
 
+# ---- lifecycle: app install/launch/data check for the 0.5 Android row ----
+# The table comes from <apks>/apps.tsv (package, apk file, optional sha256; '#' comments) or repeated
+# --app PKG=FILE[=SHA]. Nothing is downloaded, and only the apps in the table are touched.
+LC_FAIL=0; LC_WARN=0; LC_ABI=; L_DNS=; L_HTTPS=; L_HTTPS_WHY=; LC_LAUNCH_WHY=
+LC_PKG=(); LC_FILE=(); LC_SHA=(); LC_MODE=(); LC_TOKEN=(); LC_WHEN=()
+lc_line() { local s="fz-waydroid lifecycle: $*"; printf '%s\n' "$s"; [ -z "$REPORT_TMP" ] || printf '%s\n' "$s" >&3; }
+lc_usage() { echo "fz-waydroid: usage: fz-waydroid lifecycle --before|--after --apks DIR [--state FILE] [--report FILE] [--app PKG=FILE[=SHA] ...]" >&2; }
+lc_valid_pkg() { case "$1" in ''|.|..) return 1;; esac; case "$1" in *[!A-Za-z0-9_.]*) return 1;; esac; case "$1" in *..*) return 1;; esac; return 0; }
+lc_valid_file() { case "$1" in ''|.|..|*/*) return 1;; esac; return 0; }
+lc_valid_hash() { [ ${#1} -eq 64 ] || return 1; case "$1" in *[!0-9A-Fa-f]*) return 1;; esac; return 0; }
+lc_google_pkg() { case "$1" in com.google|com.google.*|com.android.vending) return 0;; esac; return 1; }
+lc_add_app() { LC_PKG+=("$1"); LC_FILE+=("$2"); LC_SHA+=("$3"); LC_MODE+=(""); LC_TOKEN+=(""); LC_WHEN+=(""); }
+lc_run() { local t=$1; shift; if command -v timeout >/dev/null 2>&1; then timeout "$t" waydroid "$@"; else waydroid "$@"; fi; }
+
+lc_read_manifest() {
+  local mf="$1/apps.tsv" raw trim pkg apk sha extra n=0
+  [ -f "$mf" ] || { echo "fz-waydroid: app table not found: $mf (columns: package, apk file, optional sha256; or use --app)" >&2; return 2; }
+  while IFS= read -r raw || [ -n "$raw" ]; do
+    raw=${raw%$'\r'}
+    trim=${raw#"${raw%%[![:space:]]*}"}
+    case "$trim" in ''|'#'*) continue;; esac
+    IFS=$' \t' read -r pkg apk sha extra <<< "$trim"
+    [ -z "$extra" ] || { echo "fz-waydroid: app table line has more than 3 fields: $trim" >&2; return 2; }
+    lc_valid_pkg "$pkg" && lc_valid_file "$apk" || { echo "fz-waydroid: bad package or apk name in app table: $trim" >&2; return 2; }
+    if [ -n "$sha" ]; then lc_valid_hash "$sha" || { echo "fz-waydroid: pinned sha256 is not 64 hex digits: $trim" >&2; return 2; }; fi
+    lc_add_app "$pkg" "$apk" "$sha"; n=$((n+1))
+  done < "$mf"
+  [ "$n" -gt 0 ] || { echo "fz-waydroid: the app table is empty: $mf" >&2; return 2; }
+}
+
+lc_add_spec() {
+  local spec=$1 pkg rest apk sha
+  pkg=${spec%%=*}
+  [ "$pkg" != "$spec" ] || return 1
+  rest=${spec#*=}; apk=${rest%%=*}; sha=
+  case "$rest" in *=*) sha=${rest#*=};; esac
+  lc_valid_pkg "$pkg" && lc_valid_file "$apk" || return 1
+  [ -z "$sha" ] || lc_valid_hash "$sha" || return 1
+  lc_add_app "$pkg" "$apk" "$sha"
+}
+
+lc_desktop_user() { getent passwd 2>/dev/null | awk -F: '$3>=1000 && $3<60000 && $7 !~ /nologin|false/ {print $1; exit}'; }
+
+# App install talks to the desktop user's session bus; the shell commands (pm, monkey, getprop, marker,
+# probes) go through the container service/lxc-attach and need root. `waydroid status` reads the system
+# container service, so it can stay root.
+lc_run_user() {
+  local t=$1 u uid out rc; shift
+  u=$(lc_desktop_user); uid=$(id -u "$u" 2>/dev/null)
+  if [ -n "$u" ] && [ -n "$uid" ] && command -v runuser >/dev/null 2>&1; then
+    local -a args=(runuser -u "$u" -- env "XDG_RUNTIME_DIR=$RUNUSER/$uid")
+    [ -S "$RUNUSER/$uid/bus" ] && args+=("DBUS_SESSION_BUS_ADDRESS=unix:path=$RUNUSER/$uid/bus")
+    args+=(waydroid "$@")
+    if command -v timeout >/dev/null 2>&1; then out=$(timeout "$t" "${args[@]}" 2>&1); rc=$?; else out=$("${args[@]}" 2>&1); rc=$?; fi
+    case "$out" in *"does not exist"*|*"not allowed to"*) lc_run "$t" "$@"; return $?;; esac
+    [ -z "$out" ] || printf '%s\n' "$out"
+    return $rc
+  fi
+  lc_run "$t" "$@"
+}
+lc_session_running() { lc_run 20 status 2>/dev/null | grep -Eq 'Session:[[:space:]]*RUNNING'; }
+
+lc_start_session() {
+  local u uid n i=0 fallback=0
+  if command -v systemctl >/dev/null 2>&1; then systemctl start waydroid-container >>"$LOG" 2>&1; fi
+  u=$(lc_desktop_user); uid=$(id -u "$u" 2>/dev/null)
+  if [ -n "$u" ] && [ -n "$uid" ] && command -v runuser >/dev/null 2>&1; then
+    local -a args=(runuser -u "$u" -- env "XDG_RUNTIME_DIR=$RUNUSER/$uid")
+    [ -S "$RUNUSER/$uid/bus" ] && args+=("DBUS_SESSION_BUS_ADDRESS=unix:path=$RUNUSER/$uid/bus")
+    args+=(waydroid session start)
+    "${args[@]}" </dev/null >>"$LOG" 2>&1 3>&- &
+  elif [ -n "$u" ] && [ -n "$uid" ] && command -v su >/dev/null 2>&1; then
+    su -s /bin/sh "$u" -c "XDG_RUNTIME_DIR='$RUNUSER/$uid' waydroid session start" </dev/null >>"$LOG" 2>&1 3>&- &
+  else
+    waydroid session start </dev/null >>"$LOG" 2>&1 3>&- &
+    fallback=1
+  fi
+  n=${FZ_WAYDROID_SESSION_WAIT:-20}
+  while :; do
+    lc_session_running && return 0
+    if [ "$fallback" -eq 0 ] && [ "$i" -ge 2 ]; then
+      fallback=1
+      waydroid session start </dev/null >>"$LOG" 2>&1 3>&- &
+    fi
+    [ "$i" -lt "$n" ] || return 1
+    sleep 1; i=$((i+1))
+  done
+}
+
+lc_abi_read() {
+  local v
+  v=$(lc_run 30 shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r' | sed '/^[[:space:]]*$/d' | head -n 1)
+  [ -n "$v" ] || v=$(lc_run 30 shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r' | sed '/^[[:space:]]*$/d' | head -n 1)
+  printf '%s' "$v"
+}
+lc_abi_ok() {
+  case "$1" in ''|*x86*|*armeabi*|*mips*) return 1;; esac
+  case "$1" in *arm64-v8a*) return 0;; esac
+  return 1
+}
+
+lc_https_probe() {
+  local out rc
+  out=$(lc_run 60 shell "$@" -q -O /dev/null https://f-droid.org/ 2>&1); rc=$?
+  [ "$rc" -eq 0 ] && return 0
+  case "$out" in *"No such file"*|*"not found"*|*inaccessible*) return 2;; esac
+  L_HTTPS_WHY=$(printf '%s\n' "$out" | tail -n 1 | cut -c1-140)
+  return 1
+}
+lc_network() {
+  local rc probe
+  L_DNS=; L_HTTPS=missing; L_HTTPS_WHY=
+  if lc_run 30 shell ping -c 1 -W 5 f-droid.org >/dev/null 2>&1; then
+    L_DNS=ok; lc_line "DNS inside Android: f-droid.org resolves and answers ping [ok]"
+  else
+    L_DNS=fail; lc_line "DNS inside Android: ping f-droid.org failed [FAIL]"; LC_FAIL=$((LC_FAIL+1))
+  fi
+  for probe in wget "toybox wget" "busybox wget"; do
+    lc_https_probe $probe; rc=$?
+    if [ "$rc" -eq 0 ]; then L_HTTPS=ok; break; fi
+    if [ "$rc" -eq 1 ]; then L_HTTPS=fail; break; fi
+  done
+  case "$L_HTTPS" in
+    ok) lc_line "HTTPS inside Android: https://f-droid.org/ fetched [ok]" ;;
+    fail) lc_line "HTTPS inside Android: https://f-droid.org/ failed (${L_HTTPS_WHY:-unknown error}) [FAIL]"; LC_FAIL=$((LC_FAIL+1)) ;;
+    *) lc_line "HTTPS inside Android: not verified (no wget in the Android image; install one or check by hand) [info]" ;;
+  esac
+}
+
+lc_launch() {
+  local pkg=$1 out rc
+  LC_LAUNCH_WHY=
+  out=$(lc_run 120 shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 2>&1); rc=$?
+  case "$out" in *"No activities found"*|*"monkey aborted"*|*"Activity not found"*) LC_LAUNCH_WHY="no launcher activity"; return 1;; esac
+  [ "$rc" -eq 0 ] || { LC_LAUNCH_WHY="exit $rc: $(printf '%s\n' "$out" | tail -n 1 | cut -c1-140)"; return 1; }
+  return 0
+}
+
+lc_marker_write() { # $1 package, $2 table index; sets LC_TOKEN[i] and LC_MARKER_MODE
+  local pkg=$1 idx=$2 dir marker token mode=state
+  dir="/data/data/$pkg"
+  token=$(cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -d ' \r\n')
+  [ -n "$token" ] || token="$(date -u +%Y%m%dT%H%M%SZ 2>/dev/null)-$$"
+  LC_TOKEN[$idx]=$token
+  if lc_run 30 shell ls -d "$dir" >/dev/null 2>&1; then
+    marker="$dir/.fz-lifecycle-$token"
+    if lc_run 30 shell touch "$marker" >/dev/null 2>&1 && lc_run 60 shell ls -a "$dir" 2>/dev/null | tr -d '\r' | grep -Fxq ".fz-lifecycle-$token"; then
+      mode=marker
+    fi
+  fi
+  LC_MARKER_MODE=$mode
+}
+
+lc_write_state() {
+  local tmp i
+  tmp=$(mktemp -- "$STATE.XXXXXX" 2>/dev/null) || return 1
+  {
+    printf '# fz-waydroid lifecycle state v1\n'
+    printf 'phase\tbefore\n'
+    printf 'when\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
+    printf 'abi\t%s\n' "$LC_ABI"
+    printf 'dns\t%s\n' "$L_DNS"
+    printf 'https\t%s\n' "$L_HTTPS"
+    for i in "${!LC_PKG[@]}"; do
+      printf 'app\t%s\t%s\t%s\t%s\t%s\t%s\n' "${LC_PKG[$i]}" "${LC_FILE[$i]}" "${LC_SHA[$i]:--}" "${LC_MODE[$i]:-skip}" "${LC_TOKEN[$i]:--}" "${LC_WHEN[$i]:--}"
+    done
+  } > "$tmp" || { rm -f -- "$tmp"; return 1; }
+  chmod 644 -- "$tmp" && mv -fT -- "$tmp" "$STATE" || { rm -f -- "$tmp"; return 1; }
+}
+
+lc_before() {
+  local apks=$1 i pkg apk sha path want got now verified=0
+  lc_line "before restart; APK folder $apks; nothing is downloaded"
+  if ! command -v waydroid >/dev/null 2>&1; then lc_line "waydroid: MISSING from PATH [FAIL]"; LC_FAIL=$((LC_FAIL+1)); fi
+  if [ -s "$W/images/system.img" ] && [ -s "$W/images/vendor.img" ]; then
+    lc_line "images: initialised in $W/images [ok]"
+  else
+    lc_line "images: not initialised ($W/images/system.img or vendor.img missing) [FAIL]: run 'sudo fz-waydroid init' first and let Android boot once"; LC_FAIL=$((LC_FAIL+1))
+  fi
+  [ "$LC_FAIL" -eq 0 ] || { lc_line "RESULT: FAIL ($LC_FAIL problem(s); nothing was installed)"; return 1; }
+
+  if lc_session_running; then lc_line "session: already RUNNING [ok]"
+  elif lc_start_session; then lc_line "session: started [ok]"
+  else lc_line "session: could not be started (see $LOG) [FAIL]"; lc_line "RESULT: FAIL (1 problem(s); nothing was installed)"; return 1
+  fi
+  LC_ABI=$(lc_abi_read)
+  if lc_abi_ok "$LC_ABI"; then lc_line "ABI: $LC_ABI (arm64 only) [ok]"
+  else lc_line "ABI: ${LC_ABI:-unreadable}; need arm64-v8a with no 32-bit ABI [FAIL]"; LC_FAIL=$((LC_FAIL+1)); fi
+  lc_network
+
+  for i in "${!LC_PKG[@]}"; do
+    pkg=${LC_PKG[$i]}; apk=${LC_FILE[$i]}; sha=${LC_SHA[$i]}; path="$apks/$apk"
+    if [ ! -f "$path" ]; then lc_line "app $pkg: $apk is missing in $apks [info: skipped]"; LC_MODE[$i]=skip; continue; fi
+    if [ -n "$sha" ]; then
+      if ! command -v sha256sum >/dev/null 2>&1; then lc_line "app $pkg: sha256sum is missing, pinned hash cannot be checked [FAIL]"; LC_MODE[$i]=fail; LC_FAIL=$((LC_FAIL+1)); continue; fi
+      got=$(sha256sum -- "$path" 2>/dev/null | awk '{print $1}')
+      want=$(printf '%s' "$sha" | tr 'A-F' 'a-f')
+      if [ "$got" != "$want" ]; then lc_line "app $pkg: sha256 mismatch for $apk (pinned $want, got ${got:-unreadable}) [FAIL]"; LC_MODE[$i]=fail; LC_FAIL=$((LC_FAIL+1)); continue; fi
+    fi
+    if ! lc_run_user 600 app install "$path" >/dev/null 2>&1; then
+      lc_line "app $pkg: install of $apk failed [FAIL]"; LC_MODE[$i]=fail; LC_FAIL=$((LC_FAIL+1)); continue
+    fi
+    if ! lc_run 60 shell pm list packages "$pkg" 2>/dev/null | tr -d '\r' | grep -qx "package:$pkg"; then
+      lc_line "app $pkg: installed but not listed by pm [FAIL]"; LC_MODE[$i]=fail; LC_FAIL=$((LC_FAIL+1)); continue
+    fi
+    if ! lc_launch "$pkg"; then
+      lc_line "app $pkg: installed but launch failed ($LC_LAUNCH_WHY) [FAIL]"; LC_MODE[$i]=fail; LC_FAIL=$((LC_FAIL+1)); continue
+    fi
+    now=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null); [ -n "$now" ] || now=unknown
+    LC_WHEN[$i]=$now
+    lc_marker_write "$pkg" "$i"
+    LC_MODE[$i]=$LC_MARKER_MODE
+    verified=$((verified+1))
+    if [ "${LC_MODE[$i]}" = marker ]; then
+      lc_line "app $pkg: installed, launched, marker in /data/data/$pkg [ok]"
+    else
+      lc_line "app $pkg: installed, launched; marker not feasible, state file only (app data not proven) [info]"
+    fi
+  done
+
+  if mountpoint -q "$W" 2>/dev/null; then lc_line "persistence: $W is a mount point; state can survive a restart [ok]"
+  else lc_line "persistence: $W is not a mount point; state and app data will not survive a restart unless fz_persist=1 [warn]"; LC_WARN=$((LC_WARN+1)); fi
+  if lc_write_state; then lc_line "state: saved to $STATE [ok]"
+  else lc_line "state: cannot write $STATE [FAIL]"; LC_FAIL=$((LC_FAIL+1)); fi
+
+  if [ "$LC_FAIL" -gt 0 ]; then lc_line "RESULT: FAIL ($LC_FAIL problem(s); see lines above)"; return 1; fi
+  if [ "$verified" -eq 0 ]; then lc_line "RESULT: INCOMPLETE (no app was installed; nothing to check after a restart)"; return 1; fi
+  if [ "$L_HTTPS" != ok ]; then lc_line "RESULT: INCOMPLETE (HTTPS was not verified inside Android)"; return 1; fi
+  lc_line "RESULT: PREPARED ($verified app(s); DNS ok; HTTPS ok; ABI $LC_ABI; $([ "$LC_WARN" -gt 0 ] && printf '%s warning(s); ' "$LC_WARN")state $STATE)"
+  return 0
+}
+
+lc_after() {
+  local apks=$1 i pkg line mode token data verified=0 stateonly=0 state_phase
+  lc_line "after restart; APK folder $apks; state $STATE"
+  if [ ! -r "$STATE" ]; then lc_line "state: no readable state file at $STATE; run 'lifecycle --before' before the restart [FAIL]"; lc_line "RESULT: FAIL (1 problem(s))"; return 1; fi
+  state_phase=$(awk -F '\t' '$1=="phase"{print $2; exit}' "$STATE" 2>/dev/null)
+  if [ "$state_phase" != before ]; then lc_line "state: $STATE is not a --before state file [FAIL]"; lc_line "RESULT: FAIL (1 problem(s))"; return 1; fi
+  if ! command -v waydroid >/dev/null 2>&1; then lc_line "waydroid: MISSING from PATH [FAIL]"; lc_line "RESULT: FAIL (1 problem(s))"; return 1; fi
+  if lc_session_running; then lc_line "session: RUNNING [ok]"
+  elif lc_start_session; then lc_line "session: started [ok]"
+  else lc_line "session: could not be started (see $LOG) [FAIL]"; lc_line "RESULT: FAIL (1 problem(s))"; return 1
+  fi
+  LC_ABI=$(lc_abi_read)
+  if lc_abi_ok "$LC_ABI"; then lc_line "ABI: $LC_ABI (arm64 only) [ok]"
+  else lc_line "ABI: ${LC_ABI:-unreadable}; need arm64-v8a with no 32-bit ABI [FAIL]"; LC_FAIL=$((LC_FAIL+1)); fi
+  lc_network
+
+  for i in "${!LC_PKG[@]}"; do
+    pkg=${LC_PKG[$i]}
+    line=$(awk -F '\t' -v p="$pkg" '$1=="app" && $2==p {print $5 "\t" $6; exit}' "$STATE" 2>/dev/null)
+    mode=${line%%$'\t'*}; token=${line#*$'\t'}
+    [ "$line" = "$mode" ] && token=
+    case "$mode" in
+      skip) lc_line "app $pkg: skipped in --before (APK was missing); nothing to verify [info]"; continue ;;
+      fail) lc_line "app $pkg: failed in --before [FAIL]"; LC_FAIL=$((LC_FAIL+1)); continue ;;
+      marker|state) ;;
+      *) lc_line "app $pkg: no usable record in $STATE [FAIL]"; LC_FAIL=$((LC_FAIL+1)); continue ;;
+    esac
+    if ! lc_run 60 shell pm list packages "$pkg" 2>/dev/null | tr -d '\r' | grep -qx "package:$pkg"; then
+      lc_line "app $pkg: no longer installed [FAIL]"; LC_FAIL=$((LC_FAIL+1)); continue
+    fi
+    if [ "$mode" = marker ]; then
+      if ! lc_run 60 shell ls -a "/data/data/$pkg" 2>/dev/null | tr -d '\r' | grep -Fxq ".fz-lifecycle-$token"; then
+        lc_line "app $pkg: still installed, but its marker did not survive (app data lost) [FAIL]"; LC_FAIL=$((LC_FAIL+1)); continue
+      fi
+      data="marker survived"
+    else
+      data="state-only, app data not proven"; stateonly=$((stateonly+1))
+    fi
+    if ! lc_launch "$pkg"; then
+      lc_line "app $pkg: still installed but launch failed ($LC_LAUNCH_WHY) [FAIL]"; LC_FAIL=$((LC_FAIL+1)); continue
+    fi
+    verified=$((verified+1))
+    lc_line "app $pkg: still installed, launched, $data [ok]"
+  done
+
+  if [ "$LC_FAIL" -gt 0 ]; then lc_line "RESULT: FAIL ($LC_FAIL problem(s); see lines above)"; return 1; fi
+  if [ "$verified" -eq 0 ]; then lc_line "RESULT: INCOMPLETE (no app was verified after the restart)"; return 1; fi
+  if [ "$L_HTTPS" != ok ]; then lc_line "RESULT: INCOMPLETE ($verified app(s) verified, but HTTPS was not checked inside Android)"; return 1; fi
+  lc_line "RESULT: PASS ($verified app(s) installed and launched after a restart; $([ "$stateonly" -gt 0 ] && printf '%s state-only (app data not proven); ' "$stateonly")DNS ok; HTTPS ok; ABI $LC_ABI)"
+  return 0
+}
+
+lifecycle() {
+  local phase= apks= state= spec pkg
+  local -a specs=()
+  LC_FAIL=0; LC_WARN=0; LC_PKG=(); LC_FILE=(); LC_SHA=(); LC_MODE=(); LC_TOKEN=(); LC_WHEN=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --before|--after) [ -z "$phase" ] || { echo "fz-waydroid: give exactly one of --before and --after" >&2; return 2; }; phase=${1#--} ;;
+      --apks) [ $# -ge 2 ] && [ -n "$2" ] || { echo "fz-waydroid: --apks needs a directory" >&2; return 2; }; apks=$2; shift ;;
+      --apks=*) apks=${1#--apks=}; [ -n "$apks" ] || { echo "fz-waydroid: --apks needs a directory" >&2; return 2; } ;;
+      --state) [ $# -ge 2 ] && [ -n "$2" ] || { echo "fz-waydroid: --state needs a file" >&2; return 2; }; state=$2; shift ;;
+      --state=*) state=${1#--state=}; [ -n "$state" ] || { echo "fz-waydroid: --state needs a file" >&2; return 2; } ;;
+      --app) [ $# -ge 2 ] || { lc_usage; return 2; }; spec=$2; shift; specs+=("$spec") ;;
+      --app=*) specs+=("${1#--app=}") ;;
+      *) lc_usage; return 2 ;;
+    esac
+    shift
+  done
+  [ -n "$phase" ] && [ -n "$apks" ] || { lc_usage; return 2; }
+  [ -d "$apks" ] || { echo "fz-waydroid: --apks is not a directory: $apks" >&2; return 2; }
+  if [ ${#specs[@]} -gt 0 ]; then
+    for spec in "${specs[@]}"; do lc_add_spec "$spec" || { echo "fz-waydroid: bad --app value: $spec (use PKG=FILE[=SHA256])" >&2; return 2; }; done
+  else
+    lc_read_manifest "$apks" || return 2
+  fi
+  for pkg in "${LC_PKG[@]}"; do
+    lc_google_pkg "$pkg" && { echo "fz-waydroid: $pkg is a Google app; not supported (no Google Play/GApps)" >&2; return 2; }
+  done
+  STATE=${state:-${FZ_WAYDROID_STATE:-$W/fz-lifecycle.state}}
+  if [ -L "$STATE" ]; then echo "fz-waydroid: refusing state file $STATE: it is a symlink" >&2; return 2; fi
+  report_open "$REPORT" "fz-waydroid lifecycle:" "lifecycle" || return 2
+  if [ "$phase" = before ]; then lc_before "$apks"; local rc=$?; report_finish "$REPORT" || return 2; return $rc; fi
+  lc_after "$apks"; local rc=$?; report_finish "$REPORT" || return 2; return $rc
+}
+
 case "$cmd" in
   selftest) selftest "$@"; exit $? ;;
   check) check ;;
   init) init ;;
   report) report ;;
-  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  lifecycle) lifecycle "$@"; exit $? ;;
+  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
