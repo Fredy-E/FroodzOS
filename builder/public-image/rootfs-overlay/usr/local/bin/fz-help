@@ -41,6 +41,7 @@ have fz-term-record "run an interactive shell under the terminal recorder when f
 have fz-thermal-guard "slow the CPU, then power off, if it stays too hot (used by its service; --status)"
 have fz-ui-capture "capture desktop, KWin, screenshot and Waydroid data when fz_record=full"
 have fz-waydroid "check or initialise Waydroid Android; keep its image on FROODZ_PERSIST"
+have fz-waydroid-ui "open the Waydroid full UI; it does nothing until fz-waydroid init has run"
 have fz-webapp "open a Microsoft 365 web app in its own Helium window"
 have fz-wine-run "run a Windows program in its own Wine sandbox; it never runs as root or without confirmation"
 cat <<'EOF'

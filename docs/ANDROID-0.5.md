@@ -52,6 +52,15 @@ the images live in `/var/lib/waydroid` (the `FROODZ_PERSIST` partition). The tes
 does not prove Android boots, an app installs or launches, network works, or data
 survives a reboot; those need the laptop.
 
+## Start only after init
+
+The container service, the Waydroid desktop entry and `fz-waydroid lifecycle` start nothing until
+`system.img` and `vendor.img` exist under `/var/lib/waydroid/images`. Before that the systemd unit
+is skipped, and the desktop entry, `report` and `lifecycle` print
+`run 'sudo fz-waydroid init' first` and exit 1 without starting a container or a session.
+`fz-waydroid init` is the one command that works before the images: it runs `waydroid init` first
+and starts the container only after that succeeds.
+
 ## App lifecycle check (0.5 Android row)
 
 The Android row needs F-Droid and one FOSS app to install, launch and keep data

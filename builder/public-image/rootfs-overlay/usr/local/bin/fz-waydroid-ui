@@ -1,0 +1,16 @@
+#!/bin/sh
+W=${FZ_WAYDROID_DIR:-/var/lib/waydroid}
+if ! command -v waydroid >/dev/null 2>&1; then
+  msg="Waydroid is not installed in this image."
+elif [ ! -s "$W/images/system.img" ] || [ ! -s "$W/images/vendor.img" ]; then
+  msg="Waydroid is not initialised. Run: sudo fz-waydroid init"
+else
+  exec waydroid show-full-ui "$@"
+fi
+echo "fz-waydroid-ui: $msg" >&2
+if command -v kdialog >/dev/null 2>&1; then
+  kdialog --error "$msg" >/dev/null 2>&1 || true
+elif command -v notify-send >/dev/null 2>&1; then
+  notify-send -u critical "Waydroid" "$msg" >/dev/null 2>&1 || true
+fi
+exit 1

@@ -1,0 +1,107 @@
+# FroodzOS 0.5 Raptor — ARM64 Beta (`0.5.0-beta.1`, Lenovo 83N3 only) — DRAFT
+
+> **Draft of 2026-12-11; nothing is built or released.** No 0.5 image, candidate, manifest,
+> checksums, signature, tag, emulator run or laptop evidence exists. 0.4 Viper is not released, so
+> the preconditions in [BETA-CRITERIA.md](BETA-CRITERIA.md) are not met and 0.5 stays an alpha even
+> if other rows pass. Do not publish this file as release notes before the owner has authorised the
+> release (`POLICY.md`, gate 6) and every beta gate has passed.
+
+**A beta target for one laptop only:** the Lenovo IdeaPad Slim 3 15Q8X10 (83N3, Snapdragon
+X1-26-100). The name Raptor is selected; the Beta label and `v0.5.0-beta.1` tag are targets, not
+results. No 0.5 build exists to boot on this or any other machine.
+
+> **Security warning expected to carry from 0.4: "keep files" trusts any drive labelled
+> `FROODZ_PERSIST`.** The "keep files" boot entry (and the option `fz_persist=1`) takes a partition
+> with that label from **any attached drive** and trusts what is on it. A fix is planned with the
+> basic security work for 0.9 to 1.0. This is a planned carry from the 0.4 draft; no 0.5 image
+> exists to test it.
+
+## What 0.5 proposes to change since 0.4
+
+The four items below are **merged into main**. None is in an image and none has run on the laptop.
+They are not 0.5 evidence.
+
+- **`fz-05-load`, the 45-minute load gate:** defaults to 45 minutes and an abort at 95 C, refuses
+  to start without an online charger or inside a desktop, and writes a `B5-load` report. It reuses
+  `fz-powercheck` and changes no thermal, cooling, cpufreq or power setting. Code merged; unit
+  tests only; no 45-minute load has run and no 0.5 image contains it.
+- **SumatraPDF 3.6.1 ARM64, the third pinned Windows app:** `fz-accept` pins the optional
+  `SumatraPDF-3.6.1-arm64-install.exe`, installs it with `-install -silent`, starts it with
+  `-list-printers -silent`, and checks survival after a restart. Code merged; unit tests only; no
+  0.5 run has installed it. Only the 7-Zip pair has older laptop evidence, on r43/r44 **test
+  images**.
+- **First-run help:** a KDE autostart entry shows `fz-help` once at the first Plasma login, guarded
+  by a per-user marker in the home folder (a RAM-only home shows it again after power-on). Code
+  merged; unit tests only; not run on a real desktop or in an image.
+- **`fz-waydroid lifecycle`:** a two-phase `--before`/`--after` check that an app installs,
+  launches, reaches DNS/HTTPS, is ARM64 and keeps its data across a restart. It downloads nothing
+  and refuses Google apps. Code merged; unit tests with a fake `waydroid` only; it has never run on
+  a real Waydroid install or on the laptop.
+
+The other 0.5 rows in [BETA-CRITERIA.md](BETA-CRITERIA.md) and
+[SUPPORT-MATRIX-0.5.md](SUPPORT-MATRIX-0.5.md) stay planned or carried. The 0.5 wrappers named by
+the plan (`fz-05-boot1`, `fz-05-boot2`, `fz-05-recovery`) do not exist.
+
+## What exists today
+
+| Item | State |
+|---|---|
+| 0.5 build recipe, image, manifest, checksums, signature, tag | None. No 0.5 build record, recipe, manifest, image or tag exists; there is no candidate. |
+| `fz-05-load` | Code merged in main with unit tests. Not in an image. Not run on the laptop; no 45-minute result. |
+| SumatraPDF pin | Code merged in `fz-accept` with unit tests. Not in an image. Not installed, started or survived on the laptop. |
+| First-run help | Code merged with unit tests. Not in an image. Not run at a desktop login. |
+| `fz-waydroid lifecycle` | Code merged with unit tests against a fake `waydroid`. Not in an image. Never run on a real Waydroid install or on the laptop. |
+| 0.4 Viper | Not released; its safety list is not closed. No 0.5 row can be inherited. |
+| 0.5 diagnostic wrappers | `fz-05-boot1`, `fz-05-boot2` and `fz-05-recovery` do not exist. |
+| Android today | An earlier image booted Android on the laptop (owner test, 2026-11-25, about 16 s, carried). F-Droid/app lifecycle, DNS/HTTPS and app-data persistence are untested. |
+
+## Test results
+
+### No 0.5 candidate
+
+No 0.5 candidate has run in the emulator or on the laptop. No B1, B2 or B3 report exists for 0.5.
+The four merged changes have unit tests only; emulator and builder results are never hardware
+evidence. The 0.4 decision to skip B1's human questions applies to 0.4 only and creates no 0.5
+evidence.
+
+### Not proven on hardware
+
+- The 45-minute load (`fz-05-load` is not in an image and has never run).
+- A SumatraPDF install, start and survival after a restart (no 0.5 run).
+- The first-run help window at a real desktop login.
+- The Android app lifecycle, DNS/HTTPS and app data across a restart.
+- 5 GHz, USB Ethernet when no adapter is supplied, a forced power-off during a one-time start and
+  a 30-60 minute load.
+- Every inherited 0.4 row. B1's human questions stay skipped for 0.4 (owner decision 2026-12-11);
+  the unproven 0.4 items stay unproven, and none of that is a 0.5 claim.
+
+### Release status
+
+No tag and no release. Nothing is built. 0.4 Viper is not released, so the beta preconditions fail.
+No B1-B3 evidence, rights closure, source offer, signed `SHA256SUMS`, release checks or owner
+authorisation exists. `v0.5.0-beta.1` is a target name only.
+
+## Supported, not supported, experimental
+
+The proposed scope is [SUPPORT-MATRIX-0.5.md](SUPPORT-MATRIX-0.5.md) (not accepted by the owner).
+The beta gates are [BETA-CRITERIA.md](BETA-CRITERIA.md) and the limits page is
+[KNOWN-LIMITATIONS-0.5.md](KNOWN-LIMITATIONS-0.5.md); neither is accepted. No 0.5 row is a claim
+today, and no 0.4 row is inherited because 0.4 is not released.
+
+The beta target still excludes GPU acceleration, external displays and USB-C DisplayPort, suspend
+and hibernation, fan control and a tachometer, an installer and in-place update, other boards, and
+security hardening (deferred to 0.9-1.0). Windows claims stay limited to the declared set; Android
+video, camera, media, Google Play and 32-bit apps stay out; 5 GHz and USB Ethernet are claimed only
+if tested, otherwise out. VLC ARM64, LibreOffice ARM64, other Windows programs, the Microsoft 365
+web apps and the Nix/Debian/COSMIC add-ons remain experimental.
+
+## Known problems to carry
+
+Expected to carry from the unreleased 0.4 draft, with no 0.5 re-test: passwordless root; the
+sandbox as containment, not a guarantee; the internal-disk guard as data safety, not a security
+boundary; no fan control or tachometer; no suspend or Wi-Fi after resume; no in-place update;
+unencrypted persistence; Secure Boot must be off; the left/right speaker swap; and touchpad
+gestures, microphone, headphone jack and Bluetooth pairing unproven.
+
+The full limitation list is [KNOWN-LIMITATIONS-0.5.md](KNOWN-LIMITATIONS-0.5.md). It is a draft and
+describes what a beta would have to state, not what has been established.
