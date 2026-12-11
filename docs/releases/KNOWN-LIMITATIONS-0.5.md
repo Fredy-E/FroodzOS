@@ -14,8 +14,8 @@ unqualified because 0.4 is not released.
 - **No fan control and no fan tachometer.** Linux does not drive the fan; the firmware fan curve
   remains in control. CPU/cpuss thermal zones have only a 115 C critical trip, no Linux passive
   trip and no cooling map. The userspace thermal guard and the 115 C critical trip are the
-  backstops. The running kernel has no forced power-off fallback; a 10 s delay needs `10000` and a
-  rebuild, which has not happened.
+  backstops. The 0.4 candidate c1 kernel has the 10 s emergency power-off delay (`10000` ms); a
+  forced power-off was not exercised. No 0.5 kernel exists.
 - **No fingerprint reader, sensors, Bluetooth audio or camera privacy switch.**
 
 ## Installation, updates and recovery
@@ -75,7 +75,8 @@ unqualified because 0.4 is not released.
   observed reason. 2.4 GHz, reconnect and a real download are carried from earlier laptop images.
 - **USB Ethernet is claimed only if the owner supplies an adapter.** Otherwise it is out, not a
   failure.
-- **The 30-60 minute all-core load has never run.** A load that reaches 95 C is a failed check.
+- **The 30-60 minute all-core load has never run.** The 45-minute gate (`fz-05-load`) is code only
+  (in main, unreleased) and has never run. A load that reaches 95 C is a failed check.
   The beta is not a beta if the load fails.
 - **Battery life and charge limiting are not characterised.**
 - **The left/right speaker swap remains on some boots.** `fz-swap-lr` swaps it back. Sound output
@@ -86,18 +87,23 @@ unqualified because 0.4 is not released.
 
 - **Touchpad gestures, volume keys and brightness persistence** are claims only if the 0.4 input
   work passes and 0.4 is released. Only pointer/click and brightness-key behaviour are carried from
-  earlier laptop evidence; gestures are unproven.
+  earlier laptop evidence; gestures are unproven. The 0.4 B1 human questions were skipped for 0.4
+  by owner decision (2026-12-11) and create no claim.
 - **The fallback touchpad entry is used only if the primary pad fails.** Not every menu entry is
   booted on every release.
 - **No guarantee that installed Windows programs appear in the menu** until the 0.5 menu work is
   merged and run on the laptop.
-- **No first-run help or data-loss warning is established yet.** They are planned.
+- **No first-run help has been seen on a desktop.** The autostart entry and helper are code only
+  (in main, unreleased) and unit-tested. The update/data-loss warning text exists in `fz-help`, but
+  no first-run screen has run on the laptop.
 
 ## Diagnostics and evidence
 
 - **One command per boot is the evidence model.** B1-B3 reports must name the board, the evidence
-  class and every check. The 0.5 wrappers named by the plan do not exist yet; the 0.4 wrappers are
-  in main, unreleased, and have not run on a candidate.
+  class and every check. The 0.5 boot wrappers (`fz-05-boot1`, `fz-05-boot2`, `fz-05-recovery`) do
+  not exist. `fz-05-load` is code only (in main, unreleased). The 0.4 wrappers are in main,
+  unreleased; `fz-04-boot1` and `fz-04-boot2` ran on candidate c1, and `fz-04-recovery` has not run
+  on the laptop.
 - **Emulator results are never hardware evidence.** A QEMU pass does not establish a radio, a
   thermal response, a camera, a microphone, a jack or a touchpad gesture.
 - **A skipped required human check is INCOMPLETE, never PASS.**
