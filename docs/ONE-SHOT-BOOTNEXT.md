@@ -14,7 +14,7 @@ once and for a key press):
 
 ```
 tools\one-shot-bootnext.cmd
-tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Load] [-Minutes N]
+tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Load] [-Recovery] [-Gate05] [-Android] [-Minutes N]
 ```
 
 Details of each part: [DIAGNOSTICS-0.4.md](DIAGNOSTICS-0.4.md#hands-off-from-windows-and-back-fz-04-autorun-toolsfz-stick-testps1).
@@ -67,6 +67,30 @@ Safety of the leg:
   recovery check as not run with the reason and the run ends as asked.
 - On every other entry the unit does nothing: the recovery entry's kernel flag is absent, and normally no request
   file exists either. `sudo fz-04-all --cancel` also removes a leftover recovery request.
+
+## The opt-in 0.5 load gate (B5) and Android legs
+
+Two more opt-in legs ride the same one-boot test; both are off by default and old requests behave exactly as before.
+
+**`-Gate05` (request `"gate05": true`).** The load leg runs the 0.5 long gate `fz-05-load` instead of
+`fz-04-boot1 --load-only`. Like the 10-minute load it runs on the text console after the desktop is closed, because the
+gate refuses to start inside a desktop. It is 45 minutes by default, aborts and fails at 95 C and requires the charger;
+`-Minutes` (1-60, the same range as before) sets its duration. The fz-04-all report carries the gate's verdict and its
+`SUMMARY` line as one item; a failed, incomplete or missing result keeps the whole run from being PASS. `-Gate05`
+implies the load (`"load": true` is written too); `-Load` alone still means the 10-minute load.
+
+**`-Android` (request `"android": true`).** After the normal boot 1 checks, `fz-04-all` runs
+
+```
+fz-waydroid lifecycle --before --apks <stick>/FroodzOS-addons/android-apks --state <persist>/accept/fz-waydroid-lifecycle.state --report <persist>/accept/fz-waydroid-lifecycle-before.txt
+```
+
+and after the normal boot 2 checks the matching `--after` with the same state file, so the state survives the restart on
+the persistent partition. Each boot's `RESULT` line is one item in the fz-04-all summary; `PREPARED` (boot 1) and `PASS`
+(boot 2) are the good outcomes. Nothing is downloaded, `fz-waydroid init` is never run, and nothing beyond the lifecycle
+check itself is started. If the Android images are not initialised, the APK folder or its `apps.tsv` is missing, or the
+persistent partition is absent, the item is `SKIP` with that reason and the requested leg makes the run INCOMPLETE (never
+PASS). The desktop is closed for the load only after the Android `--after` check has run.
 
 ## Start one menu entry once (no automatic test)
 
