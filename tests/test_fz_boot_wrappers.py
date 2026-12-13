@@ -525,7 +525,11 @@ class LoadGate05Wiring(unittest.TestCase):
     def test_04_all_keeps_its_abort_100_thermal_guard_test(self):
         all_tool = (BIN / "fz-04-all").read_text(encoding="utf-8")
         self.assertIn("DEFAULT_ABORT_C = 100.0", all_tool)
-        self.assertNotIn("fz-05-load", all_tool)
+        self.assertIn("DEFAULT_MINUTES = 10.0", all_tool)
+        # the 0.5 gate is opt-in only: the plain load still uses the 0.4 wrapper and its 100 C abort
+        self.assertIn('parser.add_argument("--gate05"', all_tool)
+        self.assertIn("implies --load", all_tool)
+        self.assertIn('elif state.get("gate05"):', all_tool)
 
 
 if __name__ == "__main__":

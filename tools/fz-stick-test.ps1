@@ -17,6 +17,12 @@
                -Recovery adds the B3 recovery leg (opt-in, default off): after boot 2 (and the load) the stick restarts
                once into its text-console recovery entry, runs fz-04-recovery by itself and then ends as asked. The
                recovery entry still saves nothing; only the existing one-shot start is used for that restart.
+               -Gate05 replaces the 10-minute load with the 0.5 long load gate fz-05-load (45 minutes by default,
+               abort 95 C, charger required; -Minutes still sets 1-60 minutes) and implies -Load.
+               -Android adds the fz-waydroid app-lifecycle check: boot 1 installs and launches the APKs listed in
+               FroodzOS-addons\android-apks\apps.tsv on the stick, boot 2 re-checks them after the restart. It never
+               downloads anything and never initialises Android; if images or APKs are missing the run records SKIP
+               and cannot be PASS.
                The stick then runs fz-04-all by itself (fz-04-autorun) and, with -Then windows, restarts into this
                Windows when it is done. The firmware uses up the one-time start at the first boot, so the request also
                allows the stick to set the one-time start once more (BootNext, for this entry only) before the restart
@@ -40,7 +46,7 @@
 
   Needs an elevated PowerShell (bcdedit). Run from the repository folder, for example:
       .\tools\fz-stick-test.ps1 Status
-      .\tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Load] [-Recovery]   (Setup if needed + Run, in one go)
+      .\tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Load] [-Recovery] [-Gate05] [-Android]   (Setup if needed + Run, in one go)
       .\tools\fz-stick-test.ps1 Setup -Yes
       .\tools\fz-stick-test.ps1 Run -Yes -Then windows -Restart
       .\tools\fz-stick-test.ps1 Start -Entry 2 -Yes -Restart   (one start of menu entry 2; no automatic test)
@@ -54,6 +60,8 @@ param(
     [switch]$Yes,
     [switch]$Load,
     [switch]$Recovery,
+    [switch]$Gate05,
+    [switch]$Android,
     [ValidateRange(1, 60)]
     [double]$Minutes = 10,
     [ValidateSet('windows', 'poweroff', 'stay')]
@@ -71,6 +79,8 @@ $StickModel = 'Kingston DataTraveler 3.0'
 $EntryPath = '\EFI\BOOT\BOOTAA64.EFI'
 $GrubEnvSize = 1024
 $GrubEnvHeader = "# GRUB Environment Block`n"
+$Gate05Minutes = $Minutes
+if ($Gate05 -and -not $PSBoundParameters.ContainsKey('Minutes')) { $Gate05Minutes = 45 }
 
 function Test-Admin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -305,14 +315,19 @@ function Invoke-Run {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
     $epoch = [int64][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-    $request = [ordered]@{ version = 1; id = $stamp; created_epoch = $epoch; load = [bool]$Load; recovery = [bool]$Recovery; minutes = $Minutes; then = $Then; rearm = (-not $NoRearm) }
+    $loadRequested = [bool]($Load -or $Gate05)
+    $request = [ordered]@{ version = 1; id = $stamp; created_epoch = $epoch; load = $loadRequested; recovery = [bool]$Recovery; minutes = $Gate05Minutes; then = $Then; rearm = (-not $NoRearm) }
+    if ($Gate05) { $request['gate05'] = $true }
+    if ($Android) { $request['android'] = $true }
     $json = ($request | ConvertTo-Json -Compress)
     [IO.File]::WriteAllText((Join-Path $dir 'request.json'), $json, (New-Object Text.UTF8Encoding($false)))
     Write-VolumeCache -DriveLetter $Stick.Letter -ErrorAction SilentlyContinue
     Set-OneTimeStart $entry
     Write-Output "Request $stamp written to the stick: $json"
     Write-Output "The firmware will start the stick ONCE on the next restart ($($entry.Id))."
-    if ($Load) { Write-Output 'The load part needs you at the laptop with the charger plugged in.' }
+    if ($loadRequested) { Write-Output 'The load part needs you at the laptop with the charger plugged in.' }
+    if ($Gate05) { Write-Output "The 0.5 load gate (fz-05-load) is included: $Gate05Minutes min on the text console, abort 95 C, charger required; the desktop is closed for it." }
+    if ($Android) { Write-Output 'The Android app check is included: boot 1 installs and launches the APKs in FroodzOS-addons\android-apks, boot 2 re-checks them after the restart; nothing is downloaded or initialised (a missing image or APK folder records SKIP and INCOMPLETE).' }
     if ($Recovery) { Write-Output 'The recovery check (B3) is included: the stick restarts into its text-console recovery entry once, runs the check by itself, then ends as asked.' }
     Invoke-Restart
 }

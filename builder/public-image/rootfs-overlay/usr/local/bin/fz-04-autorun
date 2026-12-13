@@ -14,7 +14,7 @@ power off, restart into Windows (through the stick's menu), or stay on.
 
 The request is a small JSON file:
     {"version": 1, "id": "20261207T100000Z", "created_epoch": 1796637600, "load": false, "recovery": false,
-     "minutes": 10, "then": "windows", "rearm": true}
+     "gate05": false, "android": false, "minutes": 10, "then": "windows", "rearm": true}
 
 "rearm" (optional, default false) lets fz-04-all set the firmware's one-time start once more before its restart in the
 middle of the test (--rearm-bootnext); the tool on Windows sets it because its one-time start is used up by the first
@@ -23,6 +23,10 @@ boot.  Only the stick's own one-shot firmware entry is ever armed (see fz_diag.a
 "recovery" (optional, default false) adds the opt-in B3 leg: fz-04-all leaves a pending recovery request on the stick
 and restarts once into the text-console recovery entry, where fz-04-recovery runs by itself; that entry still saves
 nothing and only the existing one-shot mechanisms are used.
+
+"gate05" (optional, default false) replaces the 10-minute load with the 0.5 long gate fz-05-load (45 minutes by default,
+abort 95 C, charger required); "minutes" then sets its duration.  "android" (optional, default false) adds the
+fz-waydroid app-lifecycle check on boot 1 and after boot 2; it never downloads and never runs fz-waydroid init.
 """
 import argparse
 import json
@@ -39,11 +43,13 @@ import fz_diag  # noqa: E402
 
 TOOL = "fz-04-autorun"
 REQUEST_VERSION = 1
-ALLOWED_KEYS = frozenset(("version", "id", "created_epoch", "load", "recovery", "minutes", "then", "rearm"))
+ALLOWED_KEYS = frozenset(("version", "id", "created_epoch", "load", "recovery", "gate05", "android",
+                          "minutes", "then", "rearm"))
 MAX_REQUEST_AGE_S = 12 * 3600    # by the clock; the laptop clock can be a few hours off before the network sets it
 THEN_CHOICES = ("poweroff", "windows", "stay")
 ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 MIN_MINUTES, MAX_MINUTES = 1.0, 60.0
+GATE05_DEFAULT_MINUTES, DEFAULT_MINUTES = 45.0, 10.0
 
 
 def autorun_dir():
@@ -89,7 +95,13 @@ def validate(raw, now=None):
     recovery = data.get("recovery", False)
     if not isinstance(recovery, bool):
         return None, "recovery must be true or false"
-    minutes = data.get("minutes", 10)
+    gate05 = data.get("gate05", False)
+    if not isinstance(gate05, bool):
+        return None, "gate05 must be true or false"
+    android = data.get("android", False)
+    if not isinstance(android, bool):
+        return None, "android must be true or false"
+    minutes = data.get("minutes", GATE05_DEFAULT_MINUTES if gate05 else DEFAULT_MINUTES)
     if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or not MIN_MINUTES <= minutes <= MAX_MINUTES:
         return None, "minutes must be a number from %g to %g" % (MIN_MINUTES, MAX_MINUTES)
     rearm = data.get("rearm", False)
@@ -102,8 +114,8 @@ def validate(raw, now=None):
         return None, "created_epoch must be a number"
     if abs(now - created) > MAX_REQUEST_AGE_S:
         return None, "the request is more than %d hours away from the clock; it is stale" % (MAX_REQUEST_AGE_S // 3600)
-    return {"id": ident, "then": then, "load": load, "recovery": recovery, "minutes": float(minutes),
-            "rearm": rearm}, ""
+    return {"id": ident, "then": then, "load": load, "recovery": recovery, "gate05": gate05, "android": android,
+            "minutes": float(minutes), "rearm": rearm}, ""
 
 
 def archive(request_id, outcome):
@@ -151,10 +163,18 @@ def check():
     if request is None:
         print("fz-04-autorun: a request is on the stick but would be refused: %s." % why)
         return 0
-    print("fz-04-autorun: a request is pending: id %s, %sload%s, then %s%s%s."
+    extra = ""
+    if request["rearm"]:
+        extra += ", one-time start set again before the restart"
+    if request["recovery"]:
+        extra += ", recovery check after boot 2"
+    if request["gate05"]:
+        extra += ", 0.5 load gate (fz-05-load, %g min)" % request["minutes"]
+    if request["android"]:
+        extra += ", Android app lifecycle check"
+    print("fz-04-autorun: a request is pending: id %s, %sload%s, then %s%s."
           % (request["id"], "" if request["load"] else "no ", " (%g min)" % request["minutes"] if request["load"] else "",
-             request["then"], ", one-time start set again before the restart" if request["rearm"] else "",
-             ", recovery check after boot 2" if request["recovery"] else ""))
+             request["then"], extra))
     return 0
 
 
@@ -176,8 +196,12 @@ def run():
         print("fz-04-autorun: not starting: %s." % why, flush=True)
         return 1
     argv = [all_tool(), "--auto", "--then", request["then"]]
-    if request["load"]:
+    if request["gate05"]:
+        argv += ["--gate05", "--minutes", "%g" % request["minutes"]]
+    elif request["load"]:
         argv += ["--load", "--minutes", "%g" % request["minutes"]]
+    if request["android"]:
+        argv.append("--android")
     if request["recovery"]:
         argv.append("--recovery")
     if request["rearm"]:

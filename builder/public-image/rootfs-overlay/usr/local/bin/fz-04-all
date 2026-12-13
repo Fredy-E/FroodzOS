@@ -6,19 +6,30 @@ Run it once from the first test menu entry (record log), with the charger plugge
 
     sudo fz-04-all             checks, restart by itself, checks again, power off
     sudo fz-04-all --load      the same, plus the 10-minute all-core load at the end (stay with the laptop)
+    sudo fz-04-all --gate05    the same, but the load is the 0.5 gate fz-05-load (45 min, abort 95 C; implies --load)
+    sudo fz-04-all --android   the same, plus the fz-waydroid app-lifecycle check on boot 1 and after boot 2
     sudo fz-04-all --recovery  the same, plus a third restart into the recovery text console (B3)
 
 What it does, in order, without anything to type in between:
   1. fz-04-boot1 --no-prompts --no-load   (the desktop checks of boot 1)
+     with --android only: fz-waydroid lifecycle --before installs and launches the APKs listed on the
+     stick (FroodzOS-addons/android-apks/apps.tsv); it never downloads or initialises Android
   2. the laptop restarts by itself; the file that carries on lives on the persistent partition
   3. fz-04-all-resume.service starts this tool again after the restart and waits for the desktop
   4. fz-04-boot2 --no-prompts             (the persistence checks of boot 2)
+     with --android only: fz-waydroid lifecycle --after re-checks install, launch and app data
   5. with --load only: the desktop is closed on purpose (its 80 C safety stop would end the test
-     otherwise) and fz-04-boot1 --load-only runs the load on the text screen
+     otherwise) and fz-04-boot1 --load-only runs the load on the text screen; with --gate05 the
+     0.5 long gate fz-05-load runs there instead (45 minutes by default, abort at 95 C)
   6. with --recovery only: a pending recovery request is left on the stick, the stick menu's one-shot
      next_entry selects the recovery entry (fz_recovery) and the laptop restarts once more; on that
      text-console boot fz-04-all --recovery-leg runs fz-04-recovery by itself and writes the summary
   7. one summary report is written next to the others and the laptop ends as asked
+
+The Android leg is opt-in (request field "android" or --android).  If the images are not initialised,
+the APK folder or apps.tsv is missing, or the persistent partition is absent, it records SKIP with the
+reason and the run cannot be PASS.  It never downloads anything, never runs fz-waydroid init and does
+not start anything beyond the lifecycle check itself.
 
 The restart in step 2 cannot be left out: boot 2 proves that files and installed programs survive a
 restart.  Every step writes its own report to the stick as before; this tool adds fz-04-all-<time>.json/.txt.
@@ -72,14 +83,19 @@ SETTLE_STEP_S = 5
 GRAPHICS_STOP_WAIT_S = 60
 POWEROFF_GRACE_S = 30
 DEFAULT_MINUTES = 10.0
+GATE05_DEFAULT_MINUTES = 45.0
 DEFAULT_ABORT_C = 100.0          # the guard test: the guard starts stepping down at 90 C, powers off at 105 C
 THEN_CHOICES = ("poweroff", "windows", "stay")
+ANDROID_IMAGE_DIR_DEFAULT = "/var/lib/waydroid"
+ANDROID_APKS_NAME = "android-apks"
+ANDROID_STATE_NAME = "fz-waydroid-lifecycle.state"
 RECOVERY_VERSION = 1
 RECOVERY_MAX_AGE_S = 6 * 3600    # an old pending recovery leg is refused instead of surprising a later boot
 RECOVERY_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 RUN_STAMP_RE = re.compile(r"^\d{8}T\d{6}Z$")
-RECOVERY_KEYS = frozenset(("version", "id", "created_epoch", "then", "rearm", "load_requested",
-                           "stamp", "started_epoch", "boot1", "boot2", "load", "dirs"))
+RECOVERY_KEYS = frozenset(("version", "id", "created_epoch", "then", "rearm", "load_requested", "gate05",
+                           "stamp", "started_epoch", "boot1", "boot2", "load", "android_before", "android_after",
+                           "dirs"))
 
 
 def resolve_then(requested):
@@ -103,6 +119,117 @@ def boot2_tool():
 
 def recovery_tool():
     return os.environ.get("FZ_RECOVERY_TOOL") or fz_diag.tool_path("fz-04-recovery", HERE)
+
+
+def gate05_tool():
+    return os.environ.get("FZ_GATE05_TOOL") or fz_diag.tool_path("fz-05-load", HERE)
+
+
+def waydroid_tool():
+    sbin = os.path.normpath(os.path.join(HERE, "..", "sbin"))
+    return os.environ.get("FZ_WAYDROID_TOOL") or fz_diag.tool_path("fz-waydroid", sbin)
+
+
+def android_apks_dir():
+    return os.path.join(fz_diag.BOOTMNT, "FroodzOS-addons", ANDROID_APKS_NAME)
+
+
+def android_state_path():
+    return os.path.join(fz_diag.PERSIST, "accept", ANDROID_STATE_NAME)
+
+
+def android_image_dir():
+    return os.environ.get("FZ_WAYDROID_DIR", ANDROID_IMAGE_DIR_DEFAULT)
+
+
+def android_images_ready():
+    for name in ("system.img", "vendor.img"):
+        path = os.path.join(android_image_dir(), "images", name)
+        try:
+            if not os.path.isfile(path) or os.path.getsize(path) <= 0:
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def android_skip_reason():
+    """Why the requested Android leg cannot run here, or None when everything it needs is present."""
+    if not os.path.ismount(fz_diag.PERSIST):
+        return "the persistent partition is not mounted (%s), so the state cannot survive the restart" % fz_diag.PERSIST
+    apks = android_apks_dir()
+    if not os.path.isdir(apks):
+        return "the APK folder is missing (%s)" % apks
+    if not os.path.isfile(os.path.join(apks, "apps.tsv")):
+        return "apps.tsv is missing in %s" % apks
+    if not android_images_ready():
+        return ("the Android images are not initialised (%s/images/system.img or vendor.img missing); run "
+                "sudo fz-waydroid init first" % android_image_dir())
+    return None
+
+
+ANDROID_RESULT_RE = re.compile(r"^(?:fz-waydroid lifecycle: )?RESULT: (PREPARED|PASS|INCOMPLETE|FAIL|BLOCKED)"
+                               r"\b(?: \((.*)\))?$", re.M)
+
+
+def parse_android_result(text):
+    """The lifecycle's last RESULT line, cleaned; {} when the check did not print one."""
+    matches = list(ANDROID_RESULT_RE.finditer(text))
+    if not matches:
+        return {}
+    last = matches[-1]
+    line = re.sub(r"^fz-waydroid lifecycle: ", "", last.group(0).strip())
+    return {"result": line, "verdict": last.group(1), "counts": last.group(2) or ""}
+
+
+def run_android_phase(phase, timeout=1800):
+    """Run one lifecycle half, or report why it is skipped; never downloads and never runs init."""
+    reason = android_skip_reason()
+    if reason:
+        return {"skip": reason}
+    report = os.path.join(fz_diag.PERSIST, "accept", "fz-waydroid-lifecycle-%s.txt" % phase)
+    argv = ["lifecycle", "--" + phase, "--apks", android_apks_dir(), "--state", android_state_path()]
+    try:
+        os.makedirs(os.path.dirname(report), exist_ok=True)
+        argv += ["--report", report]
+    except OSError:
+        report = ""
+    rc, text = run_tool(waydroid_tool(), argv, timeout)
+    info = parse_android_result(text)
+    info["report"] = report
+    return info
+
+
+def clean_android(value):
+    """Only the strings one lifecycle half records, never arbitrary nested data from the stick."""
+    if not isinstance(value, dict):
+        return {}
+    return {key: value[key] for key in ("skip", "result", "verdict", "counts", "report")
+            if isinstance(value.get(key), str)}
+
+
+def android_result(results, cid, title, info):
+    status = fz_diag.PASS if info.get("verdict") in ("PASS", "PREPARED") else fz_diag.FAIL
+    detail = info.get("result") or "no RESULT line in the output (the check did not finish)"
+    if info.get("report"):
+        detail += "; report: %s" % info["report"]
+    fz_diag.add(results, cid, title, status, detail, source=TOOL)
+
+
+def android_skip(results, cid, title, reason):
+    row = fz_diag.add(results, cid, title, fz_diag.SKIP, "skipped: " + reason, source=TOOL)
+    row["required"] = True      # the leg was requested: a skip keeps the whole run from being PASS
+    return row
+
+
+def add_android_legs(results, before, after):
+    rows = (("android-before", "Android apps (fz-waydroid lifecycle --before, boot 1)", before),
+            ("android-after", "Android apps (fz-waydroid lifecycle --after, boot 2)", after))
+    for cid, title, info in rows:
+        if info.get("skip"):
+            android_skip(results, cid, title, info["skip"])
+        else:
+            android_result(results, cid, title, info)
 
 
 def recovery_request_path():
@@ -168,10 +295,10 @@ def archive_recovery(request_id, outcome):
 
 
 def clean_stage(value):
-    """Only the three strings a wrapper verdict line carries, never arbitrary nested data from the stick."""
+    """Only the strings a wrapper verdict line carries, never arbitrary nested data from the stick."""
     if not isinstance(value, dict):
         return {}
-    return {key: value[key] for key in ("verdict", "counts", "report") if isinstance(value.get(key), str)}
+    return {key: value[key] for key in ("verdict", "counts", "report", "summary") if isinstance(value.get(key), str)}
 
 
 def validate_recovery(raw, now=None):
@@ -201,6 +328,9 @@ def validate_recovery(raw, now=None):
     load_requested = data.get("load_requested", False)
     if not isinstance(load_requested, bool):
         return None, "load_requested must be true or false"
+    gate05 = data.get("gate05", False)
+    if not isinstance(gate05, bool):
+        return None, "gate05 must be true or false"
     stamp = data.get("stamp")
     if not isinstance(stamp, str) or not RUN_STAMP_RE.match(stamp):
         return None, "missing or unsafe stamp"
@@ -216,10 +346,11 @@ def validate_recovery(raw, now=None):
     if not isinstance(dirs, list) or not dirs or len(dirs) > 8 or any(
             not isinstance(directory, str) or not directory.startswith("/") for directory in dirs):
         return None, "dirs must be a non-empty list of report folder paths"
-    return {"id": ident, "then": then, "rearm": rearm, "load_requested": load_requested, "stamp": stamp,
-            "created_epoch": float(created), "started_epoch": float(started),
+    return {"id": ident, "then": then, "rearm": rearm, "load_requested": load_requested, "gate05": gate05,
+            "stamp": stamp, "created_epoch": float(created), "started_epoch": float(started),
             "boot1": clean_stage(data.get("boot1")), "boot2": clean_stage(data.get("boot2")),
-            "load": clean_stage(data.get("load")), "dirs": list(dirs)}, ""
+            "load": clean_stage(data.get("load")), "android_before": clean_android(data.get("android_before")),
+            "android_after": clean_android(data.get("android_after")), "dirs": list(dirs)}, ""
 
 
 def state_path():
@@ -342,15 +473,19 @@ def run_tool(tool, args, timeout):
 
 
 def parse_stage(text):
-    """The wrapper prints '<B1|B2|B1-load|B3|Recovery> verdict: X (...)' and 'Report: a, b'."""
+    """The wrapper prints '<B1|B2|B1-load|B5-load|B3|Recovery> verdict: X (...)' and 'Report: a, b'."""
     # the wrapper echoes its children's lines first ("Stage 1 verdict: ..."); its own line is the last one
-    verdicts = list(re.finditer(r"^(?:B1|B2|B1-load|B3|Recovery) verdict: (PASS|FAIL|INCOMPLETE)\b(?: \(([^)]*)\))?",
-                                text, re.M))
+    verdicts = list(re.finditer(r"^(?:B1|B2|B1-load|B5-load|B3|Recovery) verdict: (PASS|FAIL|INCOMPLETE)\b"
+                                r"(?: \(([^)]*)\))?", text, re.M))
     reports = list(re.finditer(r"^Report: (.+)$", text, re.M))
+    summaries = list(re.finditer(r"^SUMMARY (.+)$", text, re.M))
     last = verdicts[-1] if verdicts else None
-    return {"verdict": last.group(1) if last else None,
+    info = {"verdict": last.group(1) if last else None,
             "counts": last.group(2) if last and last.group(2) else "",
             "report": reports[-1].group(1).strip() if reports else ""}
+    if summaries:
+        info["summary"] = summaries[-1].group(1).strip()
+    return info
 
 
 def systemctl(*args):
@@ -392,7 +527,8 @@ def settle(sleep=time.sleep, clock=time.time, notice=None):
     return False
 
 
-def stage_result(results, cid, title, info, ran=True):
+def stage_result(results, cid, title, info, ran=True, strict=False):
+    """Add one wrapper's verdict as an item.  strict: only a PASS with a SUMMARY line may be a PASS (the 0.5 gate)."""
     if not ran:
         fz_diag.add(results, cid, title, fz_diag.SKIP, "not run", source=TOOL)
         return
@@ -400,11 +536,23 @@ def stage_result(results, cid, title, info, ran=True):
     if verdict == "FAIL" or verdict is None:
         detail = ("verdict %s" % verdict if verdict else "no verdict found in the output (the step did not finish)")
         status = fz_diag.FAIL
+    elif verdict == "PASS":
+        if strict and not info.get("summary"):
+            detail = "verdict PASS but no SUMMARY line"
+            status = fz_diag.FAIL
+        else:
+            detail = "verdict PASS"
+            status = fz_diag.PASS
+    elif strict:
+        detail = "verdict %s" % verdict
+        status = fz_diag.FAIL
     else:
         detail = "verdict %s" % verdict
-        status = fz_diag.PASS if verdict == "PASS" else fz_diag.INFO
+        status = fz_diag.INFO
     if info.get("counts"):
         detail += " (%s)" % info["counts"]
+    if info.get("summary"):
+        detail += "; SUMMARY %s" % info["summary"]
     if info.get("report"):
         detail += "; report: %s" % info["report"]
     fz_diag.add(results, cid, title, status, detail, source=TOOL)
@@ -472,13 +620,23 @@ def _start(args, sleep):
         return 2
     started = time.time()
     clear_recovery_request()   # a new run replaces any leftover recovery handover from an earlier one
+    gate05 = bool(getattr(args, "gate05", False))
+    android = bool(getattr(args, "android", False))
+    load = bool(args.load or gate05)
+    minutes = args.minutes if args.minutes is not None else (GATE05_DEFAULT_MINUTES if gate05 else DEFAULT_MINUTES)
     then, note = resolve_then("stay" if args.no_poweroff else args.then)
-    plan = "checks, restart, checks again" + (", %g-minute load" % args.minutes if args.load else "")
+    plan = "checks, restart, checks again"
+    if gate05:
+        plan += ", %g-minute 0.5 load gate (fz-05-load)" % minutes
+    elif load:
+        plan += ", %g-minute load" % minutes
+    if android:
+        plan += ", Android app check on both boots"
     if args.recovery:
         plan += ", recovery check on the text console"
     ending = {"poweroff": "power off", "windows": "restart into Windows", "stay": "stay on"}[then]
     print("FroodzOS 0.4 one-boot test: %s, then %s.\nKeep the charger plugged in%s.\n"
-          % (plan, ending, " and stay with the laptop for the last part" if args.load else ""), flush=True)
+          % (plan, ending, " and stay with the laptop for the last part" if load else ""), flush=True)
     if note:
         print("NOTE: " + note + ".\n", flush=True)
     if args.auto:
@@ -497,10 +655,20 @@ def _start(args, sleep):
     if info["verdict"] is None:
         print("\nThe first half did not finish (exit %s). Nothing was scheduled; no restart." % rc, file=sys.stderr)
         return 1
+    android_before = {}
+    if android:
+        android_before = run_android_phase("before")
+        if android_before.get("skip"):
+            print("The Android check is skipped: %s." % android_before["skip"], flush=True)
     state = {"version": STATE_VERSION, "stage": "boot1-done", "created": fz_diag.utc_stamp(),
-             "created_epoch": time.time(), "boot_id": fz_diag.boot_id(), "load": bool(args.load),
-             "minutes": args.minutes, "abort_c": args.abort_c, "poweroff": then != "stay", "then": then,
+             "created_epoch": time.time(), "boot_id": fz_diag.boot_id(), "load": load,
+             "minutes": minutes, "abort_c": args.abort_c, "poweroff": then != "stay", "then": then,
              "rearm_bootnext": bool(args.rearm_bootnext), "recovery": bool(args.recovery), "boot1": info}
+    if gate05:
+        state["gate05"] = True
+    if android:
+        state["android"] = True
+        state["android_before"] = android_before
     save_state(state)
     again = "powers off" if args.cold else "restarts"
     if args.no_reboot:
@@ -687,14 +855,29 @@ def _resume(args, sleep=time.sleep):
     settle(sleep, notice=lambda: notify("The second half of the test is running by itself. Do not type test commands."))
     boot2 = {}
     boot3 = {}
+    android_before = {}
+    android_after = {}
     with fz_diag.report_even_if_stopped(results, TOOL, "One-boot test"):
         rc, text = run_tool(boot2_tool(), ["--no-prompts"], 4000)
         boot2 = parse_stage(text)
         stage_result(results, "boot2", "Second half (fz-04-boot2, after the restart)", boot2)
+        if state.get("android"):
+            android_before = state.get("android_before") or {
+                "skip": "boot 1 did not record an Android result"}
+            if android_before.get("skip"):
+                android_after = {"skip": "not run: boot 1 skipped (%s)" % android_before["skip"]}
+            else:
+                android_after = run_android_phase("after")
+            add_android_legs(results, android_before, android_after)
         if state.get("load"):
             if not graphics_closed(sleep):
                 fz_diag.add(results, "load", "Opt-in CPU load", fz_diag.FAIL,
                             "the desktop did not close within %d s; load not started" % GRAPHICS_STOP_WAIT_S, source=TOOL)
+            elif state.get("gate05"):
+                minutes = float(state.get("minutes", GATE05_DEFAULT_MINUTES))
+                rc, text = run_tool(gate05_tool(), ["--minutes", "%g" % minutes], int(minutes * 60) + 1200)
+                boot3 = parse_stage(text)
+                stage_result(results, "load", "CPU load on the text screen (fz-05-load, 0.5 gate)", boot3, strict=True)
             else:
                 rc, text = run_tool(boot1_tool(), ["--load-only", "--minutes", str(state.get("minutes", DEFAULT_MINUTES)),
                                                    "--abort-c", str(state.get("abort_c", DEFAULT_ABORT_C))],
@@ -706,6 +889,8 @@ def _resume(args, sleep=time.sleep):
                         "not requested (run sudo fz-04-all --load for it)", source=TOOL)
     then = state.get("then") or ("poweroff" if state.get("poweroff", True) else "stay")
     extra.update({"boot1": state.get("boot1"), "boot2": boot2, "load": boot3, "then": then})
+    if state.get("android"):
+        extra.update({"android_before": android_before, "android_after": android_after})
     if state.get("recovery"):
         return hand_over_to_recovery(state, results, extra, started, stamp, then, sleep)
     value, written = write_summary(results, started, extra, stamp=stamp)
@@ -748,6 +933,11 @@ def hand_over_to_recovery(state, results, extra, started, stamp, then, sleep):
                "stamp": stamp, "started_epoch": started, "boot1": clean_stage(state.get("boot1")),
                "boot2": clean_stage(extra.get("boot2")), "load": clean_stage(extra.get("load")),
                "dirs": log_dirs}
+    if state.get("gate05"):
+        request["gate05"] = True
+    if extra.get("android_before") or extra.get("android_after"):
+        request["android_before"] = clean_android(extra.get("android_before"))
+        request["android_after"] = clean_android(extra.get("android_after"))
     try:
         state["stage"] = "recovery-pending"
         save_state(state)                      # the leg is recorded before any restart
@@ -832,8 +1022,12 @@ def _recovery_leg(request, sleep):
                 "the recovery check runs on the text console; only the stick's Logs folders are written", source=TOOL)
     stage_result(results, "boot1", "First half (fz-04-boot1, before the restart)", request["boot1"])
     stage_result(results, "boot2", "Second half (fz-04-boot2, after the restart)", request["boot2"])
+    if request.get("android_before") or request.get("android_after"):
+        add_android_legs(results, request.get("android_before") or {}, request.get("android_after") or {})
     if request["load_requested"]:
-        stage_result(results, "load", "CPU load on the text screen (fz-04-boot1 --load-only)", request["load"])
+        title = ("CPU load on the text screen (fz-05-load, 0.5 gate)" if request.get("gate05")
+                 else "CPU load on the text screen (fz-04-boot1 --load-only)")
+        stage_result(results, "load", title, request["load"])
     else:
         fz_diag.add(results, "load", "Opt-in CPU load", fz_diag.SKIP,
                     "not requested (run sudo fz-04-all --load for it)", source=TOOL)
@@ -939,7 +1133,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="FroodzOS 0.4 whole laptop test in one go (checks, automatic restart, checks, optional load).")
     parser.add_argument("--load", action="store_true", help="add the all-core CPU load at the end (on the text screen)")
-    parser.add_argument("--minutes", type=float, default=DEFAULT_MINUTES, help="load duration (default 10)")
+    parser.add_argument("--gate05", action="store_true",
+                        help="use the 0.5 long load gate fz-05-load (45 minutes, abort 95 C) instead of the 10-minute "
+                        "load; implies --load")
+    parser.add_argument("--minutes", type=float, default=None, help="load duration (default 10, or 45 with --gate05)")
+    parser.add_argument("--android", action="store_true",
+                        help="run the fz-waydroid app-lifecycle check: install and launch the APKs on boot 1 and "
+                        "re-check them after the restart (never downloads or initialises Android)")
     parser.add_argument("--abort-c", type=float, default=DEFAULT_ABORT_C,
                         help="load abort/fail temperature (default 100: lets the thermal guard act at 90)")
     parser.add_argument("--cold", action="store_true", help="power off instead of restarting between the halves "
@@ -963,6 +1163,8 @@ def main(argv=None):
     parser.add_argument("--resume", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--recovery-leg", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.minutes is None:
+        args.minutes = GATE05_DEFAULT_MINUTES if args.gate05 else DEFAULT_MINUTES
     if args.status:
         return status()
     if args.recovery_leg:

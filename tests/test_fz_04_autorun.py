@@ -41,12 +41,23 @@ class Validate(unittest.TestCase):
     def test_a_good_request_is_cleaned(self):
         got, why = AUTO.validate(request())
         self.assertEqual((got, why), ({"id": "20261207T100000Z", "then": "windows", "load": False, "recovery": False,
-                                       "minutes": 10.0, "rearm": False}, ""))
+                                       "gate05": False, "android": False, "minutes": 10.0, "rearm": False}, ""))
 
     def test_defaults_when_optional_keys_are_missing(self):
         got, _ = AUTO.validate(json.dumps({"version": 1, "id": "abc", "created_epoch": int(time.time())}))
-        self.assertEqual(got, {"id": "abc", "then": "poweroff", "load": False, "recovery": False, "minutes": 10.0,
-                               "rearm": False})
+        self.assertEqual(got, {"id": "abc", "then": "poweroff", "load": False, "recovery": False, "gate05": False,
+                               "android": False, "minutes": 10.0, "rearm": False})
+
+    def test_gate05_defaults_the_load_to_45_minutes_and_keeps_the_bounds(self):
+        got, _ = AUTO.validate(json.dumps({"version": 1, "id": "abc", "created_epoch": int(time.time()),
+                                           "gate05": True, "load": True}))
+        self.assertEqual(got["minutes"], 45.0)
+        got, _ = AUTO.validate(request(gate05=True, load=True, minutes=12.5))
+        self.assertEqual(got["minutes"], 12.5)
+        for minutes in (0, 61):
+            got, why = AUTO.validate(request(gate05=True, load=True, minutes=minutes))
+            self.assertIsNone(got)
+            self.assertIn("minutes must be", why)
 
     def test_things_that_are_refused(self):
         for raw, fragment in (
@@ -67,6 +78,10 @@ class Validate(unittest.TestCase):
             (request(load="yes"), "load must be"),
             (request(recovery="yes"), "recovery must be"),
             (request(recovery=1), "recovery must be"),
+            (request(gate05="yes"), "gate05 must be"),
+            (request(gate05=1), "gate05 must be"),
+            (request(android="yes"), "android must be"),
+            (request(android=1), "android must be"),
             (request(rearm="yes"), "rearm must be"),
             (request(rearm=1), "rearm must be"),
             (request(minutes=0), "minutes must be"),
@@ -155,6 +170,26 @@ class Run(unittest.TestCase):
         self.put(request())
         self.run_main()
         self.assertNotIn("--recovery", self.calls[0])
+
+    def test_gate05_and_android_are_passed_on_only_when_the_request_asks_for_them(self):
+        self.put(request(gate05=True, load=True, minutes=45, android=True))
+        self.run_main()
+        self.assertEqual(self.calls, [["/usr/local/bin/fz-04-all", "--auto", "--then", "windows",
+                                       "--gate05", "--minutes", "45", "--android"]])
+        self.calls.clear()
+        self.put(request())
+        self.run_main()
+        self.assertEqual(self.calls, [["/usr/local/bin/fz-04-all", "--auto", "--then", "windows"]])
+
+    def test_check_names_the_gate05_and_android_legs_only_when_present(self):
+        self.put(request(gate05=True, load=True, android=True))
+        _, out, _ = self.run_main(["--check"])
+        self.assertIn("0.5 load gate", out)
+        self.assertIn("Android app lifecycle check", out)
+        self.put(request())
+        _, out, _ = self.run_main(["--check"])
+        self.assertNotIn("0.5 load gate", out)
+        self.assertNotIn("Android app", out)
 
     def test_check_names_the_rearm(self):
         self.put(request(rearm=True, recovery=True))

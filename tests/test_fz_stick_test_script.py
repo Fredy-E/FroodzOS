@@ -133,6 +133,21 @@ class Safety(unittest.TestCase):
         self.assertIn("--id fz_recovery", run)
         self.assertLess(run.index("'--id fz_recovery'"), run.index("Set-OneTimeStart"))
 
+    def test_the_gate05_and_android_legs_are_opt_in_request_fields_off_by_default(self):
+        self.assertIn("[switch]$Gate05", SCRIPT)
+        self.assertIn("[switch]$Android", SCRIPT)
+        self.assertIn("if ($Gate05) { $request['gate05'] = $true }", SCRIPT)
+        self.assertIn("if ($Android) { $request['android'] = $true }", SCRIPT)
+        # -Gate05 implies the load and defaults it to 45 minutes, without changing the plain -Load default of 10
+        self.assertIn("$loadRequested = [bool]($Load -or $Gate05)", SCRIPT)
+        self.assertIn("if ($Gate05 -and -not $PSBoundParameters.ContainsKey('Minutes')) { $Gate05Minutes = 45 }", SCRIPT)
+        self.assertIn("[ValidateRange(1, 60)]", SCRIPT)
+        run = SCRIPT[SCRIPT.index("function Invoke-Run"):SCRIPT.index("if (-not (Test-Admin))")]
+        self.assertIn("$request = [ordered]@{ version = 1;", run)
+        self.assertLess(run.index("$loadRequested ="), run.index("$request = [ordered]@{"))
+        self.assertIn('The Android app check is included', run)
+        self.assertIn('The 0.5 load gate (fz-05-load) is included', run)
+
     def test_the_restart_is_opt_in_and_cancellable(self):
         self.assertRegex(SCRIPT, r"if \(\$Restart\) \{\s*\n\s*& shutdown\.exe /r /t \$Delay")
         self.assertIn("shutdown /a", SCRIPT)
