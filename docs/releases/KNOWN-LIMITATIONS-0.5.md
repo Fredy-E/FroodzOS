@@ -87,8 +87,10 @@ unqualified because 0.4 is not released.
 
 - **Touchpad gestures, volume keys and brightness persistence** are claims only if the 0.4 input
   work passes and 0.4 is released. Only pointer/click and brightness-key behaviour are carried from
-  earlier laptop evidence; gestures are unproven. The 0.4 B1 human questions were skipped for 0.4
-  by owner decision (2026-12-11) and create no claim.
+  earlier laptop evidence; three-finger gestures are not implemented. The 0.4 B1 human questions
+  were answered yes on 0.4 candidate c2 (2026-12-13); they are 0.4 evidence only and not a 0.5
+  claim until the 0.5 candidate repeats them. Brightness persistence across a restart was never
+  asked.
 - **The fallback touchpad entry is used only if the primary pad fails.** Not every menu entry is
   booted on every release.
 - **No guarantee that installed Windows programs appear in the menu** until the 0.5 menu work is

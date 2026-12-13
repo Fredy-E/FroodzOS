@@ -3,13 +3,11 @@
 > **Draft of 2026-12-04; c1 evidence added 2026-12-10. Nothing is released.** Do not publish this
 > file as release notes before the owner has authorised the release (`POLICY.md`, gate 6).
 
-> **Owner decision (2026-12-11): B1's human questions are skipped for 0.4 and will not be asked.**
-> Touchpad gestures, the desktop's response to the volume/mute keys, microphone level, headphone
-> jack, Bluetooth pairing, the camera picture and the software video picture stay unproven and not
-> claimed. Nothing becomes a PASS; the c1 B1 verdict stays INCOMPLETE as recorded. The brightness
-> key and volume/mute key checks keep their earlier carried results. B1's automatic checks and the
-> 10-minute load passed on c1. B3 (`fz-04-recovery`) passed on candidate c2 on 2026-12-13, as the
-> third leg of the automatic one-boot test (see "Candidate c2" under Test results).
+> **B1's human questions (updated 2026-12-13).** On 2026-12-11 the owner skipped them for 0.4; on
+> 2026-12-13 the owner reversed that and answered all eight on candidate c2 (yes to each; see
+> "Laptop run 4" under Test results). The c1 B1 verdict stays INCOMPLETE as recorded, because c1
+> did not ask them. B1's automatic checks and the 10-minute load passed on c1 and again on c2, and
+> B3 (`fz-04-recovery`) passed on c2 on 2026-12-13.
 
 **An alpha for one laptop only:** the Lenovo IdeaPad Slim 3 15Q8X10 (83N3, Snapdragon X1-26-100).
 It will not boot on other machines. It is a live system that runs from a USB stick. The internal
@@ -33,13 +31,16 @@ These were proposals for 0.4. Candidate c1 now carries most of them, and the c1 
   userspace thermal guard ran during c1's 10-minute load; the internal-NVMe read-only check passed
   after boot; and the boot 1 and boot 2 diagnostics ran on c1. The recovery entry first ran on the
   laptop on candidate c2 (2026-12-13) and passed.
-- **Input and panel:** the volume/mute key check passed on c1. Tap-to-click, natural scrolling and
-  brightness persistence were not separately confirmed. Touchpad gestures remain unproven.
+- **Input and panel:** on c2 the owner answered yes to the touchpad (tap, two-finger scroll,
+  natural scrolling, gestures), brightness-key and volume/mute-key questions; three-finger
+  gestures are not implemented, so only tap, two-finger scroll and natural scrolling are claimed.
+  Brightness persistence across a restart was not separately confirmed.
 - **Audio:** two microphone routes in the device tree and a jack check without a listening test.
-  The microphone remains unproven: c1 did not ask the human question, and the owner decided on
-  2026-12-11 to skip it for 0.4.
+  On c2 the owner answered yes to the microphone level question and to the headphone jack
+  question; these are human answers without a measurement.
 - **Devices:** the Bluetooth adapter and service, one camera frame and software video playback
-  passed on c1. Bluetooth pairing with a device was not tested.
+  passed on c1, and on c2 the owner answered yes to pairing one Bluetooth device, to seeing the
+  camera frame and to seeing the video picture.
 - **Graphics:** GPU acceleration is **not shipped and not claimed**. External displays stay out.
 
 ## What exists today
@@ -161,9 +162,26 @@ restart to the return to Windows, no typing on the stick):
   0 fail (text console, USB stick writable, internal NVMe disk and 4 partitions read-only,
   `fz-powercheck` exit 0). It is the first B3 run on the laptop.
 - The laptop returned to Windows by itself; the stick's firmware entry was removed afterwards.
-- Not covered: Bluetooth pairing (the bounded scan found 0 devices), the optional fourth app
-  (installer not on the stick), the Flatpak survives-reboot check (none installed in boot 1), a
-  30-60 minute load and a forced power-off.
+- Not covered in run 3: the human questions (asked in run 4), the optional fourth app (installer
+  not on the stick), the Flatpak survives-reboot check (none installed in boot 1), a 30-60 minute
+  load and a forced power-off.
+
+Laptop run 4 (2026-12-13, B1's eight human questions on c2; `fz-04-boot1 --no-load` typed by the
+owner at the desktop, entry "keep files, with sound"; report `fz-04-boot1-20261213T084313Z`):
+
+- Verdict INCOMPLETE, 59 pass, 0 fail, 6 skip, 1 incomplete. The one incomplete item is the load,
+  skipped on purpose (`--no-load`) because the same candidate's 10-minute load passed in run 3.
+- The owner answered **yes** to all eight questions: touchpad gestures, brightness keys, volume and
+  mute keys, microphone level, headphone jack, Bluetooth pairing of one device, one camera frame
+  showing a picture, and a video playing with a moving picture. Each answer is one human yes/no
+  recorded by the tool; no measurement backs the microphone level, the jack switching or the
+  pairing beyond that answer. The touchpad question bundles tap, two-finger scroll, natural
+  scrolling and three-finger gestures in one answer; the image has no three-finger implementation,
+  so the matrix claims only the first three.
+- The wrapper does not ask `fz-accept`'s own prompts (desktop usable, pointer/left/right click,
+  brightness slider), so they stay skipped; the desktop was used to run the command and the
+  clicks and brightness keys are covered by the answers above.
+- The charger was not connected during this run (no load was run in it).
 
 ### Tool fixes after the runs
 
@@ -183,12 +201,10 @@ image.
 - Forced power-off during a one-time start.
 - A 30-60 minute load.
 - GPU test A (optional, parked).
-- B1's human questions: both c1 runs were hands-off, so touchpad gestures, brightness keys, the
-  desktop's response to the volume/mute keys, microphone level, headphone jack, Bluetooth pairing,
-  the camera picture and the software video picture were not asked. The owner decided on
-  2026-12-11 to skip them for 0.4; they will not be asked, and the c1 verdict stays INCOMPLETE as
-  recorded. Gestures, the desktop response, microphone, jack, pairing and the two pictures stay
-  unproven; the brightness key check keeps its earlier carried result.
+- B1's human questions on c1: both c1 runs were hands-off, so they were not asked and the c1
+  verdict stays INCOMPLETE as recorded. They were asked and answered yes on c2 (run 4 above).
+- `fz-accept`'s own prompts (desktop usable, pointer/click, brightness slider) are not asked by
+  `fz-04-boot1` and stay skipped.
 - B3: `fz-04-recovery` (text console) did not run on c1; it ran and passed on c2 (below).
 - `fz-04-all` runs the load with an abort limit of 100 C on purpose, so that the thermal guard (from
   90 C), not the load tool, limits the heat. The peak of 90.7 C stayed below the 95 C gate, but the
@@ -196,11 +212,10 @@ image.
 
 ### Release status
 
-No tag and no release. The owner decided on 2026-12-11 that B1's human questions are skipped for
-0.4 and will not be asked; the c1 B1 verdict stays INCOMPLETE as recorded and those items are not
-claimed. B1's automatic checks and the 10-minute load passed, and B3 (`fz-04-recovery`) passed on
-candidate c2 on 2026-12-13. `v0.4.0-alpha.1` stays blocked on the owner's rights review (Helium
-trademark/artwork) and the signing key.
+No tag and no release. B1's eight human questions were answered yes on candidate c2 on
+2026-12-13 (the c1 B1 verdict stays INCOMPLETE as recorded). B1's automatic checks and the
+10-minute load passed, and B3 (`fz-04-recovery`) passed on c2. `v0.4.0-alpha.1` stays blocked on
+the owner's rights review (Helium trademark/artwork) and the signing key.
 
 ## Supported, not supported, experimental
 

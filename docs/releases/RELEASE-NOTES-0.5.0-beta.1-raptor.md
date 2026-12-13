@@ -72,8 +72,9 @@ evidence.
 - The Android app lifecycle, DNS/HTTPS and app data across a restart.
 - 5 GHz, USB Ethernet when no adapter is supplied, a forced power-off during a one-time start and
   a 30-60 minute load.
-- Every inherited 0.4 row. B1's human questions stay skipped for 0.4 (owner decision 2026-12-11);
-  the unproven 0.4 items stay unproven, and none of that is a 0.5 claim.
+- Every inherited 0.4 row. B1's human questions were answered yes on 0.4 candidate c2
+  (2026-12-13) and are 0.4 evidence only; the still-unproven 0.4 items (brightness persistence,
+  three-finger gestures) stay unproven, and none of that is a 0.5 claim.
 
 ### Release status
 
