@@ -23,7 +23,8 @@ The safety case rests on five things:
    nodes read-only after boot;
 5. B1-B3 evidence from the exact candidate, including a clean shutdown and recovery; on c1, B1's automatic
    checks and load and B2 passed; the owner decided on 2026-12-11 to skip B1's human questions for
-   0.4 (they stay unproven), and B3 passed on candidate c2 on 2026-12-13.
+   0.4 (reversed 2026-12-13: the eight human questions were answered yes on candidate c2), and B3
+   passed on candidate c2 on 2026-12-13.
 
 ## Current code state
 
@@ -44,9 +45,9 @@ The safety case rests on five things:
 - `sudo fz-04-boot1` runs `fz-accept` stage 1, then
   `fz-powercheck --battery --ac --cpu --thermal --disk --expect-disk`, then the human checks, then
   the load last.
-- **Owner decision 2026-12-11: B1's human checks are skipped for 0.4 and will not be asked.** The
-  c1 verdict stays INCOMPLETE as recorded and the human answers stay unproven; B1's automatic
-  checks and the load passed on c1.
+- **B1's human checks: skipped by the owner on 2026-12-11, asked and answered yes on c2 on
+  2026-12-13** (`fz-04-boot1-20261213T084313Z`). The c1 verdict stays INCOMPLETE as recorded
+  because c1 did not ask them; B1's automatic checks and the load passed on c1.
 - The load is `fz-powercheck --load --minutes 10 --abort-c 95`. It starts only on external power
   and with readable CPU temperatures. A `--no-load` run or a load shorter than 10 minutes ends
   INCOMPLETE, not PASS.
@@ -128,8 +129,7 @@ The safety case rests on five things:
    [SUPPORT-MATRIX-0.4.md](SUPPORT-MATRIX-0.4.md).
 3. B3 (`fz-04-recovery`) passed on candidate c2 (2026-12-13: text console, USB stick writable,
    internal NVMe read-only, 4 pass, 0 fail). B1's automatic checks, B2 and the 10-minute load have
-   passed; B1's human questions are skipped for 0.4 by owner decision (2026-12-11) and will not be
-   asked.
+   passed; B1's human questions were answered yes on c2 (2026-12-13).
 4. A forced power-off during a one-time start and a 30-60 minute load have not been tested.
 5. The candidate's reports name the board, the evidence class and every check.
 6. Rights review, signing, the release checks and the owner's tag authorisation. The alpha tag
