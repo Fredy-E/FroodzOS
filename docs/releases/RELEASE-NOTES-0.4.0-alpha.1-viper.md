@@ -8,8 +8,8 @@
 > jack, Bluetooth pairing, the camera picture and the software video picture stay unproven and not
 > claimed. Nothing becomes a PASS; the c1 B1 verdict stays INCOMPLETE as recorded. The brightness
 > key and volume/mute key checks keep their earlier carried results. B1's automatic checks and the
-> 10-minute load passed on c1. B3 (`fz-04-recovery`) has not run on the laptop; the plan is to make
-> it part of the automatic one-boot test in the next candidate, which is not built yet.
+> 10-minute load passed on c1. B3 (`fz-04-recovery`) passed on candidate c2 on 2026-12-13, as the
+> third leg of the automatic one-boot test (see "Candidate c2" under Test results).
 
 **An alpha for one laptop only:** the Lenovo IdeaPad Slim 3 15Q8X10 (83N3, Snapdragon X1-26-100).
 It will not boot on other machines. It is a live system that runs from a USB stick. The internal
@@ -31,8 +31,8 @@ These were proposals for 0.4. Candidate c1 now carries most of them, and the c1 
 
 - **Safety:** the c1 kernel carries the 10 s thermal emergency-poweroff delay (`10000` ms); the
   userspace thermal guard ran during c1's 10-minute load; the internal-NVMe read-only check passed
-  after boot; and the boot 1 and boot 2 diagnostics ran on c1. The recovery entry did not run on
-  the laptop.
+  after boot; and the boot 1 and boot 2 diagnostics ran on c1. The recovery entry first ran on the
+  laptop on candidate c2 (2026-12-13) and passed.
 - **Input and panel:** the volume/mute key check passed on c1. Tap-to-click, natural scrolling and
   brightness persistence were not separately confirmed. Touchpad gestures remain unproven.
 - **Audio:** two microphone routes in the device tree and a jack check without a listening test.
@@ -48,7 +48,7 @@ These were proposals for 0.4. Candidate c1 now carries most of them, and the c1 
 |---|---|
 | 0.4 build recipe, image, manifest, checksums, signature, tag | Candidate c1 exists: build `viper-public-alpha-20261208.1`, source commit and image hashes below. No tag and no release: the alpha tag stays blocked on the owner's rights review (Helium trademark/artwork) and signing key. |
 | `fz-powercheck` | Built into candidate c1. Unit tests exist. Ran in the c1 emulator tests and on the laptop: run 1 read the power/thermal data; run 2 ran the 10-minute load (8 workers, 599 samples, abort limit 100 C, peak 90.7 C, completed). |
-| `fz-04-boot1`, `fz-04-boot2`, `fz-04-recovery`, shared report helper | Built into candidate c1. Unit tests exist. `fz-04-boot1` and `fz-04-boot2` ran on c1 in both laptop runs (boot 1: 52 pass, 0 fail; boot 2: 32 pass, 0 fail). `fz-04-recovery` still has only the earlier QEMU run and has not run on the laptop. |
+| `fz-04-boot1`, `fz-04-boot2`, `fz-04-recovery`, shared report helper | Built into candidate c1. Unit tests exist. `fz-04-boot1` and `fz-04-boot2` ran on c1 in both laptop runs (boot 1: 52 pass, 0 fail; boot 2: 32 pass, 0 fail). `fz-04-recovery` first ran on the laptop on candidate c2 (2026-12-13, 4 pass, 0 fail); it did not run on c1. |
 | `fz-04-all` (the whole test in one command: checks, automatic restart, checks, optional load) | Built into candidate c1. Ran twice on the laptop from c1's own menu: run 1 (2026-12-08, no load) and run 2 (2026-12-09, 10-minute load); both verdicts PASS. The recovery path for a restart that hangs has not been exercised. |
 | One-Shot BootNext (`fz-04-autorun`, menu entry `Windows (internal disk)`, one-shot `next_entry` in `grubenv`, `tools/fz-stick-test.ps1`, `tools/one-shot-bootnext.cmd`) | Built into candidate c1 and used for both c1 laptop runs. Windows armed the stick once; boot 1 ran; the stick set the one-time start again before the middle restart; boot 2 ran and the stick returned to Windows by itself. Run 1 (2026-12-08, request `20261208T210905Z`, no load) and run 2 (2026-12-09, request `20261209T064005Z`, 10-minute load), both PASS. Our tools did not change the firmware boot order. Two tool fixes made after the runs are listed under "Test results". |
 | `fz-thermal-guard` | Built into candidate c1. Unit tests exist, including the 90 C gradual stage 1. Ran during the c1 10-minute load on 2026-12-09; the stick's journal snapshot ended when the load started, so whether stage 1 engaged is **not recorded**. The load peaked at 90.7 C and completed below the 95 C gate. The 105 C power-off stage has not been exercised. |
@@ -129,6 +129,42 @@ succeeded. Lesson: raw writes to a removable stick need the volume lock; `Set-Di
 not supported for removable media. Test files were restored to the stick afterwards and verified by
 hash.
 
+### Candidate c2 (2026-12-13)
+
+c2 is c1 plus everything merged since (pull requests #67 to #77: load/app/help/Android items, the
+Android start gate, and the opt-in hands-off recovery leg). Same pinned r46 root base, same
+kernel and boot-image pins.
+
+| Item | Value |
+|---|---|
+| Build id | `viper-public-alpha-20261211.1` |
+| Source commit | `7e2e21b9aea489e9bccc7026a8324a7b1333eac6` |
+| Image | `FroodzOS-0.4.0-alpha.1-viper-c2.img`, 1660944384 bytes, sha256 `ea679ac84e11068c140bf326866dcd2858907b363bbf513563ff5be7fc03be63` |
+| Root filesystem | `airootfs-c2.sfs`, sha256 `c9a176adb3bda6faf3d6cce9e2176b86b31534388a3a0c411c88a219275a17d4` |
+| Kernel | unchanged from c1 (`Image-r53`, sha256 `efceebe3...bd3808`) |
+
+Emulator (not hardware evidence): QEMU main test exit 0, no failed units; the cycle test exit 0
+with the same two emulator-only failures as c1 (battery and temperature). The root differs from c1
+only by the merged features and build metadata.
+
+Laptop run 3 (2026-12-13, one command from Windows; request `20261213T081414Z`, started with
+`fz-stick-test.ps1 OneShot -Yes -Then windows -Restart -Load -Recovery`, about 20 minutes from the
+restart to the return to Windows, no typing on the stick):
+
+- `fz-04-boot1`: 52 pass, 0 fail, 14 skip, 9 incomplete (human questions not asked, owner decision
+  2026-12-11); Wi-Fi stayed connected with 0 disconnect events.
+- `fz-04-boot2` after the restart: 32 pass, 0 fail, 2 skip; the home marker, htop, the test
+  AppImage and the pinned 7-Zip arm64 and x64 builds survived, and a download ran at 2.4 MB/s.
+- 10-minute load (8 workers, 598 samples, abort limit 100 C): PASS, peak 90.7 C at
+  `cpu1-3-btm-thermal`; the CPU cap was at its lowest step (1670400 kHz) in 543 of 598 samples.
+- **B3** `fz-04-recovery`, third boot on the text-console recovery entry, run by itself: 4 pass,
+  0 fail (text console, USB stick writable, internal NVMe disk and 4 partitions read-only,
+  `fz-powercheck` exit 0). It is the first B3 run on the laptop.
+- The laptop returned to Windows by itself; the stick's firmware entry was removed afterwards.
+- Not covered: Bluetooth pairing (the bounded scan found 0 devices), the optional fourth app
+  (installer not on the stick), the Flatpak survives-reboot check (none installed in boot 1), a
+  30-60 minute load and a forced power-off.
+
 ### Tool fixes after the runs
 
 Both were merged on 2026-12-10 (pull request #66). They change only the Windows tool, not the
@@ -153,7 +189,7 @@ image.
   2026-12-11 to skip them for 0.4; they will not be asked, and the c1 verdict stays INCOMPLETE as
   recorded. Gestures, the desktop response, microphone, jack, pairing and the two pictures stay
   unproven; the brightness key check keeps its earlier carried result.
-- B3: `fz-04-recovery` (text console) has not run on c1.
+- B3: `fz-04-recovery` (text console) did not run on c1; it ran and passed on c2 (below).
 - `fz-04-all` runs the load with an abort limit of 100 C on purpose, so that the thermal guard (from
   90 C), not the load tool, limits the heat. The peak of 90.7 C stayed below the 95 C gate, but the
   log does not show whether the guard or the cooling held it there.
@@ -162,9 +198,8 @@ image.
 
 No tag and no release. The owner decided on 2026-12-11 that B1's human questions are skipped for
 0.4 and will not be asked; the c1 B1 verdict stays INCOMPLETE as recorded and those items are not
-claimed. B1's automatic checks and the 10-minute load passed. B3 (`fz-04-recovery`) has not run on
-the laptop; the plan is to make it part of the automatic one-boot test in the next candidate,
-which is not built yet. `v0.4.0-alpha.1` stays blocked on B3, the owner's rights review (Helium
+claimed. B1's automatic checks and the 10-minute load passed, and B3 (`fz-04-recovery`) passed on
+candidate c2 on 2026-12-13. `v0.4.0-alpha.1` stays blocked on the owner's rights review (Helium
 trademark/artwork) and the signing key.
 
 ## Supported, not supported, experimental

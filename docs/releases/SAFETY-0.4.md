@@ -23,7 +23,7 @@ The safety case rests on five things:
    nodes read-only after boot;
 5. B1-B3 evidence from the exact candidate, including a clean shutdown and recovery; on c1, B1's automatic
    checks and load and B2 passed; the owner decided on 2026-12-11 to skip B1's human questions for
-   0.4 (they stay unproven), and B3 has not run.
+   0.4 (they stay unproven), and B3 passed on candidate c2 on 2026-12-13.
 
 ## Current code state
 
@@ -67,6 +67,8 @@ The safety case rests on five things:
   write, and that the internal NVMe nodes are read-only. It fails when nothing is mounted at the
   boot mount. It leaves the normal poweroff to the owner.
 - The next boot's shutdown record confirms the poweroff.
+- Evidence: candidate c2, 2026-12-13, run by itself as the third boot of the one-boot test
+  (`fz-04-recovery-20261213T082829Z`): 4 pass, 0 fail.
 
 ## Thermal limits and backstops
 
@@ -124,7 +126,8 @@ The safety case rests on five things:
 1. 0.3 released and its safety list closed; otherwise 0.4 is re-scoped.
 2. Owner acceptance of this safety list and the claim boundary in
    [SUPPORT-MATRIX-0.4.md](SUPPORT-MATRIX-0.4.md).
-3. B3 (`fz-04-recovery`) on candidate c1. B1's automatic checks, B2 and the 10-minute load have
+3. B3 (`fz-04-recovery`) passed on candidate c2 (2026-12-13: text console, USB stick writable,
+   internal NVMe read-only, 4 pass, 0 fail). B1's automatic checks, B2 and the 10-minute load have
    passed; B1's human questions are skipped for 0.4 by owner decision (2026-12-11) and will not be
    asked.
 4. A forced power-off during a one-time start and a 30-60 minute load have not been tested.
