@@ -34,8 +34,8 @@ headphone jack, Bluetooth pairing, the camera picture and the software video pic
 becomes a PASS: the c1 report verdict stays as recorded (B1 INCOMPLETE). Gestures, the desktop
 response, microphone, jack, pairing and the two pictures stay unproven and not claimed; the carried
 brightness-key result stands. B1's automatic checks and the 10-minute load passed on c1. B3
-(`fz-04-recovery`) has not run on the laptop; the plan is to make it part of the automatic
-one-boot test in the next candidate, which is not built yet.
+(`fz-04-recovery`) passed on candidate c2 on 2026-12-13, as the third leg of the automatic
+one-boot test.
 
 ## Precondition
 
@@ -64,7 +64,7 @@ reports are `fz-04-boot1`, `fz-04-boot2` and `fz-04-all-20261209T070124Z` from 2
 | Thermal safety | All present zones recorded (20 CPU/cpuss required, 32 expected); a 10-minute load stays below 95 C or the limitation is written and accepted. A forced power-off fallback has not been exercised | **laptop (0.4)**: c1 run 2 on 2026-12-09 (`fz-04-all-20261209T070124Z`) ran the 10-minute load with the charger connected: 8 workers, 599 samples in 10.00 min, maximum 90.7 C at `cpu1-3-btm-thermal` (`thermal_zone21`), abort limit 100 C, completed; below the 95 C gate. Run 1 read 20/20 CPU thermal zones. The guard's stage-1 cap engagement was not recorded (the stick's journal snapshot ends at load start); stage 2 (105 C) was not exercised. A 30-60 minute load stays open | Built config and `/proc/config.gz` if present; `fz-powercheck --thermal --load --minutes 10 --abort-c 95`; c1 reports; 30-60 min not run |
 | Kernel emergency power-off backstop | The running kernel is the pinned rebuilt kernel whose emergency power-off delay is 10000 ms (this is not proof that a forced power-off was exercised) | **laptop (0.4)**: c1 boot 1 on 2026-12-08 passed the kernel-backstop check with the pinned `#4 SMP PREEMPT_DYNAMIC Tue Dec  8 21:26:37 EET 2026` kernel and a 10000 ms delay. A forced power-off was not exercised | `fz-04-boot1`; c1 report |
 | Internal disk | Pre-udev read-only guard on `nvme*` disks and partitions; USB stick writable | **laptop (0.4)** for read-only after boot: c1 boot 1 on 2026-12-08 found the internal NVMe nodes read-only. That the flag is set before udev opens them is still shown only in QEMU. The older udev rule has earlier laptop evidence in main | `fz-internal-disk-ro.service`, `fz-internal-disk-ro`, initramfs `kestrel_disk_ro` and `--require-disk-ro`; `lsblk`, `blockdev --getro`; c1 boot 1; QEMU `FZ_NVME=1` for the before-udev timing |
-| Safe shutdown and recovery | Normal poweroff is clean; recovery gives a text console and checks NVMe read-only and USB writable | clean shutdown is carried (main, earlier boots); `fz-04-recovery` is code only (in main, unreleased); it ran once in the emulator on a combined test build, where its USB write check failed because the boot mount is read-only. c1's two runs ended with a restart to Windows, not the B3 recovery poweroff; `fz-04-recovery` has not run on c1 | B3 `fz-04-recovery`; previous-shutdown record; not run on c1 |
+| Safe shutdown and recovery | Normal poweroff is clean; recovery gives a text console and checks NVMe read-only and USB writable | clean shutdown is carried (main, earlier boots); `fz-04-recovery` is code only (in main, unreleased); it ran once in the emulator on a combined test build, where its USB write check failed because the boot mount is read-only. c1's two runs ended with a restart to Windows, not the B3 recovery poweroff; `fz-04-recovery` did not run on c1. **laptop (0.4)** on c2: 2026-12-13 the recovery entry ran by itself on the text console and passed 4/0 (USB stick writable, internal NVMe nodes read-only). The normal poweroff after recovery and a forced power-off are not tested | B3 `fz-04-recovery`; c2 report `fz-04-recovery-20261213T082829Z`; previous-shutdown record |
 | Bluetooth data | The controller powers on and pairs one device | **laptop (0.4)** for adapter/service: c1 boot 1 on 2026-12-08 passed the adapter/rfkill/bluez-service check; the bounded scan found 0 devices. Pairing one device is **not tested** and not claimed; skipped for 0.4 (owner decision 2026-12-11) | `fz-04-boot1`; c1 report |
 | Camera | The UVC camera enumerates and one frame is captured | **laptop (0.4)**: c1 boot 1 on 2026-12-08 passed the camera check (node and bounded one-frame attempt). A human view of the frame is not claimed; skipped for 0.4 (owner decision 2026-12-11) | `fz-04-boot1`; c1 report |
 | Software video playback | A sample plays with CPU decode; picture and CPU only, no audio judgement | **laptop (0.4)**: c1 boot 1 on 2026-12-08 passed the software video check (generated 3 s test pattern decoded to a null sink within 45 s). A visible moving picture is not claimed; the human check is skipped for 0.4 (owner decision 2026-12-11) | `fz-04-boot1`; c1 report |
@@ -121,7 +121,8 @@ reports are `fz-04-boot1`, `fz-04-boot2` and `fz-04-all-20261209T070124Z` from 2
 
 1. 0.3 is released and its safety list is closed; otherwise 0.4 is re-scoped.
 2. The owner accepts this scope, the safety list and the claim boundary.
-3. B3 (`fz-04-recovery`) on c1. B1's automatic checks, B2 and the 10-minute load have passed.
+3. B3 (`fz-04-recovery`) passed on c2 (2026-12-13). B1's automatic checks, B2 and the 10-minute
+   load have passed.
    B1's human questions are skipped for 0.4 by owner decision (2026-12-11) and will not be asked;
    those items stay unproven. A forced power-off during a one-time start and a 30-60 minute load
    stay untested.
