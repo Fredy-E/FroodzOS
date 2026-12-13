@@ -47,6 +47,7 @@ SDW_DEVICES = os.environ.get("FZ_ACCEPT_SDW", "/sys/bus/soundwire/devices")
 ALLOWED_FAILED = {"iio-sensor-proxy.service"}  # known and harmless on this laptop (no sensors hub)
 PASS, FAIL, SKIP, INFO = "pass", "fail", "skip", "info"
 FLATPAK_CAP_S = 1500  # one Flatpak install may run this long in the background before the report calls it a failure
+WIFI_SCAN_TIMEOUT = 20  # hard cap for the read-only band scan: a scan must never hold the acceptance test up
 APPIMAGE_NAME = "fz-accept-test.AppImage"
 APPIMAGE_STEM = "fz-accept-test"
 APPIMAGE_SOURCE = "/usr/bin/true"
@@ -160,6 +161,115 @@ def wifi_state(rows):
     if not wifi:
         return "none"
     return "connected" if any(r[2].startswith("connected") for r in wifi) else "down"
+
+
+def frequency_band(mhz):
+    """Frequency in MHz -> band name, with the exact ranges the 0.5 beta row uses."""
+    try:
+        freq = int(float(mhz))
+    except (TypeError, ValueError):
+        return "unknown"
+    if 2400 <= freq <= 2500:
+        return "2.4 GHz"
+    if 4900 <= freq <= 5900:
+        return "5 GHz"
+    if 5925 <= freq <= 7125:
+        return "6 GHz"
+    return "unknown"
+
+
+def frequency_channel(mhz):
+    """Centre frequency in MHz -> channel number for the three bands; None when it has none."""
+    try:
+        freq = int(float(mhz))
+    except (TypeError, ValueError):
+        return None
+    if freq == 2484:
+        return 14
+    if 2400 <= freq <= 2500:
+        channel = (freq - 2407) // 5
+    elif 4900 <= freq <= 4980:
+        channel = (freq - 4000) // 5
+    elif 5000 <= freq <= 5900:
+        channel = (freq - 5000) // 5
+    elif 5925 <= freq <= 7125:
+        channel = (freq - 5950) // 5
+    else:
+        return None
+    return channel if channel >= 1 else None
+
+
+def parse_iw_dev(text):
+    """`iw dev` -> interface names in the order iw lists them."""
+    return re.findall(r"^\s*Interface\s+(\S+)", text or "", re.M)
+
+
+def parse_iw_link(text):
+    """`iw dev <if> link` -> frequency, signal and bitrate only; SSIDs and addresses are never kept."""
+    if not text or "not connected" in text.lower():
+        return {}
+    info = {}
+    m = re.search(r"^\s*freq:\s*([\d.]+)(?:\s*MHz)?", text, re.M)
+    if m:
+        info["freq"] = int(float(m.group(1)))
+    m = re.search(r"^\s*signal:\s*(-?[\d.]+)\s*dBm", text, re.M)
+    if m:
+        info["signal"] = "%s dBm" % m.group(1)
+    m = re.search(r"^\s*tx bitrate:\s*([\d.]+\s*\S+)", text, re.M) or \
+        re.search(r"^\s*rx bitrate:\s*([\d.]+\s*\S+)", text, re.M)
+    if m:
+        info["bitrate"] = " ".join(m.group(1).split())
+    return info
+
+
+def parse_nmcli_wifi_row(text):
+    """The active row of `nmcli -t --rescan no -f IN-USE,FREQ,SIGNAL,RATE dev wifi` -> link facts."""
+    for line in (text or "").splitlines():
+        if not line.startswith("*"):
+            continue
+        parts = line.split(":")
+        if len(parts) < 4:
+            continue
+        info = {}
+        m = re.search(r"(\d+)", parts[1])
+        if m:
+            info["freq"] = int(m.group(1))
+        m = re.search(r"(-?\d+)", parts[2])
+        if m:
+            info["signal"] = m.group(1) + "/100"  # nmcli's SIGNAL is quality, not dBm
+        rate = parts[3].strip()
+        if rate:
+            info["bitrate"] = rate
+        return info
+    return {}
+
+
+def parse_iw_scan(text):
+    """`iw dev <if> scan` -> (access points per band, unknown-band count); only frequency is read."""
+    counts = {"2.4 GHz": 0, "5 GHz": 0, "6 GHz": 0}
+    unknown = 0
+    for block in re.split(r"(?m)^BSS\s", text or "")[1:]:
+        m = re.search(r"(?m)^\s*freq:\s*([\d.]+)", block)
+        band = frequency_band(m.group(1) if m else None)
+        if band in counts:
+            counts[band] += 1
+        else:
+            unknown += 1
+    return counts, unknown
+
+
+def link_summary(info):
+    """One short line from parsed link facts: no name or address can get in."""
+    if not info:
+        return ""
+    freq = info.get("freq")
+    channel = frequency_channel(freq)
+    parts = ["%d MHz" % freq if freq else "frequency unknown", "band " + frequency_band(freq),
+             "channel %d" % channel if channel else "channel unknown"]
+    parts.append("signal " + info["signal"] if info.get("signal") else "signal unknown")
+    parts.append("bitrate " + info["bitrate"] if info.get("bitrate") else "bitrate unknown")
+    return ", ".join(parts)
+
 
 
 def parse_fz_app_status(text):
@@ -391,6 +501,63 @@ def check_persistence(expect_binds=("home", "wifi", "flatpak", "pacman-cache")):
     return persistent
 
 
+def wifi_interface():
+    """The Wi-Fi interface to ask: `iw dev` first, then nmcli; "" when there is none."""
+    rc, out = sh("iw dev", 10)
+    if rc == 0:
+        names = parse_iw_dev(out)
+        if names:
+            return names[0]
+    rc, out = sh("nmcli -t -f DEVICE,TYPE dev", 10)
+    for device, kind, _state in parse_nmcli_devices(out):
+        if kind == "wifi":
+            return device
+    return ""
+
+
+def scan_summary(interface):
+    """One bounded read-only scan; every failure becomes a short reason, never an exception."""
+    if not interface:
+        return "scan not available: no Wi-Fi interface"
+    rc, out = sh("iw dev %s scan" % shlex.quote(interface), WIFI_SCAN_TIMEOUT)
+    if rc == 124:
+        return "scan not available: timed out after %d s" % WIFI_SCAN_TIMEOUT
+    if rc != 0:
+        low = (out or "").lower()
+        if "busy" in low:
+            reason = "device busy"
+        elif "permission" in low or "not permitted" in low:
+            reason = "not permitted"
+        else:
+            reason = "exit %s" % rc
+        return "scan not available: " + reason
+    counts, unknown = parse_iw_scan(out)
+    line = "%d access points on 2.4 GHz, %d on 5 GHz, %d on 6 GHz" % (
+        counts["2.4 GHz"], counts["5 GHz"], counts["6 GHz"])
+    return line + (", %d unknown band" % unknown if unknown else "")
+
+
+def check_wifi_band():
+    """INFO only: the link's band and a bounded count of APs per band. It never changes a verdict or the connection."""
+    interface = wifi_interface()
+    rc, link = 127, ""
+    if interface:
+        rc, link = sh("iw dev %s link" % shlex.quote(interface), 15)
+    info = parse_iw_link(link) if rc == 0 else {}
+    if not info and "not connected" not in (link or "").lower():
+        rc, rows = sh("nmcli -t --rescan no -f IN-USE,FREQ,SIGNAL,RATE dev wifi", 20)
+        if rc == 0:
+            info = parse_nmcli_wifi_row(rows)
+    if info:
+        detail = link_summary(info)
+    elif "not connected" in (link or "").lower():
+        detail = "not connected"
+    else:
+        detail = "unknown (iw and nmcli gave no usable link data)"
+    add("wifi-band", "Wi-Fi band in use", INFO, detail)
+    add("wifi-scan", "Access points seen per band (read-only scan)", INFO, scan_summary(interface))
+
+
 def check_network(started):
     rc, dev = sh("nmcli -t -f DEVICE,TYPE,STATE dev")
     state = wifi_state(parse_nmcli_devices(dev))
@@ -398,6 +565,7 @@ def check_network(started):
         add("wifi", "Wi-Fi connected", SKIP, "no Wi-Fi device")
         return state
     add("wifi", "Wi-Fi connected", PASS if state == "connected" else FAIL, state)
+    check_wifi_band()
     if state != "connected":
         return state
     rc, route = sh("ip route | grep -c '^default'")
