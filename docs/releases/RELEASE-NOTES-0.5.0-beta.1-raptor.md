@@ -24,7 +24,8 @@ They are not 0.5 evidence.
 - **`fz-05-load`, the 45-minute load gate:** defaults to 45 minutes and an abort at 95 C, refuses
   to start without an online charger or inside a desktop, and writes a `B5-load` report. It reuses
   `fz-powercheck` and changes no thermal, cooling, cpufreq or power setting. Code merged; unit
-  tests only; no 45-minute load has run and no 0.5 image contains it.
+  tests, plus one 45-minute run on the 0.4 candidate c3 (2026-12-14: PASS, maximum 90.0 C); no 0.5
+  image contains it.
 - **SumatraPDF 3.6.1 ARM64, the third pinned Windows app:** `fz-accept` pins the optional
   `SumatraPDF-3.6.1-arm64-install.exe`, installs it with `-install -silent`, starts it with
   `-list-printers -silent`, and checks survival after a restart. Code merged; unit tests only; no
@@ -47,7 +48,7 @@ the plan (`fz-05-boot1`, `fz-05-boot2`, `fz-05-recovery`) do not exist.
 | Item | State |
 |---|---|
 | 0.5 build recipe, image, manifest, checksums, signature, tag | None. No 0.5 build record, recipe, manifest, image or tag exists; there is no candidate. |
-| `fz-05-load` | Code merged in main with unit tests. Not in an image. Not run on the laptop; no 45-minute result. |
+| `fz-05-load` | Code merged in main with unit tests. Ran once on the 0.4 candidate c3 (2026-12-14): PASS, 45 min, maximum 90.0 C, guard cap at its lowest step in 94 % of samples. No 0.5 image contains it. |
 | SumatraPDF pin | Code merged in `fz-accept` with unit tests. Not in an image. Not installed, started or survived on the laptop. |
 | First-run help | Code merged with unit tests. Not in an image. Not run at a desktop login. |
 | `fz-waydroid lifecycle` | Code merged with unit tests against a fake `waydroid`. Not in an image. Never run on a real Waydroid install or on the laptop. |
@@ -66,12 +67,12 @@ evidence.
 
 ### Not proven on hardware
 
-- The 45-minute load (`fz-05-load` is not in an image and has never run).
+- The 45-minute load on the beta candidate (`fz-05-load` passed once on the 0.4 candidate c3, 2026-12-14).
 - A SumatraPDF install, start and survival after a restart (no 0.5 run).
 - The first-run help window at a real desktop login.
 - The Android app lifecycle, DNS/HTTPS and app data across a restart.
-- 5 GHz, USB Ethernet when no adapter is supplied, a forced power-off during a one-time start and
-  a 30-60 minute load.
+- 5 GHz on the beta candidate (reached on c3, 2026-12-14), 2.4 GHz by band record, USB Ethernet
+  when no adapter is supplied and a forced power-off during a one-time start.
 - Every inherited 0.4 row. B1's human questions were answered yes on 0.4 candidate c2
   (2026-12-13) and are 0.4 evidence only; the still-unproven 0.4 items (brightness persistence,
   three-finger gestures) stay unproven, and none of that is a 0.5 claim.

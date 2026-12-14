@@ -183,6 +183,52 @@ owner at the desktop, entry "keep files, with sound"; report `fz-04-boot1-202612
   clicks and brightness keys are covered by the answers above.
 - The charger was not connected during this run (no load was run in it).
 
+### Candidate c3 (2026-12-14)
+
+c3 is c2 plus pull requests #80 and #81: `fz-accept` records the Wi-Fi band in use, and the hands-off
+test can run the 0.5 load gate `fz-05-load` (opt-in `-Gate05`). Same root base, kernel and
+boot-image pins as c1 and c2. It is still a 0.4.0-alpha.1 build; no 0.5 candidate exists.
+
+| Item | Value |
+|---|---|
+| Build id | `viper-public-alpha-20261213.1` |
+| Source commit | `bfd91a26c6b1f8d6178b5415cad582475ce3edbf` |
+| Image | `FroodzOS-0.4.0-alpha.1-viper-c3.img`, 1660944384 bytes, sha256 `50b5879ff193ac17cd7659547889da1df8eb89c198e96dbc6002b63c7acee518` |
+| Root filesystem | `airootfs-c3.sfs`, sha256 `207f85869ce08a994129e18fab50b42393bea5646c8e4cdcf683725ad2a73458` |
+| Kernel | unchanged (`Image-r53`, sha256 `efceebe3...bd3808`) |
+
+Emulator (not hardware evidence): QEMU main test exit 0, no failed units; the cycle test exit 0
+with the same two emulator-only failures as c1 and c2 (battery and temperature). The root differs
+from c2 only in `fz-04-all`, `fz-04-autorun`, `fz-accept` and build metadata.
+
+Laptop run 5 (2026-12-14, one command from Windows; request `20261214T171519Z`, started with
+`fz-stick-test.ps1 OneShot -Yes -Then windows -Restart -Load -Gate05 -Recovery`, charger connected,
+under an hour from the restart to the return to Windows, nothing typed on the stick):
+
+- `fz-04-boot1`: 52 pass, 0 fail, 14 skip, 9 incomplete (human questions not asked, as in run 3).
+- `fz-04-boot2` after the restart: 32 pass, 0 fail, 2 skip, 1 incomplete (the load, which runs
+  afterwards on the text console).
+- **Wi-Fi band (first run of the new INFO items):** both boots were connected on **5 GHz**: 5240 MHz,
+  channel 48, signal -57 and -56 dBm, 351 MBit/s, 0 disconnect events; downloads of 6.3 MB ran at
+  0.5 MB/s (boot 1) and 2.7 MB/s (boot 2). The per-band access point scan answered
+  "scan not available: not permitted" on both boots, so there is no 2.4 GHz or 6 GHz count. No
+  earlier run recorded the band, so 2.4 GHz is still not shown by a band record.
+- **45-minute load gate `fz-05-load`, first run ever: PASS.** Charger online, 8 workers, 2689
+  samples in 45.00 min, maximum **90.0 C** at `cpu1-1-btm-thermal` (`thermal_zone17`), below the 95 C
+  abort limit, stopped: completed, `fz-powercheck` exit 0. 20 of 20 CPU/cpuss zones read, 25 active
+  zones of 32 expected. The thermal guard's CPU cap sat at its lowest step (2380800 of 2956800 kHz)
+  in 2527 of 2689 samples (94 %) on both CPU policies, so the load ran with the cores held at the
+  bottom of the guard's range; the heat stayed below 95 C because of that cap, not because the
+  machine had spare cooling. The forced power-off fallback was not exercised.
+- **B3** `fz-04-recovery` on the text-console recovery entry, run by itself: 4 pass, 0 fail.
+- The laptop returned to Windows by itself; the stick's firmware entry was removed afterwards.
+- Owner observation, not a measurement: at the laptop the owner said the run "seems fine" and that
+  the **fan is quieter than in Windows**. There is no fan tachometer, so this is recorded only as a
+  remark. It fits the capped CPU above (lower clocks, less heat), and it also means the load
+  result does not show full-speed performance.
+- Not covered: 2.4 GHz by band, forced power-off, Android lifecycle (no image or APK on the stick),
+  the optional fourth app, B1's human questions on c3 (they were answered on c2 in run 4).
+
 ### Tool fixes after the runs
 
 Both were merged on 2026-12-10 (pull request #66). They change only the Windows tool, not the
@@ -199,7 +245,7 @@ image.
 - Microphone (needs a person).
 - Bluetooth pairing with a device.
 - Forced power-off during a one-time start.
-- A 30-60 minute load.
+- A 30-60 minute load beyond the single 45-minute `fz-05-load` run on c3 (below).
 - GPU test A (optional, parked).
 - B1's human questions on c1: both c1 runs were hands-off, so they were not asked and the c1
   verdict stays INCOMPLETE as recorded. They were asked and answered yes on c2 (run 4 above).
@@ -212,7 +258,7 @@ image.
 
 ### Release status
 
-No tag and no release. B1's eight human questions were answered yes on candidate c2 on
+No tag and no release. The 45-minute load gate passed once on candidate c3 on 2026-12-14. B1's eight human questions were answered yes on candidate c2 on
 2026-12-13 (the c1 B1 verdict stays INCOMPLETE as recorded). B1's automatic checks and the
 10-minute load passed, and B3 (`fz-04-recovery`) passed on c2. `v0.4.0-alpha.1` stays blocked on
 the owner's rights review (Helium trademark/artwork) and the signing key.

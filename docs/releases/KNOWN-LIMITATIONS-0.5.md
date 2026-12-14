@@ -71,17 +71,22 @@ unqualified because 0.4 is not released.
 
 ## Network, power and battery
 
-- **5 GHz is claimed only if B1 reaches a 5 GHz AP.** Otherwise it is explicitly out with the
-  observed reason. 2.4 GHz, reconnect and a real download are carried from earlier laptop images.
+- **5 GHz was reached on 2026-12-14** (candidate c3: 5240 MHz, channel 48, -57 dBm, downloads
+  worked, 0 disconnects); the beta candidate must repeat it. 2.4 GHz, reconnect and a real
+  download are carried from earlier laptop images, but no earlier run recorded the band, so a
+  2.4 GHz run is still needed. The per-band access point scan was refused ("not permitted").
 - **USB Ethernet is claimed only if the owner supplies an adapter.** Otherwise it is out, not a
   failure.
-- **The 30-60 minute all-core load has never run.** The 45-minute gate (`fz-05-load`) is code only
-  (in main, unreleased) and has never run. A load that reaches 95 C is a failed check.
-  The beta is not a beta if the load fails.
+- **The 45-minute all-core load ran once, on the 0.4 candidate c3 (2026-12-14): PASS, maximum
+  90.0 C.** The thermal guard held the CPU at its lowest cap step in 94 % of the samples, so the
+  load did not show full-speed behaviour. The beta candidate must pass it again. A load that
+  reaches 95 C is a failed check. The beta is not a beta if the load fails.
 - **Battery life and charge limiting are not characterised.**
 - **The left/right speaker swap remains on some boots.** `fz-swap-lr` swaps it back. Sound output
   is not re-tested.
-- **No fan tachometer; no thermal response claim beyond the recorded temperatures.**
+- **No fan tachometer; no thermal response claim beyond the recorded temperatures.** The owner
+  remarked on 2026-12-14 that the fan is quieter than in Windows; that is a remark, not a
+  measurement.
 
 ## Input and desktop
 
