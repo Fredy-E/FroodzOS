@@ -47,7 +47,7 @@ SDW_DEVICES = os.environ.get("FZ_ACCEPT_SDW", "/sys/bus/soundwire/devices")
 ALLOWED_FAILED = {"iio-sensor-proxy.service"}  # known and harmless on this laptop (no sensors hub)
 PASS, FAIL, SKIP, INFO = "pass", "fail", "skip", "info"
 FLATPAK_CAP_S = 1500  # one Flatpak install may run this long in the background before the report calls it a failure
-WIFI_SCAN_TIMEOUT = 20  # hard cap for the read-only band scan: a scan must never hold the acceptance test up
+WIFI_SCAN_TIMEOUT = 20  # hard cap per read-only band query: cached results must never hold the acceptance test up
 APPIMAGE_NAME = "fz-accept-test.AppImage"
 APPIMAGE_STEM = "fz-accept-test"
 APPIMAGE_SOURCE = "/usr/bin/true"
@@ -245,12 +245,28 @@ def parse_nmcli_wifi_row(text):
 
 
 def parse_iw_scan(text):
-    """`iw dev <if> scan` -> (access points per band, unknown-band count); only frequency is read."""
+    """`iw dev <if> scan dump` -> (access points per band, unknown-band count); only frequency is read."""
     counts = {"2.4 GHz": 0, "5 GHz": 0, "6 GHz": 0}
     unknown = 0
     for block in re.split(r"(?m)^BSS\s", text or "")[1:]:
         m = re.search(r"(?m)^\s*freq:\s*([\d.]+)", block)
         band = frequency_band(m.group(1) if m else None)
+        if band in counts:
+            counts[band] += 1
+        else:
+            unknown += 1
+    return counts, unknown
+
+
+def parse_nmcli_scan_freqs(text):
+    """`nmcli -t --rescan no -f FREQ dev wifi list` -> (access points per band, unknown-band count); no names are kept."""
+    counts = {"2.4 GHz": 0, "5 GHz": 0, "6 GHz": 0}
+    unknown = 0
+    for line in (text or "").splitlines():
+        if not line.strip():
+            continue
+        m = re.search(r"\d+(?:\.\d+)?", line)
+        band = frequency_band(m.group(0) if m else None)
         if band in counts:
             counts[band] += 1
         else:
@@ -515,26 +531,50 @@ def wifi_interface():
     return ""
 
 
-def scan_summary(interface):
-    """One bounded read-only scan; every failure becomes a short reason, never an exception."""
-    if not interface:
-        return "scan not available: no Wi-Fi interface"
-    rc, out = sh("iw dev %s scan" % shlex.quote(interface), WIFI_SCAN_TIMEOUT)
+def scan_error_reason(rc, out, timeout=WIFI_SCAN_TIMEOUT):
     if rc == 124:
-        return "scan not available: timed out after %d s" % WIFI_SCAN_TIMEOUT
+        return "timed out after %d s" % timeout
+    low = (out or "").lower()
+    if "busy" in low:
+        return "device busy"
+    if "permission" in low or "not permitted" in low:
+        return "not permitted"
     if rc != 0:
-        low = (out or "").lower()
-        if "busy" in low:
-            reason = "device busy"
-        elif "permission" in low or "not permitted" in low:
-            reason = "not permitted"
-        else:
-            reason = "exit %s" % rc
-        return "scan not available: " + reason
-    counts, unknown = parse_iw_scan(out)
+        return "exit %s" % rc
+    return "no cached results"
+
+
+def scan_counts_line(counts, unknown, source):
     line = "%d access points on 2.4 GHz, %d on 5 GHz, %d on 6 GHz" % (
         counts["2.4 GHz"], counts["5 GHz"], counts["6 GHz"])
-    return line + (", %d unknown band" % unknown if unknown else "")
+    if unknown:
+        line += ", %d unknown band" % unknown
+    return line + " (cached scan results from %s, no new scan started; age unknown, may be stale)" % source
+
+
+def scan_summary(interface):
+    """Read cached access point results without starting a scan; every failure becomes a short reason."""
+    if not interface:
+        return "scan results not available: no Wi-Fi interface"
+    quoted = shlex.quote(interface)
+    errors = []
+    rc, out = sh("iw dev %s scan dump" % quoted, WIFI_SCAN_TIMEOUT)
+    if rc == 0:
+        counts, unknown = parse_iw_scan(out)
+        if sum(counts.values()) + unknown:
+            return scan_counts_line(counts, unknown, "iw scan dump")
+        errors.append("iw scan dump: no cached results")
+    else:
+        errors.append("iw scan dump: " + scan_error_reason(rc, out))
+    rc, out = sh("nmcli -t --rescan no -f FREQ dev wifi list ifname %s" % quoted, WIFI_SCAN_TIMEOUT)
+    if rc == 0:
+        counts, unknown = parse_nmcli_scan_freqs(out)
+        if sum(counts.values()) + unknown:
+            return scan_counts_line(counts, unknown, "nmcli --rescan no")
+        errors.append("nmcli: no cached results")
+    else:
+        errors.append("nmcli: " + scan_error_reason(rc, out))
+    return "scan results not available: " + "; ".join(errors)
 
 
 def check_wifi_band():
@@ -555,7 +595,7 @@ def check_wifi_band():
     else:
         detail = "unknown (iw and nmcli gave no usable link data)"
     add("wifi-band", "Wi-Fi band in use", INFO, detail)
-    add("wifi-scan", "Access points seen per band (read-only scan)", INFO, scan_summary(interface))
+    add("wifi-scan", "Access points seen per band (cached scan results)", INFO, scan_summary(interface))
 
 
 def check_network(started):
