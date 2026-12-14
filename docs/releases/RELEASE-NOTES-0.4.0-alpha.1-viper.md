@@ -229,6 +229,34 @@ under an hour from the restart to the return to Windows, nothing typed on the st
 - Not covered: 2.4 GHz by band, forced power-off, Android lifecycle (no image or APK on the stick),
   the optional fourth app, B1's human questions on c3 (they were answered on c2 in run 4).
 
+### Candidate c4 (2026-12-14)
+
+c4 is c3 plus pull request #83: the per-band access point count reads cached scan results
+(`iw dev <if> scan dump`, then `nmcli --rescan no`) and never starts a scan. The root differs
+from c3 only in `fz-accept` and build metadata. Still a 0.4.0-alpha.1 build; no 0.5 candidate exists.
+
+| Item | Value |
+|---|---|
+| Build id | `viper-public-alpha-20261214.1` |
+| Source commit | `f3dfb76721647317120897cecae1fe5fdc3ec1c1` |
+| Image | `FroodzOS-0.4.0-alpha.1-viper-c4.img`, 1660944384 bytes, sha256 `c48e3d6e2be15d86443869a4dde234e67b7579703fcfc83dbe8a8fdd07e50148` |
+
+Emulator (not hardware evidence): QEMU main test exit 0, no failed units; the cycle test exit 0.
+
+Laptop run 6 (2026-12-14, request `20261214T200145Z`, `OneShot -Yes -Then windows -Restart -Recovery`,
+no 45-minute load, charger connected, on the 5 GHz network the laptop picked by itself, about
+20 minutes, nothing typed on the stick):
+
+- `fz-04-boot1`: 52 pass, 0 fail, 14 skip, 9 incomplete; `fz-04-boot2`: 32 pass, 0 fail, 2 skip,
+  1 incomplete (the load, not requested here); recovery check B3: 4 pass, 0 fail.
+- Wi-Fi: 5240 MHz, 5 GHz, channel 48, -55 and -57 dBm, 0 disconnect events, downloads 0.6 and
+  0.8 MB/s over 6.3 MB.
+- **The cached count works but shows only the connected access point:** "0 on 2.4 GHz, 1 on
+  5 GHz, 0 on 6 GHz (cached scan results from iw scan dump, no new scan started)" on both boots.
+  The kernel's cache held no neighbouring networks, so this does not show whether a 2.4 GHz
+  network is reachable. 2.4 GHz therefore stays unproven by a band record; it needs a run with
+  the laptop joined to a 2.4 GHz network.
+
 ### Tool fixes after the runs
 
 Both were merged on 2026-12-10 (pull request #66). They change only the Windows tool, not the
