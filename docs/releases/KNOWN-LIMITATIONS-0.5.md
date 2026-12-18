@@ -72,10 +72,12 @@ unqualified because 0.4 is not released.
 ## Network, power and battery
 
 - **5 GHz was reached on 2026-12-14** (candidate c3: 5240 MHz, channel 48, -57 dBm, downloads
-  worked, 0 disconnects); the beta candidate must repeat it. 2.4 GHz, reconnect and a real
-  download are carried from earlier laptop images, but no earlier run recorded the band, so a
-  2.4 GHz run is still needed. The per-band count was refused ("not permitted") on c3 and now reads cached results (c4),
-  which held only the connected 5 GHz access point, so it cannot show 2.4 GHz.
+  worked, 0 disconnects); the beta candidate must repeat it. **2.4 GHz was reached on
+  2026-12-18** (candidate c4: 2457 MHz, channel 10, -69 and -63 dBm, 104 MBit/s, downloads 1.9 and
+  2.4 MB/s, 0 disconnects) after limiting the stick's saved profile to 2.4 GHz for the test; the
+  beta candidate must repeat it. The stick joins its own saved network, so a band test needs
+  that saved profile limited to the band. The per-band count was refused ("not permitted") on c3
+  and now reads cached results (c4); it showed 7 and 6 access points on 2.4 GHz in this run.
 - **USB Ethernet is claimed only if the owner supplies an adapter.** Otherwise it is out, not a
   failure.
 - **The 45-minute all-core load ran once, on the 0.4 candidate c3 (2026-12-14): PASS, maximum
