@@ -71,8 +71,9 @@ evidence.
 - A SumatraPDF install, start and survival after a restart (no 0.5 run).
 - The first-run help window at a real desktop login.
 - The Android app lifecycle, DNS/HTTPS and app data across a restart.
-- 5 GHz on the beta candidate (reached on c3, 2026-12-14), 2.4 GHz by band record, USB Ethernet
-  when no adapter is supplied and a forced power-off during a one-time start.
+- 5 GHz (reached on c3, 2026-12-14) and 2.4 GHz (reached on c4, 2026-12-18, by band record) on the
+  beta candidate, USB Ethernet when no adapter is supplied and a forced power-off during a
+  one-time start.
 - Every inherited 0.4 row. B1's human questions were answered yes on 0.4 candidate c2
   (2026-12-13) and are 0.4 evidence only; the still-unproven 0.4 items (brightness persistence,
   three-finger gestures) stay unproven, and none of that is a 0.5 claim.

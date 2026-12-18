@@ -257,6 +257,26 @@ no 45-minute load, charger connected, on the 5 GHz network the laptop picked by 
   network is reachable. 2.4 GHz therefore stays unproven by a band record; it needs a run with
   the laptop joined to a 2.4 GHz network.
 
+Laptop run 7 (2026-12-18, one-time start into "keep files, with sound", charger connected, the
+owner at the keyboard): 2.4 GHz by band record.
+
+- A first try on 2026-12-15 failed to reach 2.4 GHz: the stick reconnected to its own saved 5 GHz
+  network (the saved profile is on the stick and does not follow the network Windows uses; that
+  run was PASS on 5240 MHz, channel 48). On 2026-12-18 the owner limited the stick's saved Wi-Fi
+  profile to 2.4 GHz with one `nmcli` line for this test, ran `fz-04-boot1`, and the same line
+  put the profile back to automatic.
+- Wi-Fi: **2457 MHz, 2.4 GHz, channel 10**, -69 and -63 dBm, 104.0 MBit/s, 0 disconnect events,
+  downloads 1.9 and 2.4 MB/s over 6.3 MB. Cached count: 7 on 2.4 GHz, 0 on 5 GHz, 0 on 6 GHz,
+  and 6 on 2.4 GHz, 2 on 5 GHz, 0 on 6 GHz on the second run. 2.4 GHz is now proven by a band
+  record on this laptop.
+- Verdict FAIL (50 pass, 2 fail) on both runs, one cause: the check "No kernel oops, BUG, panic
+  or lockup in dmesg" matched the Android container's own line `init: Command 'write
+  /proc/sys/kernel/panic_on_oops 1' ... Read-only file system` (the Waydroid container starts at
+  boot; kernel taint 0). "Run fz-accept" failed with it. This is a false positive in the test
+  tool, fixed in pull request #85; the image c4 still has the old check.
+- A saved profile the owner created on the stick during the session stays on its persistent
+  partition.
+
 ### Tool fixes after the runs
 
 Both were merged on 2026-12-10 (pull request #66). They change only the Windows tool, not the
