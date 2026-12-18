@@ -299,8 +299,11 @@ def parse_fz_app_status(text):
 
 def kernel_problems(text):
     """Count lines that mean a real kernel problem (not ordinary warnings)."""
-    pat = re.compile(r"Oops|BUG:|Kernel panic|Call trace|Unable to handle kernel|refcount_t:|soft lockup|hard LOCKUP|blocked for more than", re.I)
-    return [ln for ln in text.splitlines() if pat.search(ln) and "Waydroid" not in ln][:5]
+    # "Oops" is matched as a whole word: the Android container's init prints "panic_on_oops" into the kernel log, and
+    # lines the Android init writes ("init: ...") are never kernel problems (taint stays 0).
+    pat = re.compile(r"\bOops\b|BUG:|Kernel panic|Call trace|Unable to handle kernel|refcount_t:|soft lockup|hard LOCKUP|blocked for more than", re.I)
+    android_init = re.compile(r"(^|\] )init: ")
+    return [ln for ln in text.splitlines() if pat.search(ln) and "Waydroid" not in ln and not android_init.search(ln)][:5]
 
 
 def judge_prev_shutdown(dmesg_lines, ro_log):

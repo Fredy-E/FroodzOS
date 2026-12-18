@@ -48,6 +48,16 @@ class Parsers(unittest.TestCase):
         self.assertEqual(len(probs), 2)
         self.assertEqual(MOD.kernel_problems("clean\nstill clean"), [])
 
+    def test_kernel_problems_ignore_android_init_panic_on_oops(self):
+        # seen on the laptop on 2026-12-18: the Android container's init writes this line into dmesg (kernel taint 0)
+        line = ("[  406.506775] init: Command 'write /proc/sys/kernel/panic_on_oops 1' action=init (/system/etc/init/hw/init.rc:281) "
+                "took 0ms and failed: Unable to write to file '/proc/sys/kernel/panic_on_oops': open() failed: Read-only file system")
+        self.assertEqual(MOD.kernel_problems(line), [])
+        self.assertEqual(MOD.kernel_problems("init: Command 'write /proc/sys/kernel/panic_on_oops 1' failed"), [])
+        # real problems still count, including a real Oops next to the Android line
+        self.assertEqual(len(MOD.kernel_problems(line + "\n[ 500.1] Internal error: Oops: 0000000096000004 [#1] SMP")), 1)
+        self.assertEqual(len(MOD.kernel_problems("[ 7.0] Oops - bad mode")), 1)
+
     def test_prev_shutdown_judgement(self):
         dirty = "[    4.7] FAT-fs (sda1): Volume was not properly unmounted. Some data may be corrupt. Please run fsck."
         ok_log = "2026-11-29T17:30:51Z remount ro of /run/archiso/bootmnt ok after 0 retries"
