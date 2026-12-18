@@ -48,7 +48,7 @@ the plan (`fz-05-boot1`, `fz-05-boot2`, `fz-05-recovery`) do not exist.
 | Item | State |
 |---|---|
 | 0.5 build recipe, image, manifest, checksums, signature, tag | None. No 0.5 build record, recipe, manifest, image or tag exists; there is no candidate. |
-| `fz-05-load` | Code merged in main with unit tests. Ran once on the 0.4 candidate c3 (2026-12-14): PASS, 45 min, maximum 90.0 C, guard cap at its lowest step in 94 % of samples. No 0.5 image contains it. |
+| `fz-05-load` | Code merged in main with unit tests. Passed on the 0.4 candidates c3 (2026-12-14, maximum 90.0 C, CPU capped in 94 % of samples) and c5 (2026-12-18, maximum 91.5 C, capped in 98 %). No 0.5 image contains it. |
 | SumatraPDF pin | Code merged in `fz-accept` with unit tests. Not in an image. Not installed, started or survived on the laptop. |
 | First-run help | Code merged with unit tests. Not in an image. Not run at a desktop login. |
 | `fz-waydroid lifecycle` | Code merged with unit tests against a fake `waydroid`. Not in an image. Never run on a real Waydroid install or on the laptop. |
@@ -67,7 +67,7 @@ evidence.
 
 ### Not proven on hardware
 
-- The 45-minute load on the beta candidate (`fz-05-load` passed once on the 0.4 candidate c3, 2026-12-14).
+- The 45-minute load on the beta candidate (`fz-05-load` passed on the 0.4 candidates c3 and c5).
 - A SumatraPDF install, start and survival after a restart (no 0.5 run).
 - The first-run help window at a real desktop login.
 - The Android app lifecycle, DNS/HTTPS and app data across a restart.
