@@ -157,7 +157,7 @@ restart to the return to Windows, no typing on the stick):
 - `fz-04-boot2` after the restart: 32 pass, 0 fail, 2 skip; the home marker, htop, the test
   AppImage and the pinned 7-Zip arm64 and x64 builds survived, and a download ran at 2.4 MB/s.
 - 10-minute load (8 workers, 598 samples, abort limit 100 C): PASS, peak 90.7 C at
-  `cpu1-3-btm-thermal`; the CPU cap was at its lowest step (1670400 kHz) in 543 of 598 samples.
+  `cpu1-3-btm-thermal`; the CPU was capped in 543 of 598 samples (lowest cap reached 1670400 kHz).
 - **B3** `fz-04-recovery`, third boot on the text-console recovery entry, run by itself: 4 pass,
   0 fail (text console, USB stick writable, internal NVMe disk and 4 partitions read-only,
   `fz-powercheck` exit 0). It is the first B3 run on the laptop.
@@ -216,10 +216,10 @@ under an hour from the restart to the return to Windows, nothing typed on the st
 - **45-minute load gate `fz-05-load`, first run ever: PASS.** Charger online, 8 workers, 2689
   samples in 45.00 min, maximum **90.0 C** at `cpu1-1-btm-thermal` (`thermal_zone17`), below the 95 C
   abort limit, stopped: completed, `fz-powercheck` exit 0. 20 of 20 CPU/cpuss zones read, 25 active
-  zones of 32 expected. The thermal guard's CPU cap sat at its lowest step (2380800 of 2956800 kHz)
-  in 2527 of 2689 samples (94 %) on both CPU policies, so the load ran with the cores held at the
-  bottom of the guard's range; the heat stayed below 95 C because of that cap, not because the
-  machine had spare cooling. The forced power-off fallback was not exercised.
+  zones of 32 expected. The thermal guard capped the CPU in 2527 of 2689 samples (94 %) on both
+  CPU policies (lowest cap reached 2380800 of 2956800 kHz), so the load did not run at full speed;
+  the heat stayed below 95 C with that cap, not because the machine had spare cooling. The forced
+  power-off fallback was not exercised.
 - **B3** `fz-04-recovery` on the text-console recovery entry, run by itself: 4 pass, 0 fail.
 - The laptop returned to Windows by itself; the stick's firmware entry was removed afterwards.
 - Owner observation, not a measurement: at the laptop the owner said the run "seems fine" and that
@@ -276,6 +276,37 @@ owner at the keyboard): 2.4 GHz by band record.
   tool, fixed in pull request #85; the image c4 still has the old check.
 - A saved profile the owner created on the stick during the session stays on its persistent
   partition.
+
+### Candidate c5 (2026-12-18)
+
+c5 is c4 plus the fix for the false oops result (pull request #85). The root differs from c4 only
+in `fz-accept` and build noise (version strings, the source commit in the kernel backstop file,
+registry timestamps, pacman database files).
+
+| Item | Value |
+|---|---|
+| Build id | `viper-public-alpha-20261218.1` |
+| Source commit | `54fceae19592a775655fec4491214894fe65afc0` |
+| Image | `FroodzOS-0.4.0-alpha.1-viper-c5.img`, 1660944384 bytes, sha256 `81dd9142bcf66ed87a1744397f8c567b9785ad36c6743e99475843ccadbf4dd4` |
+
+Emulator (not hardware evidence): QEMU main test exit 0, no failed units; the cycle test exit 0.
+
+Laptop run 8 (2026-12-18, request `20261218T183310Z`, `OneShot -Yes -Then windows -Restart -Load
+-Gate05 -Recovery`, charger connected, about one hour, nothing typed on the stick): **verdict
+PASS**.
+
+- `fz-04-boot1`: 52 pass, 0 fail, 14 skip, 9 incomplete; `fz-04-boot2`: 32 pass, 0 fail, 2 skip,
+  1 incomplete (the load, run next); recovery check B3: 4 pass, 0 fail.
+- 45-minute `fz-05-load`: PASS, 8 workers, 2682 samples, maximum **91.5 C** at
+  `cpu1-3-btm-thermal`, below the 95 C abort limit, stopped: completed. The guard capped the CPU
+  in 2637 of 2682 samples (98 %), lowest cap reached 1440000 of 2956800 kHz, on both policies:
+  hotter and capped harder than on c3 (90.0 C, lowest cap 2380800).
+- Wi-Fi: 2457 MHz, 2.4 GHz, channel 10, -67 and -69 dBm, 0 disconnect events, downloads 3.0 and
+  0.5 MB/s over 6.3 MB. The stick picked this network by itself from its saved profiles.
+- The oops check read "taint=0 clean". The Android system was not started in this run, so the
+  Android line that c4 tripped on did not appear: **the fix is covered by a unit test, not yet by
+  a laptop run with Android up.**
+- The laptop returned to Windows by itself; the stick's firmware entry was removed afterwards.
 
 ### Tool fixes after the runs
 

@@ -80,9 +80,10 @@ unqualified because 0.4 is not released.
   and now reads cached results (c4); it showed 7 and 6 access points on 2.4 GHz in this run.
 - **USB Ethernet is claimed only if the owner supplies an adapter.** Otherwise it is out, not a
   failure.
-- **The 45-minute all-core load ran once, on the 0.4 candidate c3 (2026-12-14): PASS, maximum
-  90.0 C.** The thermal guard held the CPU at its lowest cap step in 94 % of the samples, so the
-  load did not show full-speed behaviour. The beta candidate must pass it again. A load that
+- **The 45-minute all-core load passed twice, on 0.4 candidates: c3 (2026-12-14, maximum
+  90.0 C) and c5 (2026-12-18, maximum 91.5 C).** The thermal guard capped the CPU in 94 % and
+  98 % of the samples (lowest cap reached 2.38 and 1.44 GHz of 2.96), so the load did not show
+  full-speed behaviour. The beta candidate must pass it again. A load that
   reaches 95 C is a failed check. The beta is not a beta if the load fails.
 - **Battery life and charge limiting are not characterised.**
 - **The left/right speaker swap remains on some boots.** `fz-swap-lr` swaps it back. Sound output
