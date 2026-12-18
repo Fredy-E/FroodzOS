@@ -307,6 +307,11 @@ PASS**.
   Android line that c4 tripped on did not appear: **the fix is covered by a unit test, not yet by
   a laptop run with Android up.**
 - The laptop returned to Windows by itself; the stick's firmware entry was removed afterwards.
+- Later the same evening, a manual c5 start had Android up and its kernel log held the
+  `panic_on_oops` init line; the machine was shut down before the checks ran, so there is no
+  `fz-accept` report. Run over that saved log on the Windows side, the old check flags 1 line and
+  the c5 check flags 0. The owner accepted this as proof of the fix; an on-device report with
+  Android up is still to come with a later run.
 
 ### Tool fixes after the runs
 
