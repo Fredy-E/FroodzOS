@@ -37,8 +37,8 @@ unqualified because 0.4 is not released.
 
 - **Only the declared Windows set is a claim.** The target is 7-Zip ARM64, 7-Zip x64, Notepad++
   ARM64 and SumatraPDF ARM64; the minimum is the 7-Zip pair plus one native ARM64 app. Today only
-  the 7-Zip pair has laptop evidence, and only on r43/r44 test images. The other target apps are
-  untested. VLC ARM64 and LibreOffice ARM64 are experimental, not part of the beta pass/fail set.
+  the 7-Zip pair has laptop evidence, most recently on 0.4 candidate c5 (2026-12-18: installed,
+  started and still started after a restart). The other target apps are untested. VLC ARM64 and LibreOffice ARM64 are experimental, not part of the beta pass/fail set.
 - **The sandbox is containment, not a guarantee.** A program run with `fz-wine-run` should not read
   the user's home folder, but the Flatpak, pacman and Nix trees remain visible to it, read-only,
   through `/var` and `/nix`. The network is open by default (`fz-wine-run --no-network` turns it
@@ -104,17 +104,17 @@ unqualified because 0.4 is not released.
   booted on every release.
 - **No guarantee that installed Windows programs appear in the menu** until the 0.5 menu work is
   merged and run on the laptop.
-- **No first-run help has been seen on a desktop.** The autostart entry and helper are code only
-  (in main, unreleased) and unit-tested. The update/data-loss warning text exists in `fz-help`, but
-  no first-run screen has run on the laptop.
+- **Nobody has confirmed seeing the first-run help.** It is in the 0.4 candidates since c2, and the
+  laptop journal shows it starting at the desktop login (c2, 2026-12-13; it kept running until the
+  restart about three minutes later). No person has confirmed the window or its text.
 
 ## Diagnostics and evidence
 
 - **One command per boot is the evidence model.** B1-B3 reports must name the board, the evidence
-  class and every check. The 0.5 boot wrappers (`fz-05-boot1`, `fz-05-boot2`, `fz-05-recovery`) do
-  not exist. `fz-05-load` is code only (in main, unreleased). The 0.4 wrappers are in main,
-  unreleased; `fz-04-boot1` and `fz-04-boot2` ran on candidate c1, and `fz-04-recovery` has not run
-  on the laptop.
+  class and every check. There are no separate 0.5 boot wrappers: the 0.5 run uses
+  `fz-04-all --gate05 --android --recovery`, which runs `fz-04-boot1`, `fz-04-boot2`, `fz-05-load`,
+  the Android check and `fz-04-recovery`. All except the Android check have passed on the laptop on
+  0.4 candidates; none is in a release.
 - **Emulator results are never hardware evidence.** A QEMU pass does not establish a radio, a
   thermal response, a camera, a microphone, a jack or a touchpad gesture.
 - **A skipped required human check is INCOMPLETE, never PASS.**

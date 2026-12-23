@@ -57,9 +57,9 @@ Raptor name does not force Beta.
 ## Thresholds and records
 
 - The load is 30-60 minutes, all cores, with the owner present, the charger connected, the lid open
-  and the laptop on a hard surface. `fz-05-load` (45 minutes, abort 95 C) is the form. It ran once
-  on the 0.4 candidate c3 (2026-12-14, PASS, maximum 90.0 C); the beta candidate must still pass it
-  itself. The exact minutes used are recorded.
+  and the laptop on a hard surface. `fz-05-load` (45 minutes, abort 95 C) is the form. It passed
+  on the 0.4 candidates c3 (2026-12-14, maximum 90.0 C) and c5 (2026-12-18, maximum 91.5 C); the
+  beta candidate must still pass it itself. The exact minutes used are recorded.
 - The thermal check requires 20 readable CPU/cpuss zones; 32 active zones are expected when every
   sensor validates. Fewer than 20 is a fail.
 - B1-B3 are the release evidence as well as the test evidence. The exact candidate is written once,

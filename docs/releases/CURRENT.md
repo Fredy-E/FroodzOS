@@ -1,6 +1,6 @@
 # Current FroodzOS development status
 
-Last updated 2026-12-04. Release history: [CHANGELOG.md](../../CHANGELOG.md). Declared scope: [SUPPORT-MATRIX-0.3.md](SUPPORT-MATRIX-0.3.md).
+Last updated 2026-12-23. Release history: [CHANGELOG.md](../../CHANGELOG.md). Declared scope: [SUPPORT-MATRIX-0.3.md](SUPPORT-MATRIX-0.3.md).
 How the laptop evidence is produced: [ACCEPTANCE.md](ACCEPTANCE.md).
 
 ## Identity
@@ -11,6 +11,7 @@ How the laptop evidence is produced: [ACCEPTANCE.md](ACCEPTANCE.md).
 | Selected codename | **Hellcat** |
 | Milestone | **FroodzOS 0.3 Hellcat — ARM64 Alpha** (`v0.3.0-alpha.1`); before it `v0.2.0-alpha.2`, `v0.2.0-alpha.1` Chaffee and `v0.1.0-alpha.1` Maverick |
 | Current state | Third alpha released: Windows programs through Wine with FEX, for the declared test programs; next is 0.4 Viper. |
+| Next release in test | 0.4 Viper candidate c5 (`0.4.0-alpha.1`, build `viper-public-alpha-20261218.1`), not released: its automatic laptop run passed on 2026-12-18, including the 45-minute load and the recovery check. The tag waits for the owner's rights review, signing and authorisation; see [RELEASE-NOTES-0.4.0-alpha.1-viper.md](RELEASE-NOTES-0.4.0-alpha.1-viper.md) |
 | Initial experimental board | Lenovo IdeaPad Slim 3 15Q8X10 / 83N3, Snapdragon X1-26-100 |
 | Architecture | AArch64 / ARM64; no universal ARM64 support claim |
 | Alpha release | `v0.3.0-alpha.1`, declared scope only, released by owner decision without policy gate 1 |

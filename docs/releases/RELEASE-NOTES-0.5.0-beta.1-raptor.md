@@ -18,30 +18,31 @@ results. No 0.5 build exists to boot on this or any other machine.
 
 ## What 0.5 proposes to change since 0.4
 
-The four items below are **merged into main**. None is in an image and none has run on the laptop.
-They are not 0.5 evidence.
+The four items below are **merged into main** and are in the 0.4 candidate images since c2. What ran
+on the laptop is stated per item. Nothing here is 0.5 evidence.
 
 - **`fz-05-load`, the 45-minute load gate:** defaults to 45 minutes and an abort at 95 C, refuses
   to start without an online charger or inside a desktop, and writes a `B5-load` report. It reuses
   `fz-powercheck` and changes no thermal, cooling, cpufreq or power setting. Code merged; unit
-  tests, plus one 45-minute run on the 0.4 candidate c3 (2026-12-14: PASS, maximum 90.0 C); no 0.5
-  image contains it.
+  tests, plus 45-minute runs on the 0.4 candidates c3 (2026-12-14: PASS, maximum 90.0 C) and c5
+  (2026-12-18: PASS, maximum 91.5 C); no 0.5 image contains it.
 - **SumatraPDF 3.6.1 ARM64, the third pinned Windows app:** `fz-accept` pins the optional
   `SumatraPDF-3.6.1-arm64-install.exe`, installs it with `-install -silent`, starts it with
-  `-list-printers -silent`, and checks survival after a restart. Code merged; unit tests only; no
-  0.5 run has installed it. Only the 7-Zip pair has older laptop evidence, on r43/r44 **test
-  images**.
+  `-list-printers -silent`, and checks survival after a restart. Code merged; unit tests only; the
+  installer was never on the stick, so no run has installed it. Only the 7-Zip pair has laptop
+  evidence, most recently on 0.4 candidate c5 (2026-12-18).
 - **First-run help:** a KDE autostart entry shows `fz-help` once at the first Plasma login, guarded
   by a per-user marker in the home folder (a RAM-only home shows it again after power-on). Code
-  merged; unit tests only; not run on a real desktop or in an image.
+  merged with unit tests; it started at the desktop login on 0.4 candidate c2 (2026-12-13,
+  journal), but nobody confirmed the window.
 - **`fz-waydroid lifecycle`:** a two-phase `--before`/`--after` check that an app installs,
   launches, reaches DNS/HTTPS, is ARM64 and keeps its data across a restart. It downloads nothing
   and refuses Google apps. Code merged; unit tests with a fake `waydroid` only; it has never run on
   a real Waydroid install or on the laptop.
 
 The other 0.5 rows in [BETA-CRITERIA.md](BETA-CRITERIA.md) and
-[SUPPORT-MATRIX-0.5.md](SUPPORT-MATRIX-0.5.md) stay planned or carried. The 0.5 wrappers named by
-the plan (`fz-05-boot1`, `fz-05-boot2`, `fz-05-recovery`) do not exist.
+[SUPPORT-MATRIX-0.5.md](SUPPORT-MATRIX-0.5.md) stay planned or carried. The separate 0.5
+wrappers named by the plan are dropped; `fz-04-all --gate05 --android --recovery` runs every leg.
 
 ## What exists today
 
@@ -49,11 +50,11 @@ the plan (`fz-05-boot1`, `fz-05-boot2`, `fz-05-recovery`) do not exist.
 |---|---|
 | 0.5 build recipe, image, manifest, checksums, signature, tag | None. No 0.5 build record, recipe, manifest, image or tag exists; there is no candidate. |
 | `fz-05-load` | Code merged in main with unit tests. Passed on the 0.4 candidates c3 (2026-12-14, maximum 90.0 C, CPU capped in 94 % of samples) and c5 (2026-12-18, maximum 91.5 C, capped in 98 %). No 0.5 image contains it. |
-| SumatraPDF pin | Code merged in `fz-accept` with unit tests. Not in an image. Not installed, started or survived on the laptop. |
-| First-run help | Code merged with unit tests. Not in an image. Not run at a desktop login. |
-| `fz-waydroid lifecycle` | Code merged with unit tests against a fake `waydroid`. Not in an image. Never run on a real Waydroid install or on the laptop. |
+| SumatraPDF pin | Code merged in `fz-accept` with unit tests; in the 0.4 candidates since c2. Not installed, started or survived on the laptop (installer not on the stick). |
+| First-run help | Code merged with unit tests; in the 0.4 candidates since c2. Started at the desktop login on c2 (journal, 2026-12-13); the window was not confirmed by a person. |
+| `fz-waydroid lifecycle` | Code merged with unit tests against a fake `waydroid`; in the 0.4 candidates since c2. Never run on a real Waydroid install or on the laptop. |
 | 0.4 Viper | Not released; its safety list is not closed. No 0.5 row can be inherited. |
-| 0.5 diagnostic wrappers | `fz-05-boot1`, `fz-05-boot2` and `fz-05-recovery` do not exist. |
+| 0.5 test command | `fz-04-all --gate05 --android --recovery`. Without `--android` it passed on 0.4 candidates c3 and c5. No separate 0.5 wrappers are planned. |
 | Android today | An earlier image booted Android on the laptop (owner test, 2026-11-25, about 16 s, carried). F-Droid/app lifecycle, DNS/HTTPS and app-data persistence are untested. |
 
 ## Test results
@@ -69,7 +70,7 @@ evidence.
 
 - The 45-minute load on the beta candidate (`fz-05-load` passed on the 0.4 candidates c3 and c5).
 - A SumatraPDF install, start and survival after a restart (no 0.5 run).
-- The first-run help window at a real desktop login.
+- A person's confirmation of the first-run help window (it started at login on c2).
 - The Android app lifecycle, DNS/HTTPS and app data across a restart.
 - 5 GHz (reached on c3, 2026-12-14) and 2.4 GHz (reached on c4, 2026-12-18, by band record) on the
   beta candidate, USB Ethernet when no adapter is supplied and a forced power-off during a
