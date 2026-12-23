@@ -27,3 +27,27 @@ before the load starts and replaced by the final one; an interrupt still writes 
 
 `--report-dir DIR` overrides the report destination. This gate does not change `fz-04-all`, whose
 load keeps the 100 C abort on purpose as the thermal-guard test.
+
+## Whole 0.5 run and the gate checker (`tools/fz-beta-gate.py`)
+
+One command runs every leg on the laptop: `sudo fz-04-all --gate05 --android --recovery`, or from
+Windows `tools/fz-stick-test.ps1 OneShot -Yes -Then windows -Restart -Load -Gate05 -Android -Recovery`.
+
+Copy the stick's `Logs` folder to a computer and judge it there:
+
+```
+python tools/fz-beta-gate.py LOGS_COPY --build BUILD_ID [--out-of-scope 5ghz=REASON] [--json FILE]
+```
+
+The checker reads the JSON reports and judges rows 1-6 of
+[BETA-CRITERIA.md](releases/BETA-CRITERIA.md). Each row is PASS, FAIL or MISSING:
+
+- Missing, skipped or incomplete evidence is MISSING, never a pass.
+- Only live reports from the 83N3 that belong to the named build count.
+- Any failed check in that build's reports blocks the gate, also when another run passed and also
+  when no row names the check.
+- A version other than `0.5.x` can only end as REHEARSAL. Exit code 0 means that all six rows
+  passed on a 0.5 build; 1 means a failure; 2 means something is missing.
+
+It does not judge rows 7-9 or the owner's acceptance, and it writes nothing except the optional
+`--json` file outside the evidence folders.
