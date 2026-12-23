@@ -59,11 +59,11 @@ These were proposals for 0.4. Candidate c1 now carries most of them, and the c1 
 | Microphone device-tree routes | Change only in main, no device tree rebuilt from it; UCM files unchanged. Candidate c1 did not test the microphone: only the human question exists, the owner skipped it for 0.4 on 2026-12-11, and the microphone stays unproven. |
 | Bluetooth packages, camera work, video work, volume-key work | In candidate c1 and covered by the c1 boot 1 checks: Bluetooth adapter and service PASS (scan found 0 devices), camera PASS, software video PASS, keys PASS. Bluetooth pairing was not tested. |
 | GPU test A | Optional private side track in the combined tree; not staged, not booted, not release evidence. |
-| 0.3 release | Not released. The Windows 7-Zip carry is therefore not available to 0.4. |
+| 0.3 release | Released as `v0.3.0-alpha.1` on 2026-12-04 (root r46, the base of every 0.4 candidate). The pinned 7-Zip pair also passed install, start and restart on 0.4 candidate c5 itself (2026-12-18). |
 
 The r43/r44 **test images** documented in [SUPPORT-MATRIX-0.3.md](SUPPORT-MATRIX-0.3.md) passed
 two `fz-accept` stages on the laptop, including the pinned 7-Zip pair. Those are 0.3 test images,
-not a released 0.3 and not a 0.4 candidate.
+not the released 0.3 image and not a 0.4 candidate.
 
 ## Test results
 
