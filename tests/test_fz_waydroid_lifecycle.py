@@ -169,8 +169,9 @@ class WaydroidLifecycle(unittest.TestCase):
         self.write(self.way / "images/vendor.img", "vendor\n")
         self.persist = self.tmp / "run/fz-persist"
         self.persist.mkdir(parents=True)
-        self.runuser = self.tmp / "run/user"
-        self.runuser.mkdir(parents=True)
+        # a short path of its own: a socket name may not be longer than 107 characters
+        self.runuser = Path(tempfile.mkdtemp(prefix="fzr-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, str(self.runuser), True)
         self.calls = self.tmp / "calls"
         self.installed = self.write(self.tmp / "installed", "")
         self.running = self.tmp / "running"
