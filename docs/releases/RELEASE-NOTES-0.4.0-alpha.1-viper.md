@@ -307,7 +307,8 @@ PASS**.
   Android line that c4 tripped on did not appear: **the fix is covered by a unit test, not yet by
   a laptop run with Android up.**
 - The laptop returned to Windows by itself; the stick's firmware entry was removed afterwards.
-- Later the same evening, a manual c5 start had Android up and its kernel log held the
+- Later the same evening, a manual c5 start had the Android container started (Android itself stopped
+  within seconds, see candidate c6 below) and its kernel log held the
   `panic_on_oops` init line; the machine was shut down before the checks ran, so there is no
   `fz-accept` report. Run over that saved log on the Windows side, the old check flags 1 line and
   the c5 check flags 0. The owner accepted this as proof of the fix; an on-device report with
@@ -325,6 +326,34 @@ the 0.5 rows.
   cap 2188800 kHz. Recovery check: 4 pass, 0 fail. The laptop returned to Windows by itself.
 - Both failures were traced to the checks, not to the system, and reproduced on the build computer with
   the c5 files. The fixes change the image, so they need a new candidate and a new run.
+
+### Candidate c6 (2026-12-26)
+
+c6 is c5 plus the corrected SumatraPDF and Android checks (pull request #91 and what was merged with it). The boot
+images and the pinned base are the same.
+
+| Item | Value |
+|---|---|
+| Build id | `viper-public-alpha-20261226.1` |
+| Source commit | `96cdfb9b9cb4d10e0995af6eb35246b135611ba5` |
+| Image | `FroodzOS-0.4.0-alpha.1-viper-c6.img`, 1660944384 bytes, sha256 `8cc0cd04c281622ea5ef3dd799aa2d16a352676df76af7e67b65821cfd36a771` |
+
+A first start on 2026-12-26 reached the desktop and ran no test: the stick had been written without its logger
+marker file and test files, so it stayed read-only. The Windows tool now checks for them before it restarts the
+laptop (pull request #92).
+
+Laptop run 10 (2026-12-26, request `20261226T135222Z`, the 45-minute load, the 0.5 checks, Android and
+recovery, charger connected, one hour, nothing typed): **verdict FAIL**, through the Android row only.
+
+- `fz-04-boot1`: 54 pass, 0 fail; `fz-04-boot2`: 33 pass, 0 fail; recovery check: 4 pass, 0 fail.
+- 7-Zip ARM64, 7-Zip x64 and **SumatraPDF ARM64 installed, started and still started after the restart**; for
+  SumatraPDF this is the first pass on the laptop.
+- 45-minute `fz-05-load`: PASS, 2688 samples, maximum **90.7 C** at `cpu1-3-btm-thermal`, capped in 2593
+  samples (96 %), lowest cap 2188800 of 2956800 kHz.
+- Wi-Fi: 2422 MHz, 2.4 GHz, channel 3, -57 dBm, downloads 1.2 and 1.7 MB/s over 6.3 MB.
+- Android: the session started on the right display, then Android stopped within a second because its binder
+  devices were missing. Cause and fix: [ANDROID-0.5.md](../ANDROID-0.5.md). It needs a new image.
+- The laptop returned to Windows by itself.
 
 ### Tool fixes after the runs
 

@@ -117,8 +117,27 @@ such as `-c` for itself when `--` is missing.
 First laptop run (2026-12-23, 0.4 candidate c5): **FAIL before anything was installed.**
 The desktop's socket was `wayland-1`, the test gave Waydroid no name, and Waydroid gave up
 on `wayland-0`. The wait for the boot, the `--` and exit-status handling and `curl` were
-missing too and are fixed with it. The fixed check has run against the real Waydroid
-client with a stand-in for the container, not yet on the laptop.
+missing too and are fixed with it.
+
+Second laptop run (2026-12-26, 0.4 candidate c6): **FAIL, Android stopped within a second of starting.**
+The session started on `wayland-1`, so the first fault is gone. The kernel log shows Android's own services
+aborting on `Binder ioctl to obtain version failed: Inappropriate ioctl for device`, then
+`Got shutdown_command 'reboot,vold-failed'`; the check waited 240 s for an Android that was no longer there.
+
+## Binder device names
+
+`fz-waydroid init` loads the kernel module `binder_linux` plainly. It then offers `binder`, `hwbinder` and
+`vndbinder`, and Waydroid saves those names in `waydroid.cfg`. When Waydroid later loads the module itself, it
+asks for `anbox-binder`, `anbox-hwbinder` and `anbox-vndbinder`. The saved names are then missing, LXC puts empty
+files in their place, and Android aborts. So Android worked only in a boot in which `fz-waydroid check` or `init`
+had run first. This also stopped Android on c5 on 2026-12-18 (same lines in its kernel log).
+
+`waydroid-container.service` now loads the module before Waydroid does. Waydroid's own driver code was run in the
+emulator on the shipped kernel and c6 root: without that step all three saved names were missing, with it all three
+were devices. **A complete Android start with the fix has not run on the laptop yet.**
+
+`fz-waydroid lifecycle` also checks those devices first, reports an Android that stops by itself at once with the
+kernel's reason, and stops the session after a failed start.
 
 The state file is `/var/lib/waydroid/fz-lifecycle.state` (override with
 `--state FILE` or `FZ_WAYDROID_STATE`). It survives a restart only when
@@ -140,6 +159,6 @@ over it).
 Limits: this command does not prove that Android boots or that an app renders,
 and it makes no video, camera, media, sensor, 3D or Google Play claim. Only the
 apps in the table are checked; an app that is not listed is not claimed. The
-whole command is unit-tested with a fake `waydroid`; it has never run on a real
-Waydroid install or on the laptop, and its results are not hardware evidence.
+whole command is unit-tested with a fake `waydroid`; on the laptop it has run twice
+and failed both times (above).
 `selftest`, `init` and `report` are unchanged.

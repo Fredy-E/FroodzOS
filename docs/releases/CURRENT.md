@@ -11,7 +11,7 @@ How the laptop evidence is produced: [ACCEPTANCE.md](ACCEPTANCE.md).
 | Selected codename | **Hellcat** |
 | Milestone | **FroodzOS 0.3 Hellcat — ARM64 Alpha** (`v0.3.0-alpha.1`); before it `v0.2.0-alpha.2`, `v0.2.0-alpha.1` Chaffee and `v0.1.0-alpha.1` Maverick |
 | Current state | Third alpha released: Windows programs through Wine with FEX, for the declared test programs; next is 0.4 Viper. |
-| Next release in test | 0.4 Viper candidate c5 (`0.4.0-alpha.1`, build `viper-public-alpha-20261218.1`), not released: its automatic laptop run passed on 2026-12-18, including the 45-minute load and the recovery check. A second run on 2026-12-23 with the 0.5 checks added passed the same rows and failed on two 0.5 checks (SumatraPDF start, Android apps) through faults in the checks. The tag waits for the owner's rights review, signing and authorisation; see [RELEASE-NOTES-0.4.0-alpha.1-viper.md](RELEASE-NOTES-0.4.0-alpha.1-viper.md) |
+| Next release in test | 0.4 Viper candidate c6 (`0.4.0-alpha.1`, build `viper-public-alpha-20261226.1`), not released: on 2026-12-26 it passed all its 0.4 rows on the laptop without anyone touching it, including the 45-minute load, the recovery check and, for the first time, SumatraPDF. The 0.5 Android check failed through a fault in the image that is fixed since; the next candidate carries the fix. The tag waits for the owner's rights review, signing and authorisation; see [RELEASE-NOTES-0.4.0-alpha.1-viper.md](RELEASE-NOTES-0.4.0-alpha.1-viper.md) |
 | Initial experimental board | Lenovo IdeaPad Slim 3 15Q8X10 / 83N3, Snapdragon X1-26-100 |
 | Architecture | AArch64 / ARM64; no universal ARM64 support claim |
 | Alpha release | `v0.3.0-alpha.1`, declared scope only, released by owner decision without policy gate 1 |
