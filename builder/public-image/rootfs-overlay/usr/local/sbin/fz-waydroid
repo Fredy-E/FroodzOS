@@ -422,7 +422,7 @@ lc_network() {
   case "$L_HTTPS" in
     ok) lc_line "HTTPS inside Android: https://f-droid.org/ fetched with ${probe%% *} [ok]" ;;
     fail) lc_line "HTTPS inside Android: https://f-droid.org/ failed (${L_HTTPS_WHY:-unknown error}) [FAIL]"; LC_FAIL=$((LC_FAIL+1)) ;;
-    *) lc_line "HTTPS inside Android: not verified (no curl or wget in the Android image; check by hand) [info]" ;;
+    *) lc_line "HTTPS inside Android: not verified (no download tool in the Android image; check by hand) [info]" ;;
   esac
 }
 

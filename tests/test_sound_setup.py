@@ -69,7 +69,7 @@ class SoundSetup(unittest.TestCase):
         probe = '"curl -sS -f -L -m 45 -o /dev/null"'                # the lifecycle check's HTTPS probe inside Android: discards what it gets
         self.assertEqual(w.count(probe), 1)
         code = '\n'.join(line for line in w.replace(probe, '').splitlines() if not line.lstrip().startswith('#'))
-        self.assertNotIn('curl ', code)                              # no other use of curl
+        self.assertNotIn('curl', code)                               # no other use of curl
         self.assertIn('waydroid init -s VANILLA', w)                 # the image is fetched by waydroid itself, at the user's request
         self.assertIn('mountpoint -q "$P"', w)                       # data goes to the persistent partition, not the stick's boot files
         b = BUILD.read_text()
