@@ -222,6 +222,7 @@ Both 7-Zip installers and the sound-firmware folder were missing from the stick 
 |---|---|
 | Windows, before arming | `Run`/`OneShot` refuse to go on, and arm nothing, when the stick lacks something the requested parts need: free space, charger, Windows test installers, `apps.tsv` and every app in it (with its SHA-256). A missing or altered marker file is put back |
 | Windows, after arming | The marker, the request, `next_entry` and the one-time start are read back. If one is wrong, all of it is taken back and the computer is not restarted |
+| Windows, `Cancel` | It ended with an error when no restart was pending and left the stick armed (found in the rehearsal); it now always goes on |
 | Windows, one word | `-Full` means `-Load -Gate05 -Android -Recovery` |
 | FroodzOS | `fz-04-autorun` and `fz-04-all` make the boot stick writable themselves; the marker is no longer needed for a test to start (`fz-bootmnt-ro` still makes it read-only at shutdown) |
 | FroodzOS | A test that does not start says why on the desktop and in `FroodzOS-autorun/last-result.txt`; `Report` prints it |

@@ -316,6 +316,26 @@ class StickChecks(unittest.TestCase):
         self.assertEqual(len(_run_functions(self.root, code % "{abc}")), 3)
 
 
+class Cancel(unittest.TestCase):
+    def test_cancel_goes_on_when_nothing_is_pending(self):
+        block = SCRIPT[SCRIPT.index("'Cancel' {"):SCRIPT.index("'Report' {")]
+        self.assertIn("Invoke-Quiet { shutdown.exe /a }", block)
+        self.assertIn("Invoke-Quiet { bcdedit.exe /deletevalue '{fwbootmgr}' bootsequence }", block)
+        self.assertNotIn("& shutdown.exe", block)
+
+    @unittest.skipUnless(sys.platform == "win32", "needs Windows PowerShell")
+    def test_a_harmless_failure_does_not_end_the_script(self):
+        # Windows PowerShell 5.1, which runs the tool elevated, is the one that turned the error text into an end
+        fn = SCRIPT[SCRIPT.index("function Invoke-Quiet"):SCRIPT.index("function Get-TestStick")]
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "t.ps1"
+            script.write_text("$ErrorActionPreference = 'Stop'\n" + fn
+                              + "\n$rc = Invoke-Quiet { cmd.exe /c 'echo no 1>&2 & exit 5' }\n\"went on $rc\"\n", encoding="utf-8")
+            out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+                                  str(script)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.stdout.strip(), "went on 5")
+
+
 class Launcher(unittest.TestCase):
     def test_it_asks_for_administrator_rights_and_a_key_press(self):
         self.assertIn("net session", LAUNCHER)

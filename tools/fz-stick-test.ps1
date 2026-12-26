@@ -105,6 +105,15 @@ function Invoke-Bcdedit {
     return ($out | Out-String)
 }
 
+function Invoke-Quiet {
+    # exit code of a command that may fail without harm: with 'Stop', Windows PowerShell turns its error text into a
+    # terminating error (Cancel ended at 'no shutdown was in progress' and left the stick armed)
+    param([scriptblock]$Command)
+    $ErrorActionPreference = 'Continue'
+    & $Command 2>&1 | Out-Null
+    return $LASTEXITCODE
+}
+
 function Get-TestStick {
     # GPT sticks: Windows gives the EFI system partition no drive letter, so the volume is found by label first
     $vols = @(Get-Volume | Where-Object { $_.FileSystemLabel -eq $StickLabel })
@@ -472,9 +481,8 @@ switch ($Action) {
         Invoke-Restart
     }
     'Cancel' {
-        & shutdown.exe /a 2>$null | Out-Null
-        $out = & bcdedit.exe /deletevalue '{fwbootmgr}' bootsequence 2>&1
-        if ($LASTEXITCODE -eq 0) { Write-Output 'Removed the one-shot start from the firmware.' } else { Write-Output 'No one-shot start was set.' }
+        if ((Invoke-Quiet { shutdown.exe /a }) -eq 0) { Write-Output 'Stopped the pending restart.' }
+        if ((Invoke-Quiet { bcdedit.exe /deletevalue '{fwbootmgr}' bootsequence }) -eq 0) { Write-Output 'Removed the one-shot start from the firmware.' } else { Write-Output 'No one-shot start was set.' }
         $stick = $null
         try { $stick = Get-TestStick } catch { Write-Output "Stick not checked: $($_.Exception.Message)" }
         if ($stick) {
