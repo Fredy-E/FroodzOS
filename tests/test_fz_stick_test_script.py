@@ -6,9 +6,11 @@ The script changes firmware boot settings, so these tests pin what it may and ma
 script itself needs Windows, an elevated shell and the real stick. Only its displayorder parser is run (with pwsh, on
 sample bcdedit output), when pwsh is installed.
 """
+import hashlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -109,7 +111,8 @@ class Safety(unittest.TestCase):
 
     def test_oneshot_checks_the_stick_before_it_creates_the_entry(self):
         block = SCRIPT[SCRIPT.index("'OneShot' {"):SCRIPT.index("'Cancel' {")]
-        order = [block.index(x) for x in ("Get-TestStick", "Assert-StickReady", "Invoke-Setup", "Invoke-Run")]
+        order = [block.index(x) for x in ("Get-TestStick", "Assert-StickReady", "Assert-RunComplete", "Invoke-Setup",
+                                          "Invoke-Run")]
         self.assertEqual(order, sorted(order))
 
     def test_remove_deletes_only_the_entry_it_created(self):
@@ -123,7 +126,7 @@ class Safety(unittest.TestCase):
         self.assertIn("rearm = (-not $NoRearm)", SCRIPT)
         self.assertIn("[switch]$NoRearm", SCRIPT)
         # the stick, not this script, sets the second one-time start: this script still sets bootsequence in one place only
-        self.assertEqual(len(re.findall(r"'bootsequence'", SCRIPT)), 2)    # Run sets it, Remove clears it
+        self.assertEqual(len(re.findall(r"'bootsequence'", SCRIPT)), 3)    # Run sets it, Undo-Arm and Remove clear it
 
     def test_the_recovery_leg_is_an_opt_in_request_field_off_by_default(self):
         self.assertIn("[switch]$Recovery", SCRIPT)
@@ -145,6 +148,15 @@ class Safety(unittest.TestCase):
         run = SCRIPT[SCRIPT.index("function Invoke-Run"):SCRIPT.index("if (-not (Test-Admin))")]
         self.assertIn("$request = [ordered]@{ version = 1;", run)
         self.assertLess(run.index("$loadRequested ="), run.index("$request = [ordered]@{"))
+        self.assertIn("if ($Full) { $Load = $true; $Gate05 = $true; $Android = $true; $Recovery = $true }", SCRIPT)
+        self.assertLess(SCRIPT.index("if ($Full)"), SCRIPT.index("if ($Gate05 -and -not"))
+
+    def test_run_checks_first_arms_then_reads_back_and_only_then_restarts(self):
+        run = SCRIPT[SCRIPT.index("function Invoke-Run"):SCRIPT.index("if (-not (Test-Admin))")]
+        order = [run.index(x) for x in ("Assert-RunComplete", "Repair-Marker", "Set-NextEntry", "request.json",
+                                        "Set-OneTimeStart", "Get-ArmedProblems", "Undo-Arm", "throw (\"Not restarting",
+                                        "Invoke-Restart")]
+        self.assertEqual(order, sorted(order))
         self.assertIn('The Android app check is included', run)
         self.assertIn('The 0.5 load gate (fz-05-load) is included', run)
 
@@ -157,7 +169,10 @@ class Safety(unittest.TestCase):
         written = re.findall(r"WriteAllText\(\(Join-Path \$dir '([^']+)'\)|\$Stick\.Root '([^']+)'", SCRIPT)
         names = {a or b for a, b in written}
         self.assertTrue(names <= {"request.json", "boot\\grub\\grubenv", "FroodzOS-autorun", "boot\\grub\\grub.cfg",
-                                  "FroodzOS-autorun\\request.json", "FroodzOS-autorun\\recovery.json", "FroodzOS-autorun\\done", "Logs"}, names)
+                                  "FroodzOS-autorun\\request.json", "FroodzOS-autorun\\recovery.json", "FroodzOS-autorun\\done", "Logs",
+                                  "FroodzOS-autorun\\last-result.txt"}, names)
+        self.assertIn("$MarkerName = 'KESTREL-LOG-TARGET'", SCRIPT)
+        self.assertEqual(len(re.findall(r"WriteAll(?:Text|Bytes)\(", SCRIPT)), 3)     # grubenv, request, marker
 
 
 class GptStick(unittest.TestCase):
@@ -219,6 +234,86 @@ class DisplayOrderParser(unittest.TestCase):
 
     def test_single_entry(self):
         self.assertEqual(_run_display_order("displayorder            {bootmgr}\ntimeout 0\n"), "{bootmgr}")
+
+
+MARKER = "KESTREL_A64_USB_CAPTURE_V1"
+WINDOWS_TESTS = ("7z2606-arm64.exe", "7z2606-x64.exe", "SumatraPDF-3.6.1-arm64-install.exe")
+
+
+def _run_functions(root, code):
+    """Run the script's own check functions on a folder that stands in for the stick (no elevation, no real stick)."""
+    head = SCRIPT[SCRIPT.index("$GrubEnvSize = 1024"):SCRIPT.index("if ($Full)")]
+    body = SCRIPT[SCRIPT.index("function Read-GrubEnv"):SCRIPT.index("function Clear-NextEntry")]
+    checks = SCRIPT[SCRIPT.index("function Test-Marker"):SCRIPT.index("function Undo-Arm")]
+    with tempfile.TemporaryDirectory() as tmp:
+        script = Path(tmp) / "t.ps1"
+        script.write_text("param($Root)\n$ErrorActionPreference = 'Stop'\n" + head + body + checks + "\n" + code + "\n",
+                          encoding="utf-8")
+        out = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", str(script), str(root)],
+                             capture_output=True, text=True, timeout=120, check=True)
+    return [line for line in out.stdout.splitlines() if line.strip()]
+
+
+@unittest.skipUnless(PWSH and sys.platform == "win32", "needs pwsh on Windows (backslash paths)")
+class StickChecks(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        for name in ("boot/grub", "FroodzOS-autorun", "FroodzOS-addons/windows-tests", "FroodzOS-addons/android-apks"):
+            (self.root / name).mkdir(parents=True)
+        for name in WINDOWS_TESTS:
+            (self.root / "FroodzOS-addons/windows-tests" / name).write_bytes(b"x")
+        apks = self.root / "FroodzOS-addons/android-apks"
+        (apks / "a.apk").write_bytes(b"apk")
+        (apks / "apps.tsv").write_text("# package\tapk file\tsha256\norg.a\ta.apk\t%s\n"
+                                       % hashlib.sha256(b"apk").hexdigest())
+
+    def problems(self, free="1GB", battery="$false"):
+        return _run_functions(self.root, "Get-RunProblems $Root %s $true $true $true %s" % (free, battery))
+
+    def test_a_complete_stick_has_no_problem(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_the_c6_stick_is_refused(self):
+        # what the run of 2026-12-26 was started with: both 7-Zip installers were missing
+        for name in WINDOWS_TESTS[:2]:
+            (self.root / "FroodzOS-addons/windows-tests" / name).unlink()
+        self.assertEqual(len(self.problems()), 2)
+
+    def test_each_other_gap_is_named(self):
+        self.assertIn("free", self.problems(free="10MB")[0])
+        self.assertIn("charger", self.problems(battery="$true")[0])
+        apks = self.root / "FroodzOS-addons/android-apks"
+        (apks / "a.apk").write_bytes(b"other")
+        self.assertIn("damaged", self.problems()[0])
+        (apks / "a.apk").unlink()
+        self.assertIn("missing", self.problems()[0])
+        (apks / "apps.tsv").unlink()
+        self.assertIn("apps.tsv", self.problems()[0])
+
+    def test_the_marker_is_put_back_exactly_as_the_boot_logger_reads_it(self):
+        for old in (None, b"something else", (MARKER + "\r\n").encode()):
+            with self.subTest(old=old):
+                path = self.root / "KESTREL-LOG-TARGET"
+                path.unlink(missing_ok=True)
+                if old is not None:
+                    path.write_bytes(old)
+                _run_functions(self.root, "Repair-Marker $Root")
+                self.assertEqual(path.read_bytes(), (MARKER + "\n").encode())
+
+    def test_armed_state_is_read_back(self):
+        env = "# GRUB Environment Block\nnext_entry=fz_selftest\n"
+        (self.root / "boot/grub/grubenv").write_bytes(env.encode().ljust(1024, b"#"))
+        (self.root / "KESTREL-LOG-TARGET").write_bytes((MARKER + "\n").encode())
+        (self.root / "FroodzOS-autorun/request.json").write_text("{}")
+        code = "Get-ArmedProblems $Root '{}' 'fz_selftest' '{abc}' \"timeout 0`r`nbootsequence            %s`r`n\""
+        self.assertEqual(_run_functions(self.root, code % "{abc}"), [])
+        self.assertEqual(len(_run_functions(self.root, code % "{other}")), 1)
+        (self.root / "KESTREL-LOG-TARGET").unlink()
+        (self.root / "FroodzOS-autorun/request.json").unlink()
+        (self.root / "boot/grub/grubenv").unlink()
+        self.assertEqual(len(_run_functions(self.root, code % "{abc}")), 3)
 
 
 class Launcher(unittest.TestCase):

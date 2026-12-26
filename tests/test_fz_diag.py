@@ -56,6 +56,34 @@ class Verdict(unittest.TestCase):
         self.assertEqual(MOD.verdict(results)[0], "INCOMPLETE")
 
 
+class StickWritable(unittest.TestCase):
+    """The boot leaves the stick read-only without the logger's marker file (c6, 2026-12-26: the test never started)."""
+
+    def check(self, mounted, states, answer=(0, "")):
+        states, calls = iter(states), []
+        with mock.patch.object(MOD.os.path, "ismount", lambda p: mounted), \
+                mock.patch.object(MOD, "stick_read_only", lambda: next(states)), \
+                mock.patch.object(MOD, "run", lambda argv, timeout=30: calls.append(argv) or answer):
+            return MOD.ensure_stick_writable(), calls
+
+    def test_a_writable_stick_is_left_alone(self):
+        self.assertEqual(self.check(True, [False]), ((True, ""), []))
+
+    def test_a_read_only_stick_is_remounted_and_only_that_mount(self):
+        got, calls = self.check(True, [True, False])
+        self.assertEqual((got, calls), ((True, ""), [["mount", "-o", "remount,rw", MOD.BOOTMNT]]))
+
+    def test_a_refused_or_ineffective_remount_is_an_error_with_the_reason(self):
+        (ok, why), _ = self.check(True, [True], answer=(32, "write-protected"))
+        self.assertFalse(ok)
+        self.assertIn("write-protected", why)
+        self.assertFalse(self.check(True, [True, True])[0][0])
+
+    def test_nothing_is_mounted_by_it(self):
+        got, calls = self.check(False, [])
+        self.assertEqual((got[0], calls), (False, []))
+
+
 class DesktopThermalStop(unittest.TestCase):
     """The desktop's 80 C stop (kestrel-graphics.service) must be detectable, and fail open."""
 

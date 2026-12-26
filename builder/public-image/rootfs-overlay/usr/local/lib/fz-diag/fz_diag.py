@@ -449,6 +449,28 @@ def windows_boots_next():
                 and any(name.lower().endswith(WINDOWS_BOOT_FILE) for name in option["files"]))
 
 
+def stick_read_only():
+    """True when the boot stick is mounted read-only right now."""
+    return bool(os.statvfs(BOOTMNT).f_flag & os.ST_RDONLY)
+
+
+def ensure_stick_writable():
+    """The boot leaves the stick read-only unless its boot logger was switched on by a marker file on the stick; a run
+    that was asked for must not depend on that file, so make the mounted boot stick writable here.  Returns (ok, why).
+    Only the stick FroodzOS was started from is touched, and fz-bootmnt-ro makes it read-only again at shutdown."""
+    if not os.path.ismount(BOOTMNT):
+        return False, "the boot medium is not mounted (%s)" % BOOTMNT
+    try:
+        if not stick_read_only():
+            return True, ""
+        rc, out = run(["mount", "-o", "remount,rw", BOOTMNT], timeout=60)
+        if rc == 0 and not stick_read_only():
+            return True, ""
+    except OSError as exc:
+        return False, "cannot check the boot stick (%s)" % exc
+    return False, "the boot stick is read-only and could not be made writable (%s)" % (out or "exit %s" % rc)
+
+
 def _boot_log_dirs(create=False):
     if not os.path.ismount(BOOTMNT):
         return []  # a leftover directory is in RAM: a report there would be lost

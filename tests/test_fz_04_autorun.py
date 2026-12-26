@@ -90,7 +90,6 @@ class Validate(unittest.TestCase):
             (request(minutes="10"), "minutes must be"),
             (request(created_epoch="now"), "created_epoch"),
             (request(created_epoch=int(time.time()) - 13 * 3600), "stale"),
-            (request(created_epoch=int(time.time()) + 13 * 3600), "stale"),
         ):
             with self.subTest(raw=raw[:60]):
                 got, why = AUTO.validate(raw)
@@ -100,8 +99,12 @@ class Validate(unittest.TestCase):
     def test_a_clock_a_few_hours_off_is_still_accepted(self):
         got, _ = AUTO.validate(request(created_epoch=int(time.time()) - 2 * 3600))
         self.assertIsNotNone(got)
-        got, _ = AUTO.validate(request(created_epoch=int(time.time()) + 2 * 3600))
-        self.assertIsNotNone(got)
+
+    def test_a_clock_that_is_still_behind_does_not_refuse_the_request(self):
+        # until the network sets it, the laptop's clock can start at the day the image was built
+        for days in (0.1, 1, 30):
+            got, why = AUTO.validate(request(created_epoch=int(time.time() + days * 86400)))
+            self.assertIsNotNone(got, why)
 
 
 @unittest.skipIf(sys.platform == "win32", "uses POSIX paths and a fake child")
@@ -114,10 +117,13 @@ class Run(unittest.TestCase):
         self.dir.mkdir()
         self.calls = []
         self.request_present_at_start = []
+        self.writable = (True, "")
         for patcher in (
             mock.patch.object(AUTO.fz_diag, "BOOTMNT", str(self.mnt)),
             mock.patch.object(AUTO, "is_root", lambda: True),
             mock.patch.object(AUTO.fz_diag, "boot_id", lambda: "boot-one"),
+            mock.patch.object(AUTO.fz_diag, "PERSIST", str(self.mnt / "no-persist")),
+            mock.patch.object(AUTO.fz_diag, "ensure_stick_writable", lambda: self.writable),
             mock.patch.object(AUTO, "all_tool", lambda: "/usr/local/bin/fz-04-all"),
             mock.patch.object(AUTO.subprocess, "call", self.fake_call),
         ):
@@ -226,7 +232,8 @@ class Run(unittest.TestCase):
     def test_a_refused_request_is_set_aside_and_nothing_starts(self):
         self.put(request(then="format-the-disk"))
         rc, out, _ = self.run_main()
-        self.assertEqual((rc, self.calls), (1, []))
+        self.assertEqual((rc, len(self.calls)), (1, 1))
+        self.assert_notice("refused")
         self.assertIn("refused", out)
         self.assertFalse((self.dir / "request.json").exists())
         (path,) = self.done()
@@ -236,9 +243,29 @@ class Run(unittest.TestCase):
         self.put(request())
         with mock.patch.object(AUTO.os, "replace", mock.Mock(side_effect=OSError("read-only file system"))):
             rc, out, _ = self.run_main()
-        self.assertEqual((rc, self.calls), (1, []))
+        self.assertEqual((rc, len(self.calls)), (1, 1))
+        self.assert_notice("read-only file system")
         self.assertIn("not starting", out)
         self.assertTrue((self.dir / "request.json").exists())
+
+    def assert_notice(self, fragment):
+        """The only thing that ran is the message on the desktop, and the reason is kept on the stick."""
+        self.assertEqual(self.calls[0][:2], ["/usr/local/bin/fz-04-all", "--notice"])
+        self.assertIn(fragment, self.calls[0][2])
+        self.assertIn("NOT STARTED", (self.dir / "last-result.txt").read_text())
+
+    def test_a_stick_that_stays_read_only_is_reported_and_the_request_is_kept(self):
+        self.put(request())
+        self.writable = (False, "the boot stick is read-only and could not be made writable (x)")
+        rc, _, _ = self.run_main()
+        self.assertEqual((rc, len(self.calls)), (1, 1))
+        self.assert_notice("could not be made writable")
+        self.assertTrue((self.dir / "request.json").exists())
+
+    def test_a_start_is_recorded_for_the_report_in_windows(self):
+        self.put(request(id="run9"))
+        self.run_main()
+        self.assertIn("started request run9", (self.dir / "last-result.txt").read_text())
 
     def test_refuses_without_root(self):
         self.put(request())

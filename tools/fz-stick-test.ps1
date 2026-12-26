@@ -23,6 +23,11 @@
                FroodzOS-addons\android-apks\apps.tsv on the stick, boot 2 re-checks them after the restart. It never
                downloads anything and never initialises Android; if images or APKs are missing the run records SKIP
                and cannot be PASS.
+               -Full is all of them in one word: -Load -Gate05 -Android -Recovery.
+               Before anything is armed the stick must be complete (free space, charger, every file the requested
+               parts need); the marker file that lets the stick keep logs is put back when it is missing. After
+               arming, the request, the menu setting and the one-time start are read back. If anything is wrong the
+               tool says what, takes everything back and does NOT restart.
                The stick then runs fz-04-all by itself (fz-04-autorun) and, with -Then windows, restarts into this
                Windows when it is done. The firmware uses up the one-time start at the first boot, so the request also
                allows the stick to set the one-time start once more (BootNext, for this entry only) before the restart
@@ -46,7 +51,7 @@
 
   Needs an elevated PowerShell (bcdedit). Run from the repository folder, for example:
       .\tools\fz-stick-test.ps1 Status
-      .\tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Load] [-Recovery] [-Gate05] [-Android]   (Setup if needed + Run, in one go)
+      .\tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Full] or [-Load] [-Recovery] [-Gate05] [-Android]   (Setup if needed + Run, in one go)
       .\tools\fz-stick-test.ps1 Setup -Yes
       .\tools\fz-stick-test.ps1 Run -Yes -Then windows -Restart
       .\tools\fz-stick-test.ps1 Start -Entry 2 -Yes -Restart   (one start of menu entry 2; no automatic test)
@@ -62,6 +67,7 @@ param(
     [switch]$Recovery,
     [switch]$Gate05,
     [switch]$Android,
+    [switch]$Full,
     [ValidateRange(1, 60)]
     [double]$Minutes = 10,
     [ValidateSet('windows', 'poweroff', 'stay')]
@@ -79,6 +85,11 @@ $StickModel = 'Kingston DataTraveler 3.0'
 $EntryPath = '\EFI\BOOT\BOOTAA64.EFI'
 $GrubEnvSize = 1024
 $GrubEnvHeader = "# GRUB Environment Block`n"
+$MarkerName = 'KESTREL-LOG-TARGET'
+$MarkerText = 'KESTREL_A64_USB_CAPTURE_V1'
+$MinFreeBytes = 64MB
+$WindowsTestFiles = '7z2606-arm64.exe', '7z2606-x64.exe', 'SumatraPDF-3.6.1-arm64-install.exe'
+if ($Full) { $Load = $true; $Gate05 = $true; $Android = $true; $Recovery = $true }
 $Gate05Minutes = $Minutes
 if ($Gate05 -and -not $PSBoundParameters.ContainsKey('Minutes')) { $Gate05Minutes = 45 }
 
@@ -254,6 +265,74 @@ function Assert-StickReady {
     if ($text -notmatch 'fz_test_autorun=1') { throw "The stick's test entries do not start the automatic test (needs the r51 or newer test build)." }
 }
 
+function Test-Marker {
+    # exact, as the boot reads it: a carriage return at the end would already make the boot ignore the file
+    param([string]$Root)
+    $path = Join-Path $Root $MarkerName
+    return ((Test-Path -LiteralPath $path) -and [IO.File]::ReadAllText($path).TrimEnd([char]10) -ceq $MarkerText)
+}
+
+function Repair-Marker {
+    # without this file the stick stays read-only after the boot and keeps no logs (c6, 2026-12-26: the test did not start)
+    param([string]$Root)
+    if (Test-Marker $Root) { return }
+    [IO.File]::WriteAllText((Join-Path $Root $MarkerName), "$MarkerText`n", (New-Object Text.UTF8Encoding($false)))
+    Write-Output "Put the log marker file back on the stick ($MarkerName)."
+}
+
+function Test-OnBattery {
+    # true only when Windows says the charger is not connected
+    $state = @(Get-CimInstance -Namespace root/wmi -ClassName BatteryStatus -ErrorAction SilentlyContinue)
+    return ($state.Count -gt 0 -and @($state | Where-Object { $_.PowerOnline }).Count -eq 0)
+}
+
+function Get-RunProblems {
+    # everything the requested parts need, checked before anything is armed; one line per problem, none = complete
+    param([string]$Root, [long]$FreeBytes, [bool]$NeedLoad, [bool]$NeedWindowsTests, [bool]$NeedAndroid, [bool]$OnBattery)
+    if ($FreeBytes -lt $MinFreeBytes) { "less than $($MinFreeBytes / 1MB) MB free on the stick's boot partition" }
+    if ($NeedLoad -and $OnBattery) { 'the charger is not connected (the load part needs it)' }
+    if ($NeedWindowsTests) {
+        foreach ($name in $WindowsTestFiles) {
+            if (-not (Test-Path -LiteralPath (Join-Path $Root "FroodzOS-addons\windows-tests\$name"))) { "missing FroodzOS-addons\windows-tests\$name" }
+        }
+    }
+    if ($NeedAndroid) {
+        $dir = Join-Path $Root 'FroodzOS-addons\android-apks'
+        $list = Join-Path $dir 'apps.tsv'
+        if (-not (Test-Path -LiteralPath $list)) { 'missing FroodzOS-addons\android-apks\apps.tsv'; return }
+        $rows = @(Get-Content -LiteralPath $list | Where-Object { $_.Trim() -and -not $_.StartsWith('#') })
+        if ($rows.Count -eq 0) { 'FroodzOS-addons\android-apks\apps.tsv lists no app' }
+        foreach ($row in $rows) {
+            $f = $row.Split("`t")
+            if ($f.Count -lt 3) { "unreadable line in apps.tsv: $row"; continue }
+            $apk = Join-Path $dir $f[1].Trim()
+            if (-not (Test-Path -LiteralPath $apk)) { "missing FroodzOS-addons\android-apks\$($f[1].Trim())"; continue }
+            if ((Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash -ne $f[2].Trim()) { "damaged file FroodzOS-addons\android-apks\$($f[1].Trim())" }
+        }
+    }
+}
+
+function Get-ArmedProblems {
+    # reads back what Run has just written; one line per problem, none = armed
+    param([string]$Root, [string]$Json, [string]$NextEntry, [string]$EntryId, [string]$FirmwareText)
+    if (-not (Test-Marker $Root)) { "the marker file $MarkerName is not on the stick" }
+    $request = Join-Path $Root 'FroodzOS-autorun\request.json'
+    if (-not (Test-Path -LiteralPath $request) -or [IO.File]::ReadAllText($request) -cne $Json) { 'the request on the stick is not the one just written' }
+    if ($NextEntry) {
+        $vars = Read-GrubEnv (Join-Path $Root 'boot\grub\grubenv')
+        if ($vars['next_entry'] -cne $NextEntry) { "the stick's one-shot menu entry is not $NextEntry" }
+    }
+    if ($FirmwareText -notmatch ('(?m)^bootsequence\s+' + [regex]::Escape($EntryId) + '\s*$')) { 'the one-time start is not set in the firmware' }
+}
+
+function Undo-Arm {
+    param($Stick)
+    try { Invoke-Bcdedit @('/deletevalue', '{fwbootmgr}', 'bootsequence') | Out-Null } catch { Write-Verbose 'no one-shot start was set' }
+    $req = Join-Path $Stick.Root 'FroodzOS-autorun\request.json'
+    if (Test-Path -LiteralPath $req) { Remove-Item -LiteralPath $req }
+    Clear-NextEntry $Stick
+}
+
 function Show-Status {
     param($Stick, $Entry)
     Write-Output ("Stick:           {0}: (disk {1}, {2}, not dirty)" -f $Stick.Letter, $Stick.Disk, $StickModel)
@@ -298,15 +377,26 @@ function Invoke-Setup {
     Write-Output ("Boot order after:  {0}" -f ((Get-DisplayOrder) -join ' '))
 }
 
+function Assert-RunComplete {
+    param($Stick)
+    $free = (Get-Volume -DriveLetter $Stick.Letter).SizeRemaining
+    $problems = @(Get-RunProblems $Stick.Root $free ([bool]($Load -or $Gate05)) ([bool]$Gate05) ([bool]$Android) (Test-OnBattery))
+    if ($problems.Count) { throw ("The stick is not ready, nothing was armed: " + ($problems -join '; ')) }
+}
+
 function Invoke-Run {
     param($Stick)
     Assert-StickReady $Stick
     if ($Recovery -and -not ((Get-Content -LiteralPath (Join-Path $Stick.Root 'boot\grub\grub.cfg') -Raw) -match '--id fz_recovery')) {
         throw "The stick's menu has no recovery entry (--id fz_recovery); -Recovery needs a build with the opt-in B3 leg."
     }
+    $loadRequested = [bool]($Load -or $Gate05)
+    Assert-RunComplete $Stick
     $entry = Get-OurEntry
     if (-not $entry) { throw 'No firmware entry yet: run  Setup -Yes  first (or OneShot -Yes).' }
-    if (Test-SelftestMenu $Stick) {
+    Repair-Marker $Stick.Root
+    $selftest = Test-SelftestMenu $Stick
+    if ($selftest) {
         Set-NextEntry $Stick 'fz_selftest'
     } else {
         Clear-NextEntry $Stick
@@ -315,14 +405,21 @@ function Invoke-Run {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
     $epoch = [int64][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-    $loadRequested = [bool]($Load -or $Gate05)
     $request = [ordered]@{ version = 1; id = $stamp; created_epoch = $epoch; load = $loadRequested; recovery = [bool]$Recovery; minutes = $Gate05Minutes; then = $Then; rearm = (-not $NoRearm) }
     if ($Gate05) { $request['gate05'] = $true }
     if ($Android) { $request['android'] = $true }
     $json = ($request | ConvertTo-Json -Compress)
     [IO.File]::WriteAllText((Join-Path $dir 'request.json'), $json, (New-Object Text.UTF8Encoding($false)))
+    $last = Join-Path $dir 'last-result.txt'
+    if (Test-Path -LiteralPath $last) { Remove-Item -LiteralPath $last }     # the stick writes a new one when it starts
     Write-VolumeCache -DriveLetter $Stick.Letter -ErrorAction SilentlyContinue
     Set-OneTimeStart $entry
+    $bad = @(Get-ArmedProblems $Stick.Root $json $(if ($selftest) { 'fz_selftest' }) $entry.Id (Invoke-Bcdedit @('/enum', '{fwbootmgr}')))
+    if ($bad.Count) {
+        Undo-Arm $Stick
+        throw ("Not restarting, everything was taken back: " + ($bad -join '; '))
+    }
+    Write-Output 'Checked: the marker, the request, the menu setting and the one-time start are all in place.'
     Write-Output "Request $stamp written to the stick: $json"
     Write-Output "The firmware will start the stick ONCE on the next restart ($($entry.Id))."
     if ($loadRequested) { Write-Output 'The load part needs you at the laptop with the charger plugged in.' }
@@ -352,6 +449,7 @@ switch ($Action) {
         if (-not $Yes) { throw "Refusing: OneShot may create the firmware entry '$EntryName' and arms a one-shot start of the stick. Pass -Yes." }
         $stick = Get-TestStick
         Assert-StickReady $stick
+        Assert-RunComplete $stick
         Invoke-Setup $stick
         Invoke-Run $stick
     }
@@ -389,6 +487,11 @@ switch ($Action) {
     }
     'Report' {
         $stick = Get-TestStick
+        $last = Join-Path $stick.Root 'FroodzOS-autorun\last-result.txt'
+        if (Test-Path -LiteralPath $last) { Write-Output ("Automatic start: {0}" -f (Get-Content -LiteralPath $last -Raw).Trim()) }
+        elseif (Test-Path -LiteralPath (Join-Path $stick.Root 'FroodzOS-autorun\request.json')) {
+            Write-Output 'Automatic start: the request is still waiting on the stick, so the test has not started.'
+        }
         $logs = Join-Path $stick.Root 'Logs'
         $latest = Get-ChildItem -LiteralPath $logs -Recurse -Filter 'fz-04-all-*.txt' -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
