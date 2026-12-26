@@ -25,6 +25,7 @@ echo "$*" >> "$FAKE_CALLS"
 case "$1" in
   status)
     if [ -e "$FAKE_RUNNING" ]; then echo "Session: RUNNING"; else echo "Session: STOPPED"; fi
+    if [ -e "$FAKE_DIED" ]; then echo "Container: STOPPED"; else echo "Container: RUNNING"; fi
     exit 0
     ;;
   session)
@@ -35,6 +36,7 @@ case "$1" in
       if [ ! -e "$sock" ]; then echo "Wayland socket '$sock' doesn't exist; are you running a Wayland compositor?"; exit 1; fi
       : > "$FAKE_RUNNING"
     fi
+    if [ "$2" = stop ]; then rm -f "$FAKE_RUNNING"; fi
     exit 0
     ;;
   app)
@@ -194,6 +196,12 @@ class WaydroidLifecycle(unittest.TestCase):
         self.stub("id", 'case "$*" in "-u tester") echo "${FAKE_DESKTOP_UID:-1000}";; *) echo 0;; esac')
         self.stub("getent", 'case "$1" in passwd) echo "tester:x:1000:1000::/home/tester:/bin/bash";; *) exit 0;; esac')
         self.stub("logger", "exit 0")
+        self.stub("modprobe", 'echo "modprobe $*" >> "$FAKE_CALLS"')
+        self.stub("dmesg", 'cat "$FAKE_DMESG" 2>/dev/null')
+        self.dev = self.tmp / "dev"
+        self.dev.mkdir()
+        for node in ("binder", "vndbinder", "hwbinder"):
+            (self.dev / node).symlink_to("/dev/null")  # any character device
 
         env = dict(os.environ)
         env.update({
@@ -206,6 +214,10 @@ class WaydroidLifecycle(unittest.TestCase):
             "FZ_WAYDROID_INSTALL_WAIT": "0",
             "FZ_WAYDROID_LAUNCH_WAIT": "0",
             "FZ_WAYDROID_NET_TRIES": "1",
+            "FZ_WAYDROID_DEVDIR": str(self.dev),
+            "FZ_WAYDROID_POLL": "0.1",
+            "FAKE_DIED": str(self.tmp / "died"),
+            "FAKE_DMESG": str(self.tmp / "dmesg.txt"),
             "FAKE_BOOT_POLLS": str(self.tmp / "boot-polls"),
             "FAKE_NO_CURL": str(self.tmp / "no-curl"),
             "FAKE_NO_PROCESS": str(self.tmp / "no-process"),
@@ -437,6 +449,50 @@ class WaydroidLifecycle(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("did not finish booting within 1 s [FAIL]", result.stdout)
         self.assertNotIn("app install", self.call_log())
+
+    def test_binder_is_loaded_before_the_container_service_starts(self):
+        self.map_app()
+        self.before()
+        calls = self.call_log().splitlines()
+        self.assertLess(calls.index("modprobe binder_linux"), calls.index("systemctl start waydroid-container"))
+
+    def test_a_missing_binder_device_is_named_and_not_waited_for(self):
+        # what LXC leaves behind is an ordinary file, which is just as useless as no file
+        self.write(self.way / "waydroid.cfg", "[waydroid]\nbinder = binder\nvndbinder = vndbinder\nhwbinder = hwbinder\n")
+        (self.dev / "binder").unlink()
+        (self.dev / "hwbinder").unlink()
+        self.write(self.dev / "hwbinder", "")
+        result = self.before()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("binder devices are missing in %s: binder hwbinder [FAIL]" % self.dev, result.stdout)
+        self.assertNotIn("app install", self.call_log())
+        self.assertIn("session stop", self.call_log())
+
+    def test_the_device_names_saved_by_waydroid_are_the_ones_checked(self):
+        self.map_app()
+        self.write(self.way / "waydroid.cfg",
+                   "[waydroid]\nbinder = anbox-binder\nvndbinder = anbox-vndbinder\nhwbinder = anbox-hwbinder\n")
+        self.assertIn("anbox-binder anbox-vndbinder anbox-hwbinder [FAIL]", self.before().stdout)
+        for node in ("binder", "vndbinder", "hwbinder"):
+            (self.dev / node).rename(self.dev / ("anbox-" + node))
+        self.assertIn("boot: Android finished booting", self.before().stdout)
+
+    def test_android_that_stops_by_itself_is_reported_at_once_with_its_reason(self):
+        self.write(self.tmp / "boot-polls", "999\n")
+        self.write(self.tmp / "died", "")
+        self.write(self.tmp / "dmesg.txt",
+                   "[ 281.1] init: Service vold has 'reboot_on_failure' option and failed, shutting down system.\n"
+                   "[ 281.2] init: Got shutdown_command 'reboot,vold-failed' Calling HandlePowerctlMessage()\n"
+                   "[ 281.3] init: Clear action queue\n")
+        self.write(self.way / "waydroid.log", "useful line\nFailed to add presence handler: None\n")
+        self.env["FZ_WAYDROID_BOOT_WAIT"] = "60"
+        result = self.before()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"Android stopped by itself after \d s \(.*reboot,vold-failed.*\) \[FAIL\]")
+        log = (self.tmp / "fz-waydroid.log").read_text(encoding="utf-8")
+        self.assertIn("useful line", log)
+        self.assertNotIn("presence handler", log)
+        self.assertIn("session stop", self.call_log())
 
     def test_an_app_without_a_running_process_is_not_launched(self):
         self.map_app()

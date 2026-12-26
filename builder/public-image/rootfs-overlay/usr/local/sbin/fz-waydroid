@@ -23,7 +23,7 @@
 #                            RESULT line. It downloads nothing and claims no Google/GApps support.
 # The Android image is not part of FroodzOS and is never uploaded anywhere by this script. Everything is logged to /run/fz-waydroid.log.
 # Test hooks (used by tests/test_fz_waydroid*.py): FZ_WAYDROID_PATH, FZ_WAYDROID_PROC, FZ_WAYDROID_SYSFS,
-# FZ_WAYDROID_MODDIR, FZ_WAYDROID_DIR, FZ_WAYDROID_CONFIG, FZ_WAYDROID_RUNUSER, FZ_PERSIST_MNT,
+# FZ_WAYDROID_MODDIR, FZ_WAYDROID_DIR, FZ_WAYDROID_DEVDIR, FZ_WAYDROID_POLL, FZ_WAYDROID_CONFIG, FZ_WAYDROID_RUNUSER, FZ_PERSIST_MNT,
 # FZ_WAYDROID_STATE, and the waits in seconds FZ_WAYDROID_SESSION_WAIT, _BOOT_WAIT, _INSTALL_WAIT, _LAUNCH_WAIT and
 # FZ_WAYDROID_NET_TRIES.
 export PATH=${FZ_WAYDROID_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin}
@@ -34,6 +34,7 @@ SYSFS=${FZ_WAYDROID_SYSFS:-/sys}
 MODDIR=${FZ_WAYDROID_MODDIR:-/lib/modules/$(uname -r 2>/dev/null)}
 W=${FZ_WAYDROID_DIR:-/var/lib/waydroid}
 RUNUSER=${FZ_WAYDROID_RUNUSER:-/run/user}
+DEVDIR=${FZ_WAYDROID_DEVDIR:-/dev}
 MIN_FREE=${FZ_WAYDROID_MIN_FREE:-4294967296}
 say() { echo "fz-waydroid: $*" | tee -a "$LOG"; logger -t fz-waydroid -- "$*" 2>/dev/null || true; }   # the journal is saved to the stick's Logs folder by fz-smartlog
 cmd=${1:-help}; shift || true
@@ -317,6 +318,17 @@ lc_wayland() { # $1 user, $2 uid; prints the socket name
   printf '%s' "${best##*/}"
 }
 
+# LXC puts an empty file where a binder device is missing, and Android then aborts at once with no message of its own.
+lc_binder_missing() { # prints the device names saved at init that are not there
+  local key name out=
+  for key in binder vndbinder hwbinder; do
+    name=$(sed -n "s/^[[:space:]]*$key[[:space:]]*=[[:space:]]*//p" "$W/waydroid.cfg" 2>/dev/null | tr -d '\r' | head -n 1)
+    case "$name" in *[!A-Za-z0-9_-]*) continue;; '') name=$key;; esac
+    [ -c "$DEVDIR/$name" ] || out="$out $name"
+  done
+  printf '%s' "${out# }"
+}
+
 LC_SESSION_WHY=
 lc_start_session() {
   local u uid n i=0 display from
@@ -325,6 +337,8 @@ lc_start_session() {
     lc_line "session: not started; images are not initialised ($W/images/system.img or vendor.img missing) [FAIL]: run 'sudo fz-waydroid init' first and let Android boot once"
     return 1
   fi
+  # before the container service, so that Waydroid does not load the module with other device names
+  modprobe binder_linux >>"$LOG" 2>&1 || true
   if command -v systemctl >/dev/null 2>&1; then systemctl start waydroid-container >>"$LOG" 2>&1; fi
   # Always as the desktop user: a session started by root would get root's data folder and no screen.
   u=$(lc_desktop_user); uid=$(id -u "$u" 2>/dev/null)
@@ -360,14 +374,35 @@ lc_sh() { # $1 timeout, then the command
 }
 
 lc_wait_boot() { # the session is RUNNING long before Android can install anything
-  local n=${FZ_WAYDROID_BOOT_WAIT:-240} start=$SECONDS
+  local n=${FZ_WAYDROID_BOOT_WAIT:-240} start=$SECONDS down=0 missing why
+  missing=$(lc_binder_missing)
+  if [ -n "$missing" ]; then
+    lc_line "boot: Android cannot start, these binder devices are missing in $DEVDIR: $missing [FAIL]"
+    lc_stop_session; return 1
+  fi
   while :; do
     if [ "$(lc_sh 20 getprop sys.boot_completed 2>/dev/null | tail -n 1)" = 1 ]; then
       lc_line "boot: Android finished booting after $((SECONDS-start)) s [ok]"; return 0
     fi
-    [ $((SECONDS-start)) -lt "$n" ] || { lc_line "boot: Android did not finish booting within $n s [FAIL]"; return 1; }
-    sleep 2
+    # three times in a row: the container is also "stopped" for a moment while it starts
+    if lc_run 20 status 2>/dev/null | grep -Eq 'Container:[[:space:]]*STOPPED'; then down=$((down+1)); else down=0; fi
+    if [ "$down" -ge 3 ]; then
+      why=$(dmesg 2>/dev/null | sed -n 's/^.*init: \(Got shutdown_command .*\|Service .* failed, shutting down.*\)$/\1/p' | tail -n 2 | cut -c1-160 | paste -sd '|' -)
+      lc_line "boot: Android stopped by itself after $((SECONDS-start)) s (${why:-no reason in the kernel log}) [FAIL]"
+      lc_stop_session; return 1
+    fi
+    if [ $((SECONDS-start)) -ge "$n" ]; then
+      lc_line "boot: Android did not finish booting within $n s [FAIL]"; lc_stop_session; return 1
+    fi
+    sleep "${FZ_WAYDROID_POLL:-2}"
   done
+}
+
+# A session left behind by a failed start writes the same error thousands of times and pushes the reason out of
+# Waydroid's log, so keep the end of that log and stop it.
+lc_stop_session() {
+  grep -av 'presence handler' "$W/waydroid.log" 2>/dev/null | tail -n 200 >> "$LOG"
+  lc_run_user 60 session stop >>"$LOG" 2>&1 || true
 }
 
 lc_has_pkg() { # $1 package, $2 seconds to wait for it to appear

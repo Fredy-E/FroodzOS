@@ -26,6 +26,12 @@ class GateFiles(unittest.TestCase):
         self.assertIn("ConditionPathExists=/var/lib/waydroid/images/system.img", text)
         self.assertIn("ConditionPathExists=/var/lib/waydroid/images/vendor.img", text)
 
+    def test_container_unit_loads_binder_before_waydroid_does(self):
+        # Waydroid itself would load the module with other device names than the ones it saved at init
+        lines = DROPIN.read_text(encoding="utf-8").splitlines()
+        self.assertIn("ExecStartPre=-/usr/bin/modprobe binder_linux", lines)
+        self.assertLess(lines.index("[Service]"), lines.index("ExecStartPre=-/usr/bin/modprobe binder_linux"))
+
     def test_logcat_unit_requires_both_images(self):
         text = UNIT.read_text(encoding="utf-8")
         self.assertIn("ConditionPathExists=/var/lib/waydroid/images/system.img", text)
