@@ -4,6 +4,7 @@
 import hashlib
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -27,7 +28,13 @@ case "$1" in
     exit 0
     ;;
   session)
-    if [ "$2" = start ]; then : > "$FAKE_RUNNING"; fi
+    # like the real client: without WAYLAND_DISPLAY it looks for wayland-0 and gives up when that is missing
+    if [ "$2" = start ]; then
+      sock="$XDG_RUNTIME_DIR/${WAYLAND_DISPLAY:-wayland-0}"
+      echo "display $sock" >> "$FAKE_CALLS"
+      if [ ! -e "$sock" ]; then echo "Wayland socket '$sock' doesn't exist; are you running a Wayland compositor?"; exit 1; fi
+      : > "$FAKE_RUNNING"
+    fi
     exit 0
     ;;
   app)
@@ -41,6 +48,21 @@ case "$1" in
     exit 0
     ;;
   shell)
+    # like the real client: options without "--" are its own (a usage error), and it never passes on an exit status
+    shift
+    if [ "$1" = -- ]; then shift; else
+      for a in "$@"; do case "$a" in -*) echo "waydroid: error: unrecognized arguments: $a" >&2; exit 2;; esac; done
+    fi
+    if [ "$1" = /system/bin/sh ]; then
+      shift; [ "$1" = -c ] || exit 0
+      script=$2; shift 3
+      FAKE_INNER=1 sh -c "$script" sh "$0" android "$@"
+    else
+      "$0" android "$@"
+    fi
+    exit 0
+    ;;
+  android)
     shift
     cmd=$1; shift
     case "$cmd" in
@@ -48,6 +70,9 @@ case "$1" in
         case "$1" in
           ro.product.cpu.abilist) cat "$FAKE_ABI_FILE" ;;
           ro.product.cpu.abi) head -n 1 "$FAKE_ABI_FILE" ;;
+          sys.boot_completed)
+            n=$(cat "$FAKE_BOOT_POLLS" 2>/dev/null || echo 0)
+            if [ "$n" -gt 0 ]; then echo $((n-1)) > "$FAKE_BOOT_POLLS"; echo ""; else echo 1; fi ;;
           *) echo "" ;;
         esac
         exit 0
@@ -55,6 +80,15 @@ case "$1" in
       ping)
         [ -e "$FAKE_NET_FAIL" ] && exit 1
         exit 0
+        ;;
+      curl)
+        if [ -e "$FAKE_NO_CURL" ]; then echo "curl: inaccessible or not found" >&2; exit 127; fi
+        if [ -e "$FAKE_HTTPS_FAIL" ]; then echo "curl: (7) connection refused" >&2; exit 7; fi
+        exit 0
+        ;;
+      pidof)
+        if [ -e "$FAKE_NO_PROCESS" ]; then exit 1; fi
+        echo 4242; exit 0
         ;;
       wget|busybox|toybox)
         if [ -e "$FAKE_NO_WGET" ]; then echo "wget: not found" >&2; exit 127; fi
@@ -135,8 +169,9 @@ class WaydroidLifecycle(unittest.TestCase):
         self.write(self.way / "images/vendor.img", "vendor\n")
         self.persist = self.tmp / "run/fz-persist"
         self.persist.mkdir(parents=True)
-        self.runuser = self.tmp / "run/user"
-        self.runuser.mkdir(parents=True)
+        # a short path of its own: a socket name may not be longer than 107 characters
+        self.runuser = Path(tempfile.mkdtemp(prefix="fzr-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, str(self.runuser), True)
         self.calls = self.tmp / "calls"
         self.installed = self.write(self.tmp / "installed", "")
         self.running = self.tmp / "running"
@@ -151,7 +186,10 @@ class WaydroidLifecycle(unittest.TestCase):
 
         self.stub("waydroid", FAKE_WAYDROID)
         self.stub("runuser", FAKE_RUNUSER)
-        self.stub("systemctl", 'echo "systemctl $*" >> "$FAKE_CALLS"\nexit 0')
+        self.stub("systemctl", 'echo "systemctl $*" >> "$FAKE_CALLS"\n'
+                               'if [ "$2" = show-environment ] && [ -n "$FAKE_USER_DISPLAY" ]; then '
+                               'echo "WAYLAND_DISPLAY=$FAKE_USER_DISPLAY"; fi\nexit 0')
+        self.wayland("wayland-1")
         self.stub("mountpoint", 'case ":$FAKE_MOUNTS:" in *":$2:"*) exit 0;; esac\nexit 1')
         self.stub("id", 'case "$*" in "-u tester") echo "${FAKE_DESKTOP_UID:-1000}";; *) echo 0;; esac')
         self.stub("getent", 'case "$1" in passwd) echo "tester:x:1000:1000::/home/tester:/bin/bash";; *) exit 0;; esac')
@@ -163,7 +201,14 @@ class WaydroidLifecycle(unittest.TestCase):
             "FZ_WAYDROID_LOG": str(self.tmp / "fz-waydroid.log"),
             "FZ_WAYDROID_DIR": str(self.way),
             "FZ_WAYDROID_RUNUSER": str(self.runuser),
-            "FZ_WAYDROID_SESSION_WAIT": "5",
+            "FZ_WAYDROID_SESSION_WAIT": "2",
+            "FZ_WAYDROID_BOOT_WAIT": "10",
+            "FZ_WAYDROID_INSTALL_WAIT": "0",
+            "FZ_WAYDROID_LAUNCH_WAIT": "0",
+            "FZ_WAYDROID_NET_TRIES": "1",
+            "FAKE_BOOT_POLLS": str(self.tmp / "boot-polls"),
+            "FAKE_NO_CURL": str(self.tmp / "no-curl"),
+            "FAKE_NO_PROCESS": str(self.tmp / "no-process"),
             "FZ_PERSIST_MNT": str(self.persist),
             "FAKE_MOUNTS": str(self.way),
             "FAKE_CALLS": str(self.calls),
@@ -193,6 +238,15 @@ class WaydroidLifecycle(unittest.TestCase):
             os.chmod(path, mode)
         return path
 
+    def wayland(self, name):
+        """A real socket, as the compositor makes it, next to its lock file."""
+        folder = self.runuser / "1000"
+        folder.mkdir(exist_ok=True)
+        self.write(folder / (name + ".lock"), "")
+        server = socket.socket(socket.AF_UNIX)
+        self.addCleanup(server.close)
+        server.bind(str(folder / name))
+
     def stub(self, name, body):
         return self.write(self.bin / name, "#!/bin/sh\n" + body + "\n", 0o755)
 
@@ -220,12 +274,12 @@ class WaydroidLifecycle(unittest.TestCase):
         self.assertIn("session: started [ok]", result.stdout)
         self.assertIn("ABI: arm64-v8a (arm64 only) [ok]", result.stdout)
         self.assertIn("DNS inside Android: f-droid.org", result.stdout)
-        self.assertIn("HTTPS inside Android: https://f-droid.org/ fetched [ok]", result.stdout)
+        self.assertIn("HTTPS inside Android: https://f-droid.org/ fetched with curl [ok]", result.stdout)
         self.assertIn("app %s: installed, launched, marker in /data/data/%s [ok]" % (APP, APP), result.stdout)
         self.assertIn("RESULT: PREPARED (1 app(s)", result.stdout)
         calls = self.call_log()
         self.assertIn("app install", calls)
-        self.assertIn("shell monkey -p %s" % APP, calls)
+        self.assertIn("android monkey -p %s" % APP, calls)
         self.assertNotIn("init", calls)
         state = self.state.read_text(encoding="utf-8")
         self.assertIn("phase\tbefore", state)
@@ -331,8 +385,76 @@ class WaydroidLifecycle(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("DNS inside Android: ping f-droid.org failed [FAIL]", result.stdout)
 
-    def test_https_without_wget_is_incomplete_not_a_claim(self):
+    def test_the_session_gets_the_real_socket_name(self):
+        # the laptop's desktop is on wayland-1; without a name Waydroid looks for wayland-0 and gives up
         self.map_app()
+        result = self.before()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("session: starting as tester on wayland-1", result.stdout)
+        self.assertIn("display %s/1000/wayland-1" % self.runuser, self.call_log())
+
+    def test_the_name_from_the_users_service_manager_wins_over_another_socket(self):
+        self.map_app()
+        self.wayland("wayland-7")
+        self.env["FAKE_USER_DISPLAY"] = "wayland-1"
+        result = self.before()
+        self.assertIn("session: starting as tester on wayland-1", result.stdout)
+
+    def test_a_name_without_a_socket_is_not_used(self):
+        self.map_app()
+        self.env["FAKE_USER_DISPLAY"] = "wayland-9"
+        result = self.before()
+        self.assertIn("session: starting as tester on wayland-1", result.stdout)
+
+    def test_no_desktop_is_named_as_the_reason(self):
+        self.map_app()
+        (self.runuser / "1000/wayland-1").unlink()
+        result = self.before()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("no Wayland socket", result.stdout)
+        self.assertNotIn("session start", self.call_log())
+
+    def test_the_reason_waydroid_gives_is_in_the_report(self):
+        self.map_app()
+        text = (self.bin / "waydroid").read_text(encoding="utf-8")
+        self.write(self.bin / "waydroid", text.replace(': > "$FAKE_RUNNING"', 'echo "WayDroid container is not listening"'), 0o755)
+        result = self.before()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("could not be started (WayDroid container is not listening) [FAIL]", result.stdout)
+
+    def test_it_waits_until_android_has_booted(self):
+        self.map_app()
+        self.write(self.tmp / "boot-polls", "2\n")
+        result = self.before()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("boot: Android finished booting after", result.stdout)
+
+    def test_android_that_never_boots_fails_and_installs_nothing(self):
+        self.map_app()
+        self.write(self.tmp / "boot-polls", "999\n")
+        self.env["FZ_WAYDROID_BOOT_WAIT"] = "1"
+        result = self.before()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("did not finish booting within 1 s [FAIL]", result.stdout)
+        self.assertNotIn("app install", self.call_log())
+
+    def test_an_app_without_a_running_process_is_not_launched(self):
+        self.map_app()
+        self.write(self.tmp / "no-process", "")
+        result = self.before()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("no %s process" % APP, result.stdout)
+
+    def test_https_falls_back_to_wget(self):
+        self.map_app()
+        self.write(self.tmp / "no-curl", "")
+        result = self.before()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("fetched with wget [ok]", result.stdout)
+
+    def test_https_without_a_downloader_is_incomplete_not_a_claim(self):
+        self.map_app()
+        self.write(self.tmp / "no-curl", "")
         self.write(self.tmp / "no-wget", "")
         result = self.before()
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)

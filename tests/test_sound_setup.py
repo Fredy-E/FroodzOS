@@ -65,7 +65,11 @@ class SoundSetup(unittest.TestCase):
     def test_waydroid_helper_is_registered_and_never_pipes_a_download_into_a_shell(self):
         w = (OVL / 'usr/local/sbin/fz-waydroid').read_text()
         self.assertNotIn(chr(13), w)
-        self.assertNotIn('| sh', w); self.assertNotIn('| bash', w); self.assertNotIn('curl', w)
+        self.assertNotIn('| sh', w); self.assertNotIn('| bash', w)
+        probe = '"curl -sS -f -L -m 45 -o /dev/null"'                # the lifecycle check's HTTPS probe inside Android: discards what it gets
+        self.assertEqual(w.count(probe), 1)
+        code = '\n'.join(line for line in w.replace(probe, '').splitlines() if not line.lstrip().startswith('#'))
+        self.assertNotIn('curl', code)                               # no other use of curl
         self.assertIn('waydroid init -s VANILLA', w)                 # the image is fetched by waydroid itself, at the user's request
         self.assertIn('mountpoint -q "$P"', w)                       # data goes to the persistent partition, not the stick's boot files
         b = BUILD.read_text()

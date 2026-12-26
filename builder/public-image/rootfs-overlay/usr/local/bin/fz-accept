@@ -68,7 +68,8 @@ WINDOWS_APPS = (
      "sha256": "758e6e870ffeb87ea44f4424f47043578ca35462cf026f43f6ff9fd334b3d0fa",
      "install_args": ("-install", "-silent"),
      "exe": "drive_c/users/*/AppData/Local/SumatraPDF/SumatraPDF.exe",
-     "run_args": ("-list-printers", "-silent"), "optional": True},
+     # a PDF viewer has no command that works without a screen: it must open its window and keep running
+     "run_args": (), "window_seconds": 20, "optional": True},
 )
 WINDOWS_REBOOT_EXIT_CODES = (3010, 1641)
 WINDOWS_INSTALL_OK = (0,) + WINDOWS_REBOOT_EXIT_CODES + tuple(code % 256 for code in WINDOWS_REBOOT_EXIT_CODES)
@@ -899,6 +900,48 @@ def windows_prefix_is_test(base):
     return False
 
 
+def desktop_env():
+    """DISPLAY, WAYLAND_DISPLAY and XAUTHORITY of the running desktop. A test started by a system service has none of
+    them, but Plasma gives them to the user's service manager."""
+    names = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY")
+    found = {k: os.environ[k] for k in names if os.environ.get(k)}
+    if found.get("DISPLAY") or found.get("WAYLAND_DISPLAY"):
+        return found
+    rc, out = sh("systemctl --user show-environment", 15)
+    if rc == 0:
+        for line in out.splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key in names and re.fullmatch(r"[A-Za-z0-9_./:@+-]+", value):
+                found[key] = value
+    return found
+
+
+def run_windows_app(app, exe):
+    """Start an installed Windows program: (PASS, FAIL or SKIP, detail). A program with window_seconds must open its
+    window on the desktop and still run after that time; any other one must finish with exit status 0."""
+    seconds = app.get("window_seconds")
+    command = "fz-wine-run --no-gui %s" % shlex.quote(exe)
+    if app["run_args"]:
+        command += " " + " ".join(app["run_args"])
+    started = time.monotonic()
+    if not seconds:
+        rc, _ = sh(command, 900)
+        return PASS if rc == 0 else FAIL, "%d s; exit %s" % (time.monotonic() - started, rc)
+    env = desktop_env()
+    if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
+        return SKIP, "needs a running desktop: no DISPLAY or WAYLAND_DISPLAY found"
+    prefix = " ".join("%s=%s" % (k, shlex.quote(v)) for k, v in sorted(env.items()))
+    # timeout ends the launcher, and the sandbox with the program ends with it (--die-with-parent)
+    rc, _ = sh("env %s timeout -k 10 %d %s" % (prefix, seconds, command), seconds + 60)
+    secs = int(time.monotonic() - started)
+    log = last_wine_log(200)
+    if "nodrv_CreateWindow" in log:
+        return FAIL, "%d s; exit %s; no window: Wine found no usable display" % (secs, rc)
+    if rc == 124:
+        return PASS, "opened on the desktop and still running after %d s, then closed by the test" % seconds
+    return FAIL, "%d s; exit %s: it did not stay open; %s" % (secs, rc, last_wine_log())
+
+
 def stage1_windows(directory, no_windows=False):
     """Install the pinned Windows test programs with fz-wine-run and remember the prefixes that start afterwards."""
     if no_windows:
@@ -948,15 +991,13 @@ def stage1_windows(directory, no_windows=False):
             continue
         # a bad exit status alone does not stop the checks: the report then says whether the program works anyway,
         # and stage 2 removes the test prefix
-        started = time.monotonic()
-        rc, _ = sh("fz-wine-run --no-gui %s %s" % (shlex.quote(exe), " ".join(app["run_args"])), 900)
-        secs = int(time.monotonic() - started)
+        status, detail = run_windows_app(app, exe)
         _, dry = sh("fz-wine-run --dry-run --no-gui %s" % shlex.quote(exe), 120)
         same = bool(prefix) and wine_prefix(dry) == prefix
         add("windows-run-" + sid, "The installed %s %s starts with fz-wine-run" % (label, arch),
-            PASS if rc == 0 and same else FAIL,
-            "%d s; exit %s; dry-run prefix %s" % (secs, rc, "same" if same else "different or missing"))
-        if rc == 0 and same:
+            status if same else FAIL,
+            "%s; dry-run prefix %s" % (detail, "same" if same else "different or missing"))
+        if status == PASS and same:
             entry = {"arch": arch, "exe": exe, "prefix": prefix}
             if sid != arch or label != "7-Zip":
                 entry["sid"] = sid
@@ -1133,17 +1174,12 @@ def stage2_windows(state, no_windows=False):
             sid = str(entry.get("sid") or arch)
             label = str(entry.get("label") or "7-Zip")
             app = next((a for a in WINDOWS_APPS if a["sid"] == sid), None)
-            run_args = " ".join(app["run_args"]) if app else "i"
             exe = str(entry.get("exe") or "")
-            exists = bool(exe) and os.path.isfile(exe)
-            started = time.monotonic()
-            rc = 127
-            if exists:
-                rc, _ = sh("fz-wine-run --no-gui %s %s" % (shlex.quote(exe), run_args), 900)
-            secs = int(time.monotonic() - started)
+            status, detail = FAIL, "installed program missing"
+            if exe and os.path.isfile(exe):
+                status, detail = run_windows_app(app or {"run_args": ("i",)}, exe)
             add("windows-survived-" + sid, "The installed %s %s still starts after the reboot" % (label, arch),
-                PASS if exists and rc == 0 else FAIL,
-                "%d s; exit %s%s" % (secs, rc, "" if exists else "; installed program missing"))
+                status, detail)
     if entries or os.path.isdir(os.path.expanduser(WINDOWS_CACHE)):
         problems = cleanup_windows(entries)
         add("windows-cleanup", "Removed the test Windows prefixes and their download cache", PASS if not problems else FAIL,
