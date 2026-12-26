@@ -40,7 +40,7 @@ SHA-256 differs from the one pinned in `fz-accept` is **not run** and fails.
 
 | Stage | What is checked |
 |---|---|
-| 1 | each installer is copied to a private folder under `~/.cache`, installed with `fz-wine-run` (7-Zip `/S`, SumatraPDF `-install -silent`), and the installed program starts in the installer's prefix (7-Zip `7z i`, SumatraPDF `-list-printers -silent`) |
+| 1 | each installer is copied to a private folder under `~/.cache`, installed with `fz-wine-run` (7-Zip `/S`, SumatraPDF `-install -silent`), and the installed program starts in the installer's prefix (7-Zip `7z i`, SumatraPDF must open its window on the desktop and still run after 20 s; without a running desktop that line is skipped) |
 | 2 | the installed programs still start after the reboot; then only the test prefixes (`7z2606-*`, `sumatrapdf-3.6.1-*`) and the test cache are removed (the shared Windows base stays) |
 
 Installer exit status 0, 3010 and 1641 count as success (the POSIX shell reports the last two as 194 and 105, and both forms

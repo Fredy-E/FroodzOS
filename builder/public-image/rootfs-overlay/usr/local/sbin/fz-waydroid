@@ -24,7 +24,8 @@
 # The Android image is not part of FroodzOS and is never uploaded anywhere by this script. Everything is logged to /run/fz-waydroid.log.
 # Test hooks (used by tests/test_fz_waydroid*.py): FZ_WAYDROID_PATH, FZ_WAYDROID_PROC, FZ_WAYDROID_SYSFS,
 # FZ_WAYDROID_MODDIR, FZ_WAYDROID_DIR, FZ_WAYDROID_CONFIG, FZ_WAYDROID_RUNUSER, FZ_PERSIST_MNT,
-# FZ_WAYDROID_STATE and FZ_WAYDROID_SESSION_WAIT.
+# FZ_WAYDROID_STATE, and the waits in seconds FZ_WAYDROID_SESSION_WAIT, _BOOT_WAIT, _INSTALL_WAIT, _LAUNCH_WAIT and
+# FZ_WAYDROID_NET_TRIES.
 export PATH=${FZ_WAYDROID_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin}
 LOG=${FZ_WAYDROID_LOG:-/run/fz-waydroid.log}
 P=${FZ_PERSIST_MNT:-/run/fz-persist}
@@ -300,41 +301,88 @@ lc_run_user() {
 }
 lc_session_running() { lc_run 20 status 2>/dev/null | grep -Eq 'Session:[[:space:]]*RUNNING'; }
 
+# The compositor's socket is not always wayland-0 (the laptop uses wayland-1), and Waydroid only looks for wayland-0 when
+# WAYLAND_DISPLAY is missing, as it is for a test started by a system service. Ask the user's service manager, which
+# Plasma tells the name, then fall back to the newest socket.
+lc_wayland() { # $1 user, $2 uid; prints the socket name
+  local s name best=
+  name=$(runuser -u "$1" -- env "XDG_RUNTIME_DIR=$RUNUSER/$2" "DBUS_SESSION_BUS_ADDRESS=unix:path=$RUNUSER/$2/bus" \
+    timeout 10 systemctl --user show-environment 2>/dev/null </dev/null | sed -n 's/^WAYLAND_DISPLAY=//p' | head -n 1)
+  case "$name" in ''|*[!A-Za-z0-9._-]*) ;; *) if [ -S "$RUNUSER/$2/$name" ]; then printf '%s' "$name"; return 0; fi;; esac
+  for s in "$RUNUSER/$2"/wayland-*; do
+    [ -S "$s" ] || continue
+    if [ -z "$best" ] || [ "$s" -nt "$best" ]; then best=$s; fi
+  done
+  [ -n "$best" ] || return 1
+  printf '%s' "${best##*/}"
+}
+
+LC_SESSION_WHY=
 lc_start_session() {
-  local u uid n i=0 fallback=0
+  local u uid n i=0 display from
+  LC_SESSION_WHY="see $LOG"
   if ! images_ready; then
     lc_line "session: not started; images are not initialised ($W/images/system.img or vendor.img missing) [FAIL]: run 'sudo fz-waydroid init' first and let Android boot once"
     return 1
   fi
   if command -v systemctl >/dev/null 2>&1; then systemctl start waydroid-container >>"$LOG" 2>&1; fi
+  # Always as the desktop user: a session started by root would get root's data folder and no screen.
   u=$(lc_desktop_user); uid=$(id -u "$u" 2>/dev/null)
-  if [ -n "$u" ] && [ -n "$uid" ] && command -v runuser >/dev/null 2>&1; then
-    local -a args=(runuser -u "$u" -- env "XDG_RUNTIME_DIR=$RUNUSER/$uid")
-    [ -S "$RUNUSER/$uid/bus" ] && args+=("DBUS_SESSION_BUS_ADDRESS=unix:path=$RUNUSER/$uid/bus")
-    args+=(waydroid session start)
-    "${args[@]}" </dev/null >>"$LOG" 2>&1 3>&- &
-  elif [ -n "$u" ] && [ -n "$uid" ] && command -v su >/dev/null 2>&1; then
-    su -s /bin/sh "$u" -c "XDG_RUNTIME_DIR='$RUNUSER/$uid' waydroid session start" </dev/null >>"$LOG" 2>&1 3>&- &
-  else
-    waydroid session start </dev/null >>"$LOG" 2>&1 3>&- &
-    fallback=1
-  fi
-  n=${FZ_WAYDROID_SESSION_WAIT:-20}
+  if [ -z "$u" ] || [ -z "$uid" ] || ! command -v runuser >/dev/null 2>&1; then LC_SESSION_WHY="no desktop user found"; return 1; fi
+  display=$(lc_wayland "$u" "$uid") || { LC_SESSION_WHY="no Wayland socket in $RUNUSER/$uid; the desktop is not running"; return 1; }
+  lc_line "session: starting as $u on $display"
+  from=$(wc -c < "$LOG" 2>/dev/null | tr -d ' '); from=${from:-0}
+  local -a args=(runuser -u "$u" -- env "XDG_RUNTIME_DIR=$RUNUSER/$uid" "WAYLAND_DISPLAY=$display")
+  [ -S "$RUNUSER/$uid/bus" ] && args+=("DBUS_SESSION_BUS_ADDRESS=unix:path=$RUNUSER/$uid/bus")
+  args+=(waydroid session start)
+  "${args[@]}" </dev/null >>"$LOG" 2>&1 3>&- &
+  n=${FZ_WAYDROID_SESSION_WAIT:-60}
   while :; do
     lc_session_running && return 0
-    if [ "$fallback" -eq 0 ] && [ "$i" -ge 2 ]; then
-      fallback=1
-      waydroid session start </dev/null >>"$LOG" 2>&1 3>&- &
+    if [ "$i" -ge "$n" ]; then
+      # the log is in RAM: put Waydroid's own reason into the report, which is kept
+      LC_SESSION_WHY=$(tail -c "+$((from+1))" "$LOG" 2>/dev/null | tr -d '\r' | sed '/^[[:space:]]*$/d' | tail -n 2 | cut -c1-200 | paste -sd '|' -)
+      LC_SESSION_WHY=${LC_SESSION_WHY:-"no message from Waydroid after $n s"}
+      return 1
     fi
-    [ "$i" -lt "$n" ] || return 1
     sleep 1; i=$((i+1))
+  done
+}
+
+# Run one command inside Android and return ITS exit status. `waydroid shell` itself always exits 0, and without "--"
+# it takes options such as "-c" for its own, so neither its status nor a plain call can be trusted.
+lc_sh() { # $1 timeout, then the command
+  local t=$1 out rc; shift
+  out=$(lc_run "$t" shell -- /system/bin/sh -c '"$@"; echo "FZRC=$?"' sh "$@" </dev/null 2>&1 | tr -d '\r')
+  rc=$(printf '%s\n' "$out" | sed -n 's/^.*FZRC=\([0-9][0-9]*\)$/\1/p' | tail -n 1)
+  printf '%s\n' "$out" | sed 's/FZRC=[0-9][0-9]*$//' | sed '/^$/d'
+  return "${rc:-125}"
+}
+
+lc_wait_boot() { # the session is RUNNING long before Android can install anything
+  local n=${FZ_WAYDROID_BOOT_WAIT:-240} start=$SECONDS
+  while :; do
+    if [ "$(lc_sh 20 getprop sys.boot_completed 2>/dev/null | tail -n 1)" = 1 ]; then
+      lc_line "boot: Android finished booting after $((SECONDS-start)) s [ok]"; return 0
+    fi
+    [ $((SECONDS-start)) -lt "$n" ] || { lc_line "boot: Android did not finish booting within $n s [FAIL]"; return 1; }
+    sleep 2
+  done
+}
+
+lc_has_pkg() { # $1 package, $2 seconds to wait for it to appear
+  local start=$SECONDS
+  while :; do
+    lc_sh 60 pm list packages "$1" 2>/dev/null | grep -qx "package:$1" && return 0
+    [ $((SECONDS-start)) -lt "${2:-0}" ] || return 1
+    sleep 2
   done
 }
 
 lc_abi_read() {
   local v
-  v=$(lc_run 30 shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r' | sed '/^[[:space:]]*$/d' | head -n 1)
-  [ -n "$v" ] || v=$(lc_run 30 shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r' | sed '/^[[:space:]]*$/d' | head -n 1)
+  v=$(lc_sh 30 getprop ro.product.cpu.abilist 2>/dev/null | sed '/^[[:space:]]*$/d' | head -n 1)
+  [ -n "$v" ] || v=$(lc_sh 30 getprop ro.product.cpu.abi 2>/dev/null | sed '/^[[:space:]]*$/d' | head -n 1)
   printf '%s' "$v"
 }
 lc_abi_ok() {
@@ -343,40 +391,53 @@ lc_abi_ok() {
   return 1
 }
 
-lc_https_probe() {
+lc_https_probe() { # the downloader and its options; 0 fetched, 1 failed, 2 not in this Android image
   local out rc
-  out=$(lc_run 60 shell "$@" -q -O /dev/null https://f-droid.org/ 2>&1); rc=$?
+  out=$(lc_sh 60 "$@" https://f-droid.org/); rc=$?
   [ "$rc" -eq 0 ] && return 0
-  case "$out" in *"No such file"*|*"not found"*|*inaccessible*) return 2;; esac
-  L_HTTPS_WHY=$(printf '%s\n' "$out" | tail -n 1 | cut -c1-140)
+  if [ "$rc" -eq 127 ] || [ "$rc" -eq 126 ]; then return 2; fi
+  case "$out" in *"No such file"*|*"not found"*|*inaccessible*|*"Unknown command"*) return 2;; esac
+  L_HTTPS_WHY=$(printf '%s\n' "exit $rc: $out" | tail -n 1 | cut -c1-140)
   return 1
 }
 lc_network() {
-  local rc probe
+  local rc probe tries=${FZ_WAYDROID_NET_TRIES:-10} i=1
   L_DNS=; L_HTTPS=missing; L_HTTPS_WHY=
-  if lc_run 30 shell ping -c 1 -W 5 f-droid.org >/dev/null 2>&1; then
-    L_DNS=ok; lc_line "DNS inside Android: f-droid.org resolves and answers ping [ok]"
-  else
-    L_DNS=fail; lc_line "DNS inside Android: ping f-droid.org failed [FAIL]"; LC_FAIL=$((LC_FAIL+1))
-  fi
-  for probe in wget "toybox wget" "busybox wget"; do
+  # the network inside Android comes up a few seconds after the boot
+  while :; do
+    if lc_sh 30 ping -c 1 -W 5 f-droid.org >/dev/null 2>&1; then
+      L_DNS=ok; lc_line "DNS inside Android: f-droid.org resolves and answers ping [ok]"; break
+    fi
+    if [ "$i" -ge "$tries" ]; then
+      L_DNS=fail; lc_line "DNS inside Android: ping f-droid.org failed [FAIL]"; LC_FAIL=$((LC_FAIL+1)); break
+    fi
+    i=$((i+1)); sleep 3
+  done
+  # LineageOS ships curl and no wget
+  for probe in "curl -sS -f -L -m 45 -o /dev/null" "wget -q -O /dev/null" "toybox wget -q -O /dev/null" "busybox wget -q -O /dev/null"; do
     lc_https_probe $probe; rc=$?
     if [ "$rc" -eq 0 ]; then L_HTTPS=ok; break; fi
     if [ "$rc" -eq 1 ]; then L_HTTPS=fail; break; fi
   done
   case "$L_HTTPS" in
-    ok) lc_line "HTTPS inside Android: https://f-droid.org/ fetched [ok]" ;;
+    ok) lc_line "HTTPS inside Android: https://f-droid.org/ fetched with ${probe%% *} [ok]" ;;
     fail) lc_line "HTTPS inside Android: https://f-droid.org/ failed (${L_HTTPS_WHY:-unknown error}) [FAIL]"; LC_FAIL=$((LC_FAIL+1)) ;;
-    *) lc_line "HTTPS inside Android: not verified (no wget in the Android image; install one or check by hand) [info]" ;;
+    *) lc_line "HTTPS inside Android: not verified (no curl or wget in the Android image; check by hand) [info]" ;;
   esac
 }
 
 lc_launch() {
-  local pkg=$1 out rc
+  local pkg=$1 out rc start n=${FZ_WAYDROID_LAUNCH_WAIT:-30}
   LC_LAUNCH_WHY=
-  out=$(lc_run 120 shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 2>&1); rc=$?
+  out=$(lc_sh 120 monkey -p "$pkg" -c android.intent.category.LAUNCHER 1); rc=$?
   case "$out" in *"No activities found"*|*"monkey aborted"*|*"Activity not found"*) LC_LAUNCH_WHY="no launcher activity"; return 1;; esac
   [ "$rc" -eq 0 ] || { LC_LAUNCH_WHY="exit $rc: $(printf '%s\n' "$out" | tail -n 1 | cut -c1-140)"; return 1; }
+  # sent is not started: the app's own process must be there
+  start=$SECONDS
+  until lc_sh 20 pidof "$pkg" >/dev/null 2>&1; do
+    [ $((SECONDS-start)) -lt "$n" ] || { LC_LAUNCH_WHY="no $pkg process $n s after the launch"; return 1; }
+    sleep 2
+  done
   return 0
 }
 
@@ -386,9 +447,9 @@ lc_marker_write() { # $1 package, $2 table index; sets LC_TOKEN[i] and LC_MARKER
   token=$(cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -d ' \r\n')
   [ -n "$token" ] || token="$(date -u +%Y%m%dT%H%M%SZ 2>/dev/null)-$$"
   LC_TOKEN[$idx]=$token
-  if lc_run 30 shell ls -d "$dir" >/dev/null 2>&1; then
+  if lc_sh 30 ls -d "$dir" >/dev/null 2>&1; then
     marker="$dir/.fz-lifecycle-$token"
-    if lc_run 30 shell touch "$marker" >/dev/null 2>&1 && lc_run 60 shell ls -a "$dir" 2>/dev/null | tr -d '\r' | grep -Fxq ".fz-lifecycle-$token"; then
+    if lc_sh 30 touch "$marker" >/dev/null 2>&1 && lc_sh 60 ls -a "$dir" 2>/dev/null | grep -Fxq ".fz-lifecycle-$token"; then
       mode=marker
     fi
   fi
@@ -425,8 +486,9 @@ lc_before() {
 
   if lc_session_running; then lc_line "session: already RUNNING [ok]"
   elif lc_start_session; then lc_line "session: started [ok]"
-  else lc_line "session: could not be started (see $LOG) [FAIL]"; lc_line "RESULT: FAIL (1 problem(s); nothing was installed)"; return 1
+  else lc_line "session: could not be started ($LC_SESSION_WHY) [FAIL]"; lc_line "RESULT: FAIL (1 problem(s); nothing was installed)"; return 1
   fi
+  lc_wait_boot || { lc_line "RESULT: FAIL (1 problem(s); nothing was installed)"; return 1; }
   LC_ABI=$(lc_abi_read)
   if lc_abi_ok "$LC_ABI"; then lc_line "ABI: $LC_ABI (arm64 only) [ok]"
   else lc_line "ABI: ${LC_ABI:-unreadable}; need arm64-v8a with no 32-bit ABI [FAIL]"; LC_FAIL=$((LC_FAIL+1)); fi
@@ -444,7 +506,7 @@ lc_before() {
     if ! lc_run_user 600 app install "$path" >/dev/null 2>&1; then
       lc_line "app $pkg: install of $apk failed [FAIL]"; LC_MODE[$i]=fail; LC_FAIL=$((LC_FAIL+1)); continue
     fi
-    if ! lc_run 60 shell pm list packages "$pkg" 2>/dev/null | tr -d '\r' | grep -qx "package:$pkg"; then
+    if ! lc_has_pkg "$pkg" "${FZ_WAYDROID_INSTALL_WAIT:-60}"; then
       lc_line "app $pkg: installed but not listed by pm [FAIL]"; LC_MODE[$i]=fail; LC_FAIL=$((LC_FAIL+1)); continue
     fi
     if ! lc_launch "$pkg"; then
@@ -484,8 +546,9 @@ lc_after() {
   if ! images_ready; then lc_line "images: not initialised ($W/images/system.img or vendor.img missing) [FAIL]: run 'sudo fz-waydroid init' first and let Android boot once"; lc_line "RESULT: FAIL (1 problem(s))"; return 1; fi
   if lc_session_running; then lc_line "session: RUNNING [ok]"
   elif lc_start_session; then lc_line "session: started [ok]"
-  else lc_line "session: could not be started (see $LOG) [FAIL]"; lc_line "RESULT: FAIL (1 problem(s))"; return 1
+  else lc_line "session: could not be started ($LC_SESSION_WHY) [FAIL]"; lc_line "RESULT: FAIL (1 problem(s))"; return 1
   fi
+  lc_wait_boot || { lc_line "RESULT: FAIL (1 problem(s))"; return 1; }
   LC_ABI=$(lc_abi_read)
   if lc_abi_ok "$LC_ABI"; then lc_line "ABI: $LC_ABI (arm64 only) [ok]"
   else lc_line "ABI: ${LC_ABI:-unreadable}; need arm64-v8a with no 32-bit ABI [FAIL]"; LC_FAIL=$((LC_FAIL+1)); fi
@@ -502,11 +565,11 @@ lc_after() {
       marker|state) ;;
       *) lc_line "app $pkg: no usable record in $STATE [FAIL]"; LC_FAIL=$((LC_FAIL+1)); continue ;;
     esac
-    if ! lc_run 60 shell pm list packages "$pkg" 2>/dev/null | tr -d '\r' | grep -qx "package:$pkg"; then
+    if ! lc_has_pkg "$pkg"; then
       lc_line "app $pkg: no longer installed [FAIL]"; LC_FAIL=$((LC_FAIL+1)); continue
     fi
     if [ "$mode" = marker ]; then
-      if ! lc_run 60 shell ls -a "/data/data/$pkg" 2>/dev/null | tr -d '\r' | grep -Fxq ".fz-lifecycle-$token"; then
+      if ! lc_sh 60 ls -a "/data/data/$pkg" 2>/dev/null | grep -Fxq ".fz-lifecycle-$token"; then
         lc_line "app $pkg: still installed, but its marker did not survive (app data lost) [FAIL]"; LC_FAIL=$((LC_FAIL+1)); continue
       fi
       data="marker survived"

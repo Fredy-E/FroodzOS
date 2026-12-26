@@ -94,19 +94,31 @@ claim.
 It prints a clear blocker and changes nothing when they are absent. The desktop
 user must be able to read the APKs (keep `DIR` under that user's home), because
 the install runs as that user. Otherwise it starts `waydroid-container` and the
-desktop user's session if needed, installs
-each APK with `waydroid app install`, verifies the package with `pm list
-packages`, launches it with `monkey` and the `LAUNCHER` category, and writes a
+desktop user's session if needed, on the display socket the desktop really uses
+(not always `wayland-0`), waits until Android reports `sys.boot_completed=1`,
+installs each APK with `waydroid app install`, verifies the package with `pm list
+packages`, launches it with `monkey` and the `LAUNCHER` category, checks that the
+app's own process runs, and writes a
 marker file named `.fz-lifecycle-<token>` in `/data/data/<package>` when that
 directory exists. If the marker is not feasible, it records the install time and
 token in a state file instead, and says that the app data is not proven.
 
 It then checks, from inside Android, that `f-droid.org` resolves and answers
-`ping` (DNS) and that `https://f-droid.org/` can be fetched with `wget`,
-`toybox wget` or `busybox wget` (HTTPS). If no usable `wget` is present, HTTPS is
+`ping` (DNS) and that `https://f-droid.org/` can be fetched with `curl` (which the
+LineageOS image has), `wget`, `toybox wget` or `busybox wget` (HTTPS). If none is present, HTTPS is
 reported as not verified and the result is `INCOMPLETE`, never a pass. The ABI
 must be `arm64-v8a` with no `armeabi`, `x86` or `mips` entry in
 `ro.product.cpu.abilist`/`ro.product.cpu.abi`.
+
+Every command inside Android runs through `waydroid shell -- /system/bin/sh -c …` and
+prints its own exit status, because `waydroid shell` always exits 0 and takes options
+such as `-c` for itself when `--` is missing.
+
+First laptop run (2026-12-23, 0.4 candidate c5): **FAIL before anything was installed.**
+The desktop's socket was `wayland-1`, the test gave Waydroid no name, and Waydroid gave up
+on `wayland-0`. The wait for the boot, the `--` and exit-status handling and `curl` were
+missing too and are fixed with it. The fixed check has run against the real Waydroid
+client with a stand-in for the container, not yet on the laptop.
 
 The state file is `/var/lib/waydroid/fz-lifecycle.state` (override with
 `--state FILE` or `FZ_WAYDROID_STATE`). It survives a restart only when

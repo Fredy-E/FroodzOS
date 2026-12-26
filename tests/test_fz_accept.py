@@ -624,7 +624,9 @@ class WindowsPinTable(unittest.TestCase):
         self.assertEqual(app["sha256"], "758e6e870ffeb87ea44f4424f47043578ca35462cf026f43f6ff9fd334b3d0fa")
         self.assertEqual(app["install_args"], ("-install", "-silent"))
         self.assertIn("SumatraPDF.exe", app["exe"])
-        self.assertEqual(app["run_args"], ("-list-printers", "-silent"))
+        # no option makes this version finish by itself, so the check is that its window stays open
+        self.assertEqual(app["run_args"], ())
+        self.assertGreaterEqual(app["window_seconds"], 10)
         self.assertTrue(app["optional"])
 
     def test_7zip_pins_and_result_names_are_unchanged(self):
@@ -681,6 +683,7 @@ class WindowsPrograms(unittest.TestCase):
             "  : > \"$FZ_TEST_PREFIX/drive_c/Program Files/7-Zip/7z.exe\"\n"
             "  exit ${FZ_TEST_INSTALL_RC:-0}\n"
             "fi\n"
+            "[ -z \"$FZ_TEST_WINDOW\" ] || exec sleep 30\n"
             "exit 0\n", encoding="utf-8")
         script.chmod(0o755)
 
@@ -806,7 +809,7 @@ class WindowsPrograms(unittest.TestCase):
         self.assertEqual(result["status"], "fail")
         self.assertIn("not run", result["detail"])
 
-    def test_sumatra_install_and_list_printers_run_survive_the_reboot(self):
+    def test_sumatra_opens_its_window_and_survives_the_reboot(self):
         from unittest import mock
         with tempfile.TemporaryDirectory() as d:
             home, bindir, folder = Path(d, "home"), Path(d, "bin"), Path(d, "windows")
@@ -820,10 +823,10 @@ class WindowsPrograms(unittest.TestCase):
             Path(prefix + ".ready").write_text("image 0123456789ab\n")
             calls = Path(d, "calls")
             self.fake_wine_run(bindir)
-            env = dict(self.env(home, bindir, prefix), FZ_TEST_LOG=str(calls))
-            with mock.patch.dict(os.environ, env), \
-                    mock.patch.object(MOD, "WINDOWS_APPS",
-                                      (dict(self.app("sumatra-arm64"), installer=source.name, sha256=digest),)):
+            env = dict(self.env(home, bindir, prefix), FZ_TEST_LOG=str(calls), WAYLAND_DISPLAY="wayland-1",
+                       FZ_TEST_WINDOW="1")
+            apps = (dict(self.app("sumatra-arm64"), installer=source.name, sha256=digest, window_seconds=1),)
+            with mock.patch.dict(os.environ, env), mock.patch.object(MOD, "WINDOWS_APPS", apps):
                 found = MOD.stage1_windows(str(folder))
             exe = str(Path(prefix, "drive_c/users/tester/AppData/Local/SumatraPDF/SumatraPDF.exe"))
             self.assertEqual(found, [{"arch": "arm64", "sid": "sumatra-arm64", "label": "SumatraPDF",
@@ -833,9 +836,9 @@ class WindowsPrograms(unittest.TestCase):
             self.assertEqual(statuses["windows-run-sumatra-arm64"], "pass")
             logged = calls.read_text(encoding="utf-8")
             self.assertIn("-install -silent", logged)
-            self.assertIn("-list-printers -silent", logged)
+            self.assertIn("--no-gui %s\n" % exe, logged)
             state = {"windows": found}
-            with mock.patch.dict(os.environ, env), \
+            with mock.patch.dict(os.environ, env), mock.patch.object(MOD, "WINDOWS_APPS", apps), \
                     mock.patch.object(MOD, "PERSIST", str(Path(d, "persist"))):
                 MOD.stage2_windows(state)
             self.assertEqual(Path(exe).is_file(), False)
@@ -843,6 +846,45 @@ class WindowsPrograms(unittest.TestCase):
         self.assertEqual(statuses["windows-survived-sumatra-arm64"], "pass")
         self.assertEqual(statuses["windows-cleanup"], "pass")
         self.assertIsNone(state["windows"])
+
+    def window_app(self, behaviour, display="wayland-1"):
+        """run_windows_app on a window program whose fake launcher behaves as told."""
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            home, bindir = Path(d, "home"), Path(d, "bin")
+            logs = home / ".local/state/fz-wine/logs"
+            logs.mkdir(parents=True)
+            bindir.mkdir()
+            for name, body in (("fz-wine-run", behaviour), ("systemctl", "exit 1")):
+                (bindir / name).write_text("#!/bin/sh\nLOG='%s/run.log'\n%s\n" % (logs, body), encoding="utf-8")
+                (bindir / name).chmod(0o755)
+            env = dict(self.env(home, bindir), DISPLAY="", WAYLAND_DISPLAY=display)
+            with mock.patch.dict(os.environ, env):
+                return MOD.run_windows_app({"run_args": (), "window_seconds": 1}, "/x/App.exe")
+
+    def test_a_window_program_must_stay_open(self):
+        self.assertEqual(self.window_app("echo ready > \"$LOG\"; exec sleep 30")[0], "pass")
+        status, detail = self.window_app("echo crashed > \"$LOG\"; exit 0")
+        self.assertEqual(status, "fail")
+        self.assertIn("did not stay open", detail)
+
+    def test_a_window_program_without_a_usable_display_fails(self):
+        status, detail = self.window_app("echo 'err:winediag:nodrv_CreateWindow no driver' > \"$LOG\"; exec sleep 30")
+        self.assertEqual(status, "fail")
+        self.assertIn("no usable display", detail)
+
+    def test_a_window_program_is_skipped_without_a_desktop(self):
+        status, detail = self.window_app("exit 0", display="")
+        self.assertEqual(status, "skip")
+        self.assertIn("needs a running desktop", detail)
+
+    def test_desktop_env_comes_from_the_users_service_manager(self):
+        from unittest import mock
+        out = "HOME=/home/live\nDISPLAY=:1\nWAYLAND_DISPLAY=wayland-1\nXAUTHORITY=/run/user/1000/xauth_x\nLANG=C"
+        with mock.patch.dict(os.environ, {"DISPLAY": "", "WAYLAND_DISPLAY": "", "XAUTHORITY": ""}), \
+                mock.patch.object(MOD, "sh", return_value=(0, out)):
+            self.assertEqual(MOD.desktop_env(), {"DISPLAY": ":1", "WAYLAND_DISPLAY": "wayland-1",
+                                                 "XAUTHORITY": "/run/user/1000/xauth_x"})
 
     def test_installer_exit_3010_and_1641_are_accepted(self):
         from unittest import mock

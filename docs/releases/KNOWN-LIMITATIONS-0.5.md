@@ -38,7 +38,8 @@ unqualified because 0.4 is not released.
 - **Only the declared Windows set is a claim.** The target is 7-Zip ARM64, 7-Zip x64, Notepad++
   ARM64 and SumatraPDF ARM64; the minimum is the 7-Zip pair plus one native ARM64 app. Today only
   the 7-Zip pair has laptop evidence, most recently on 0.4 candidate c5 (2026-12-18: installed,
-  started and still started after a restart). The other target apps are untested. VLC ARM64 and LibreOffice ARM64 are experimental, not part of the beta pass/fail set.
+  started and still started after a restart). SumatraPDF installed on c5 (2026-12-23) but has no
+  passing start yet; Notepad++ is untested. VLC ARM64 and LibreOffice ARM64 are experimental, not part of the beta pass/fail set.
 - **The sandbox is containment, not a guarantee.** A program run with `fz-wine-run` should not read
   the user's home folder, but the Flatpak, pacman and Nix trees remain visible to it, read-only,
   through `/var` and `/nix`. The network is open by default (`fz-wine-run --no-network` turns it
@@ -61,8 +62,8 @@ unqualified because 0.4 is not released.
   are not supported or claimed. Android 32-bit apps are not supported.
 - **Only one FOSS app is proposed as the lifecycle test.** F-Droid plus one FOSS app must install,
   launch, reach DNS/HTTPS and keep data across a reboot before Android is a beta claim. That
-  lifecycle has never been tested; the earlier laptop result only showed that Android booted and
-  displayed a window.
+  lifecycle has not passed yet: its first laptop run (c5, 2026-12-23) failed in the check itself
+  before installing an app. Earlier laptop results show that Android booted and displayed a window.
 - **Storage and data locations.** The extracted images are about 2.3 GB; 16 GB of persistence is
   recommended and 8 GB is the absolute minimum. Images live under `/var/lib/waydroid`; app data
   lives under `~/.local/share/waydroid/data`. A hard power cut can corrupt Android data; stop the
@@ -80,9 +81,10 @@ unqualified because 0.4 is not released.
   and now reads cached results (c4); it showed 7 and 6 access points on 2.4 GHz in this run.
 - **USB Ethernet is claimed only if the owner supplies an adapter.** Otherwise it is out, not a
   failure.
-- **The 45-minute all-core load passed twice, on 0.4 candidates: c3 (2026-12-14, maximum
-  90.0 C) and c5 (2026-12-18, maximum 91.5 C).** The thermal guard capped the CPU in 94 % and
-  98 % of the samples (lowest cap reached 2.38 and 1.44 GHz of 2.96), so the load did not show
+- **The 45-minute all-core load passed three times, on 0.4 candidates: c3 (2026-12-14, maximum
+  90.0 C) and c5 (2026-12-18, maximum 91.5 C, and 2026-12-23, maximum 90.7 C).** The thermal guard
+  capped the CPU in 94 %, 98 % and 96 % of the samples (lowest cap reached 2.38, 1.44 and 2.19 GHz
+  of 2.96), so the load did not show
   full-speed behaviour. The beta candidate must pass it again. A load that
   reaches 95 C is a failed check. The beta is not a beta if the load fails.
 - **Battery life and charge limiting are not characterised.**

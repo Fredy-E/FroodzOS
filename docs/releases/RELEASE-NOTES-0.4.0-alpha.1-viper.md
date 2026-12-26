@@ -313,6 +313,19 @@ PASS**.
   the c5 check flags 0. The owner accepted this as proof of the fix; an on-device report with
   Android up is still to come with a later run.
 
+Laptop run 9 (2026-12-23, request `20261223T104244Z`, the same plus `-Android` and the SumatraPDF
+installer on the stick, just under one hour, nothing typed): **verdict FAIL**, through two checks that belong to
+the 0.5 rows.
+
+- `fz-04-boot1`: 52 pass, 2 fail (SumatraPDF start, and the `fz-accept` line that sums it up);
+  `fz-04-boot2`: 32 pass, 0 fail. 7-Zip ARM64 and x64 installed, started and survived the restart.
+- SumatraPDF ARM64 installed, but ended with exit status 2: the check started a viewer without a display.
+- `fz-waydroid lifecycle`: the Android session did not start, so nothing was installed.
+- 45-minute `fz-05-load`: PASS, maximum **90.7 C**, capped in 2591 of 2689 samples (96 %), lowest
+  cap 2188800 kHz. Recovery check: 4 pass, 0 fail. The laptop returned to Windows by itself.
+- Both failures were traced to the checks, not to the system, and reproduced on the build computer with
+  the c5 files. The fixes change the image, so they need a new candidate and a new run.
+
 ### Tool fixes after the runs
 
 Both were merged on 2026-12-10 (pull request #66). They change only the Windows tool, not the
