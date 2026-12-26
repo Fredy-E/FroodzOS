@@ -14,6 +14,7 @@ once and for a key press):
 
 ```
 tools\one-shot-bootnext.cmd
+tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart -Full
 tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Load] [-Recovery] [-Gate05] [-Android] [-Minutes N]
 ```
 
@@ -208,3 +209,24 @@ The c1 candidate image made the stick GPT: partition 1 is now an EFI system part
 
 1. **No drive letter.** Windows gives an EFI system partition no drive letter, so the tool found no stick. It now finds the volume by its label alone, checks that it sits on the USB Kingston test stick, and only then gives that partition a drive letter (`Add-PartitionAccessPath -AssignDriveLetter`); the dirty check follows as before. Windows keeps the letter until the stick is unplugged. Reading or writing that partition needs an elevated shell, which the tool already requires.
 2. **The entry stayed in the boot order.** `bcdedit /copy {bootmgr}` put the new firmware entry into `displayorder`, and Setup did not notice because it read only the first line of that list (bcdedit prints each further id on its own indented line). The entry was removed by hand (`bcdedit /set {fwbootmgr} displayorder <id> /remove`). Setup, Status and the before/after lines now read the whole list; Setup removes the entry if it is anywhere in it and rolls the entry back if it is still there afterwards.
+
+## A start that did nothing (candidate c6, 2026-12-26) and what prevents it now
+
+The one-time start worked and the self-test entry was opened, but only the desktop came up. The freshly written stick
+lacked the marker file `KESTREL-LOG-TARGET`: without it the boot logger stays off and leaves the stick read-only,
+`fz-04-autorun` could not move the request away (`Read-only file system`) and, as designed, started nothing. The reason
+went only to the journal, which nobody saw. The same program on a FAT image mounted read-only gives the same message.
+Both 7-Zip installers and the sound-firmware folder were missing from the stick too.
+
+| Where | What changed |
+|---|---|
+| Windows, before arming | `Run`/`OneShot` refuse to go on, and arm nothing, when the stick lacks something the requested parts need: free space, charger, Windows test installers, `apps.tsv` and every app in it (with its SHA-256). A missing or altered marker file is put back |
+| Windows, after arming | The marker, the request, `next_entry` and the one-time start are read back. If one is wrong, all of it is taken back and the computer is not restarted |
+| Windows, `Cancel` | It ended with an error when no restart was pending and left the stick armed (found in the rehearsal); it now always goes on |
+| Windows, one word | `-Full` means `-Load -Gate05 -Android -Recovery` |
+| FroodzOS | `fz-04-autorun` and `fz-04-all` make the boot stick writable themselves; the marker is no longer needed for a test to start (`fz-bootmnt-ro` still makes it read-only at shutdown) |
+| FroodzOS | A test that does not start says why on the desktop and in `FroodzOS-autorun/last-result.txt`; `Report` prints it |
+| FroodzOS | A clock that is behind no longer refuses the request or forgets the second half or the recovery check; only a request that is too old is refused. Waiting for the desktop no longer depends on the clock |
+
+The Windows part works with candidate c6 as it is. The FroodzOS part needs the next image build. A hang of the kernel or
+the firmware can still stop a run; a forced power-off then starts Windows, because the normal boot order is unchanged.

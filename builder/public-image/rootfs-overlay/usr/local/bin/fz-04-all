@@ -337,8 +337,8 @@ def validate_recovery(raw, now=None):
     created = data.get("created_epoch")
     if isinstance(created, bool) or not isinstance(created, (int, float)) or not math.isfinite(created):
         return None, "created_epoch must be a number"
-    if abs(now - created) > RECOVERY_MAX_AGE_S:
-        return None, "the request is more than %d hours away from the clock; it is stale" % (RECOVERY_MAX_AGE_S // 3600)
+    if now - created > RECOVERY_MAX_AGE_S:      # "in the future" only means that this clock is behind
+        return None, "the request is more than %d hours old; it is stale" % (RECOVERY_MAX_AGE_S // 3600)
     started = data.get("started_epoch")
     if isinstance(started, bool) or not isinstance(started, (int, float)) or not math.isfinite(started):
         return None, "started_epoch must be a number"
@@ -398,7 +398,8 @@ def state_age(state):
 
 def state_is_stale(state):
     age = state_age(state)
-    return age is None or age > MAX_STATE_AGE_S or age < 0
+    # a time "in the future" is not old: the clock can start behind after the restart until the network sets it
+    return age is None or age > MAX_STATE_AGE_S
 
 
 def acquire_lock():
@@ -510,7 +511,26 @@ def restore_finished():
     return rc == 127 or out.strip() not in ("activating", "reloading")
 
 
-def settle(sleep=time.sleep, clock=time.time, notice=None):
+def make_stick_writable():
+    """The run writes its reports and the menu's one-shot setting to the stick; say so when that will not work."""
+    ok, why = fz_diag.ensure_stick_writable()
+    if not ok:
+        print("NOTE: %s." % why, flush=True)
+    return ok
+
+
+def show_notice(message, sleep=time.sleep, clock=time.monotonic):
+    """Show one message on the desktop, waiting for the desktop first (fz-04-autorun: why a test did not start)."""
+    deadline = clock() + SETTLE_MAX_S
+    while clock() < deadline:
+        if desktop_up() and notify(message):
+            return 0
+        sleep(SETTLE_STEP_S)
+    print("fz-04-all: no desktop to show the message on: %s" % message, flush=True)
+    return 1
+
+
+def settle(sleep=time.sleep, clock=time.monotonic, notice=None):
     """After the restart: wait for the desktop session and the app restore, then let the desktop settle.
     notice() is called once the desktop is up: the settle is silent for two minutes, so this is where a pop-up
     tells whoever sits at the laptop that the test is already running by itself."""
@@ -587,6 +607,7 @@ def start(args, sleep=time.sleep):
               "Boot the first test menu entry (record log), or run fz-04-boot1 and fz-04-boot2 by hand." % fz_diag.PERSIST,
               file=sys.stderr)
         return 2
+    make_stick_writable()
     lock, holder = acquire_lock()
     if lock is None:
         print("Another fz-04-all is already running (%s).\n"
@@ -841,6 +862,7 @@ def _resume(args, sleep=time.sleep):
     if state.get("boot_id") == fz_diag.boot_id():
         print("fz-04-all: still the boot that started the test; the second half waits for the next boot.", flush=True)
         return 0
+    make_stick_writable()
     state["stage"] = "boot2-running"
     save_state(state)
     started = time.time()
@@ -1002,6 +1024,7 @@ def recovery_leg(sleep=time.sleep):
             archive_recovery(None, "refused: " + why)
             print("fz-04-all: the recovery request was refused and set aside: %s." % why, flush=True)
             return 1
+        make_stick_writable()
         ok, why = archive_recovery(request["id"], "started")
         if not ok:
             print("fz-04-all: not running the recovery check: %s." % why, flush=True)
@@ -1162,6 +1185,7 @@ def main(argv=None):
     parser.add_argument("--cancel", action="store_true", help="forget a pending test")
     parser.add_argument("--resume", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--recovery-leg", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--notice", metavar="TEXT", help=argparse.SUPPRESS)      # started by fz-04-autorun
     args = parser.parse_args(argv)
     if args.minutes is None:
         args.minutes = GATE05_DEFAULT_MINUTES if args.gate05 else DEFAULT_MINUTES
@@ -1169,6 +1193,8 @@ def main(argv=None):
         return status()
     if args.recovery_leg:
         return recovery_leg()
+    if args.notice:
+        return show_notice(args.notice)
     if args.cancel:
         lock, holder = acquire_lock()
         if lock is None:

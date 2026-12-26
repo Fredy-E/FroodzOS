@@ -6,8 +6,9 @@ fz-04-autorun.service runs this once per boot.  It does nothing unless BOTH are 
   * the kernel was started with  fz_test_autorun=1  (only the two test menu entries carry it), and
   * the stick holds  FroodzOS-autorun/request.json  (written by tools/fz-stick-test.ps1 on Windows).
 
-The request is moved to FroodzOS-autorun/done/ BEFORE anything starts, so it can never run twice; if it cannot
-be moved (a read-only stick) nothing starts.  Then it runs  fz-04-all --auto  with the requested ending:
+A stick that was mounted read-only is made writable first.  The request is moved to FroodzOS-autorun/done/ BEFORE
+anything starts, so it can never run twice; if it cannot be moved nothing starts.  Whenever a request does not start,
+the reason is shown on the desktop and kept in FroodzOS-autorun/last-result.txt, which Report prints in Windows.  Then it runs  fz-04-all --auto  with the requested ending:
 power off, restart into Windows (through the stick's menu), or stay on.
 
     fz-04-autorun --check     show whether a request is pending and whether it is valid; changes nothing
@@ -45,7 +46,7 @@ TOOL = "fz-04-autorun"
 REQUEST_VERSION = 1
 ALLOWED_KEYS = frozenset(("version", "id", "created_epoch", "load", "recovery", "gate05", "android",
                           "minutes", "then", "rearm"))
-MAX_REQUEST_AGE_S = 12 * 3600    # by the clock; the laptop clock can be a few hours off before the network sets it
+MAX_REQUEST_AGE_S = 12 * 3600    # by the clock
 THEN_CHOICES = ("poweroff", "windows", "stay")
 ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 MIN_MINUTES, MAX_MINUTES = 1.0, 60.0
@@ -112,8 +113,10 @@ def validate(raw, now=None):
         return None, "created_epoch is missing (the age of the request cannot be checked)"
     if isinstance(created, bool) or not isinstance(created, (int, float)) or not math.isfinite(created):
         return None, "created_epoch must be a number"
-    if abs(now - created) > MAX_REQUEST_AGE_S:
-        return None, "the request is more than %d hours away from the clock; it is stale" % (MAX_REQUEST_AGE_S // 3600)
+    # A request "from the future" only means that this clock is behind: until the network sets it, it can start at the
+    # day the image was built.  The request is used up at its first start, so accepting it cannot repeat a test.
+    if now - created > MAX_REQUEST_AGE_S:
+        return None, "the request is more than %d hours old; it is stale" % (MAX_REQUEST_AGE_S // 3600)
     return {"id": ident, "then": then, "load": load, "recovery": recovery, "gate05": gate05, "android": android,
             "minutes": float(minutes), "rearm": rearm}, ""
 
@@ -154,6 +157,30 @@ def read_request():
         return None, "cannot read the request: %s" % exc
 
 
+def record(text):
+    """Keep the outcome where Windows (the stick) and FroodzOS (the persistent partition) can read it; best effort."""
+    line = "%s boot %s: %s\n" % (fz_diag.utc_stamp(), fz_diag.boot_id(), text)
+    paths = [os.path.join(autorun_dir(), "last-result.txt")]
+    if os.path.ismount(fz_diag.PERSIST):
+        paths.append(os.path.join(fz_diag.PERSIST, "accept", "fz-04-autorun.txt"))
+    for path in paths:
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(line)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError:
+            pass
+
+
+def not_started(why):
+    """Never fail silently: say why on the console, keep it, and show it on the desktop once that is up."""
+    print("fz-04-autorun: %s." % why, flush=True)
+    record("NOT STARTED: " + why)
+    subprocess.call([all_tool(), "--notice", "The automatic test did NOT start: %s." % why])
+    return 1
+
+
 def check():
     raw, why = read_request()
     if raw is None:
@@ -184,17 +211,21 @@ def run():
         return 2
     raw, why = read_request()
     if raw is None:
-        print("fz-04-autorun: nothing to do (%s)." % why, flush=True)
-        return 0
+        if why == "no request":
+            print("fz-04-autorun: nothing to do (%s)." % why, flush=True)
+            return 0
+        return not_started(why)
+    writable, read_only_why = fz_diag.ensure_stick_writable()
     request, why = validate(raw)
     if request is None:
         archive(None, "refused: " + why)
-        print("fz-04-autorun: the request was refused and set aside: %s." % why, flush=True)
-        return 1
+        return not_started("the request was refused and set aside: %s" % why)
+    if not writable:
+        return not_started("not starting: %s" % read_only_why)
     ok, why = archive(request["id"], "started")
     if not ok:
-        print("fz-04-autorun: not starting: %s." % why, flush=True)
-        return 1
+        return not_started("not starting: %s" % why)
+    record("started request %s" % request["id"])
     argv = [all_tool(), "--auto", "--then", request["then"]]
     if request["gate05"]:
         argv += ["--gate05", "--minutes", "%g" % request["minutes"]]

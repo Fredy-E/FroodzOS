@@ -937,8 +937,22 @@ class StalePendingState(Base):
         self.assertIn("Windows asked for a new one", out)
         self.assertEqual([name for name, _ in self.runs], ["b1"])
 
-    def test_a_state_without_a_usable_time_or_from_the_future_counts_as_old(self):
-        for value in (None, "garbage", time.time() + 3 * 3600):
+    def test_a_clock_behind_after_the_restart_does_not_forget_the_second_half(self):
+        self.assertFalse(ALL.state_is_stale({"created_epoch": time.time() + 30 * 86400}))
+
+    def test_a_notice_waits_for_the_desktop(self):
+        up = iter([False, False, True])
+        with mock.patch.object(ALL, "desktop_up", lambda: next(up)):
+            self.assertEqual(ALL.show_notice("why", sleep=lambda s: None), 0)
+        self.assertEqual(self.notices, ["why"])
+
+    def test_a_notice_gives_up_without_a_desktop(self):
+        ticks = iter(range(0, 100000, 400))
+        with mock.patch.object(ALL, "desktop_up", lambda: False), redirect_stdout(io.StringIO()):
+            self.assertEqual(ALL.show_notice("why", sleep=lambda s: None, clock=lambda: next(ticks)), 1)
+
+    def test_a_state_without_a_usable_time_counts_as_old(self):
+        for value in (None, "garbage"):
             with self.subTest(value=value):
                 self.assertTrue(ALL.state_is_stale({"created_epoch": value}))
         self.assertTrue(ALL.state_is_stale({}))
