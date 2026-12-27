@@ -30,7 +30,17 @@ class Interrupted(BaseException):
 
 
 def catch_stop_signals():
+    """Raise Interrupted for the first stop signal only.
+
+    At a shutdown systemd signals every process of the unit and each wrapper then also stops its child, so the same
+    process gets the signal twice; the second one must not cut off the report that the first one caused.
+    """
+    seen = []
+
     def stop(signum, _frame):
+        if seen:
+            return
+        seen.append(signum)
         raise Interrupted("signal %d" % signum)
 
     for name in ("SIGTERM", "SIGHUP"):
@@ -641,15 +651,18 @@ def _stop_child(proc, first_wait, grace=20):
             continue
 
 
-def run_and_collect(tool, args, report_dir, timeout, results, child_id):
-    """Run fz-accept/fz-powercheck into a private report folder and merge their results."""
+def run_and_collect(tool, args, report_dir, timeout, results, child_id, live=False):
+    """Run fz-accept/fz-powercheck into a private report folder and merge their results.
+
+    live=True leaves the child's stderr on our own, so the progress lines of a long load are seen while it runs.
+    """
     os.makedirs(report_dir, exist_ok=True)
     cmd = [tool] + list(args) + ["--report-dir", report_dir]
     started = time.monotonic()
     print("\n$ %s" % " ".join(cmd), flush=True)
     try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                errors="replace")
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, errors="replace",
+                                stderr=None if live else subprocess.STDOUT)
         try:
             output = (proc.communicate(timeout=timeout)[0] or "").strip()
         except subprocess.TimeoutExpired:

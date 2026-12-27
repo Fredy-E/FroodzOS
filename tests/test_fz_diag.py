@@ -205,5 +205,34 @@ class ReportDirs(unittest.TestCase):
         self.assertEqual([item["id"] for item in results], ["partial"])
 
 
+    @unittest.skipIf(sys.platform == "win32", "needs POSIX signals")
+    def test_a_second_stop_signal_does_not_cut_off_the_childs_report(self):
+        child = self.base / "child.py"
+        child.write_text(
+            "import json, os, signal, sys, time\n"
+            "def stop(*a):\n"
+            "    os.kill(os.getppid(), signal.SIGTERM)\n"
+            "    time.sleep(0.5)\n"
+            "    open(os.path.join(sys.argv[2], 'r.json'), 'w').write(json.dumps({'results': [{'id': 'load', 'status': 'fail'}]}))\n"
+            "    sys.exit(0)\n"
+            "signal.signal(signal.SIGTERM, stop)\n"
+            "os.kill(os.getppid(), signal.SIGTERM)\n"
+            "os.kill(os.getpid(), signal.SIGTERM)\n"
+            "time.sleep(60)\n", encoding="utf-8")
+        for name in ("SIGTERM", "SIGHUP"):
+            self.addCleanup(signal.signal, getattr(signal, name), signal.getsignal(getattr(signal, name)))
+        MOD.catch_stop_signals()
+        results = []
+        with MOD.report_even_if_stopped(results, "test", "Test"):
+            MOD.run_and_collect(sys.executable, [str(child)], str(self.base / "report"), 60, results, "child")
+        self.assertEqual([item["id"] for item in results], ["load", "interrupt"])
+
+    def test_a_live_child_keeps_its_progress_out_of_the_captured_output(self):
+        with mock.patch.object(MOD.subprocess, "Popen", side_effect=OSError("stop here")) as popen:
+            MOD.run_and_collect("tool", [], str(self.base / "report"), 5, [], "child", live=True)
+            MOD.run_and_collect("tool", [], str(self.base / "report"), 5, [], "child")
+        self.assertEqual([call.kwargs["stderr"] for call in popen.call_args_list], [None, MOD.subprocess.STDOUT])
+
+
 if __name__ == "__main__":
     unittest.main()

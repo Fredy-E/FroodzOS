@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Tests for fz-powercheck: fake sysfs, stubbed commands and the opt-in load cleanup."""
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import multiprocessing
 import os
@@ -496,6 +498,25 @@ class PowerCheck(unittest.TestCase):
         self.assertIn("Ctrl-C", info["stopped"])
         self.assertEqual(self.status("load"), "fail")
         self.assert_no_load_children()
+
+    def test_a_long_load_shows_its_progress_on_stderr(self):
+        err = io.StringIO()
+        with mock.patch.object(MOD, "PROGRESS_SECONDS", 0.0), contextlib.redirect_stderr(err):
+            MOD.run_load(minutes=0.003, abort_c=95, workers=1, interval=0.01)
+        self.assertIn("Load test running: 0 of 0.003 min, now ", err.getvalue())
+        self.assertIn("power button would end the test", err.getvalue())
+
+    def test_an_interrupted_load_records_how_long_it_ran(self):
+        with mock.patch.object(MOD.time, "sleep", side_effect=MOD.LoadStop("signal 15")):
+            info = MOD.run_load(minutes=1, abort_c=95, workers=1, interval=0.01)
+        self.assertRegex(info["stopped"], r"^interrupted \(signal 15\) after \d+\.\d min$")
+        self.assertIsNotNone(info["max_c"])
+
+    def test_only_the_first_stop_signal_interrupts(self):
+        with mock.patch.object(MOD, "_STOP_SEEN", []):
+            with self.assertRaises(MOD.LoadStop):
+                MOD._raise_load_stop(15, None)
+            MOD._raise_load_stop(15, None)
 
     def test_ctrl_c_report_honours_the_report_directory(self):
         with tempfile.TemporaryDirectory(prefix="fz-powercheck-interrupt-") as out, \

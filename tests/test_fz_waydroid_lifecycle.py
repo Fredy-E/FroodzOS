@@ -107,11 +107,14 @@ case "$1" in
         exit 0
         ;;
       monkey)
-        pkg=
+        pkg=; syskeys=2.0
         while [ $# -gt 0 ]; do
           if [ "$1" = -p ]; then pkg=$2; shift; fi
+          if [ "$1" = --pct-syskeys ]; then syskeys=$2; shift; fi
           shift
         done
+        # like the real container (laptop run of 2026-12-27)
+        if [ "$syskeys" != 0 ]; then echo "** SYS_KEYS has no physical keys but with factor $syskeys%."; exit 251; fi
         if [ -f "$FAKE_FAIL_LAUNCH" ] && grep -qx "$pkg" "$FAKE_FAIL_LAUNCH"; then
           echo "No activities found to run, monkey aborted" >&2; exit 1
         fi
@@ -291,7 +294,7 @@ class WaydroidLifecycle(unittest.TestCase):
         self.assertIn("RESULT: PREPARED (1 app(s)", result.stdout)
         calls = self.call_log()
         self.assertIn("app install", calls)
-        self.assertIn("android monkey -p %s" % APP, calls)
+        self.assertIn("android monkey --pct-syskeys 0 -p %s" % APP, calls)
         self.assertNotIn("init", calls)
         state = self.state.read_text(encoding="utf-8")
         self.assertIn("phase\tbefore", state)
