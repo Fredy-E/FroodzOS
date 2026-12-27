@@ -23,6 +23,7 @@ have fz-app "record and restore apps on a FROODZ_PERSIST partition (status, list
 have fz-backlight-max "set the panel backlight at boot (used by its service)"
 have fz-bootmnt-ro "shutdown helper: sync and remount the boot stick read-only"
 have fz-debug "enable or disable bounded kernel debug profiles (wifi, audio, usbc, gpu, nvme, all)"
+have fz-firewall "show, check or reload the firewall: status, check, reload (needs sudo)"
 have fz-help "show this list of commands and warnings"
 have fz-internal-disk-ro "set the internal NVMe disk read-only early at boot (used by its service)"
 have fz-kexec-uki "stage or kexec into a changed kernel/device tree; experimental and black-screen on the 83N3"
