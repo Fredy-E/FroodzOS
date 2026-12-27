@@ -1,0 +1,45 @@
+#!/usr/sbin/nft -f
+# SPDX-License-Identifier: GPL-2.0-or-later
+# FroodzOS host firewall: refuse connections started by other devices on the network.
+# This file replaces only table inet froodzos; other tables (Waydroid, iptables-nft) stay untouched.
+# Loaded by `fz-firewall reload` from fz-firewall.service before NetworkManager starts.
+
+table inet froodzos
+delete table inet froodzos
+
+table inet froodzos {
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        iifname "lo" accept
+        ct state invalid drop
+        ct state established,related accept
+
+        # DHCPv4 client replies and DHCPv6 replies from the local link
+        udp sport 67 udp dport 68 accept
+        ip6 saddr fe80::/10 udp dport 546 accept
+
+        # IPv6 essentials: errors, router advertisement and neighbour discovery
+        icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+        icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
+        # MLD and IGMP for multicast groups (needed for mDNS discovery)
+        icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } accept
+        ip protocol igmp accept
+
+        # Ping is allowed, rate-limited, for IPv4 and IPv6
+        icmp type echo-request limit rate 10/second burst 20 packets accept
+        icmpv6 type echo-request limit rate 10/second burst 20 packets accept
+
+        # mDNS only, so network printers can be discovered
+        ip daddr 224.0.0.251 udp dport 5353 accept
+        ip6 daddr ff02::fb udp dport 5353 accept
+
+        # Waydroid bridge: DNS (53 udp/tcp) and DHCP (67 udp) only
+        iifname "waydroid0" udp dport 53 accept
+        iifname "waydroid0" tcp dport 53 accept
+        iifname "waydroid0" udp dport 67 accept
+
+        # Everything else, counted with one counter
+        counter drop
+    }
+}

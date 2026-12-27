@@ -13,6 +13,8 @@ Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a Git
   stop rules for 0.5 to 1.0; breakthrough candidates after 1.0. A plan only; nothing in it is delivered.
 - Owner decision: the user's own password, a firewall and "keep files" accepting only the enrolled partition move from 0.9 to before the first
   beta. Not built yet.
+- Firewall: other devices on the network can no longer open connections to the laptop, except ping, printer discovery and what Wi-Fi and
+  Android need; everything outgoing works as before (`docs/FIREWALL.md`). Tested between virtual networks; not yet in the image.
 - "Keep files" uses only a `FROODZ_PERSIST` partition on the same disk the system started from; the same label on any other drive is ignored.
   The partition is still not encrypted. Unit-tested; not yet tried in the emulator or on the laptop.
 - Tests: the progress bar test read the terminal only once and could fail on a busy machine; it now reads until the end has arrived.

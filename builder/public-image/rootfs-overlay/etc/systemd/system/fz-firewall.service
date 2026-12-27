@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=FroodzOS: nftables host firewall (table inet froodzos)
+Wants=network-pre.target
+Before=network-pre.target
+Before=NetworkManager.service
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/fz-firewall reload
+TimeoutStartSec=30
+UMask=0077
+# Hardening.  Do NOT add PrivateNetwork=yes (nft must change the host ruleset),
+# ProtectKernelModules=yes (nft asks the kernel to autoload nf_tables/nft_* modules),
+# or CapabilityBoundingSet without CAP_NET_ADMIN.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_NETLINK
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=CAP_NET_ADMIN
+
+[Install]
+WantedBy=multi-user.target
