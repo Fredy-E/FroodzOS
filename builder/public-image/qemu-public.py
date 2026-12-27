@@ -19,6 +19,7 @@ C = Path('/mnt/d/FroodzOS-ARM64/maverick-dev-candidate-20261110'); B = Path('/mn
 IMG = B / os.environ.get('FZ_IMG', 'FroodzOS-0.1.0-dev-maverick-arm64-83n3-nofw.img'); TEST = B / 'qemu-public-test.img'
 EXPECT_BUILD = os.environ.get('FZ_EXPECT_BUILD', 'maverick-public-dev')
 FW = Path('/mnt/d/FroodzOS-ARM64/testing/boot-failure/uefi-package/usr/share/qemu-efi-aarch64/QEMU_EFI.fd')
+PERSIST_UUID = '7f3c2a10-4b5d-4e6f-8a9b-0c1d2e3f4a5b'  # fixed test UUID, same as qemu-cycle.py
 REC = os.environ.get('FZ_RECORDER', '').strip().lower()
 REC = 'full' if REC in ('1', 'full') else (REC if REC in ('power', 'unplug') else '')
 
@@ -442,12 +443,16 @@ def main():
     res_path = C / 'output' / (tag + '-result.json')
     log_path.parent.mkdir(parents=True, exist_ok=True)
     img_sha = hashlib.file_digest(IMG.open('rb'), 'sha256').hexdigest()
+    CHAFFEE = os.environ.get('FZ_CHAFFEE') == '1'
+    PERSIST_DISK = CHAFFEE or os.environ.get('FZ_PERSIST_DISK') == '1'  # the disk alone: only the booted entry's own options use it
     cfg = (C / 'output' / os.environ.get('FZ_CFG', 'grub.cfg.public')).read_text(encoding='utf-8')
     serial_opts = ' console=ttyAMA0,115200'
     if REC:
         serial_opts += ' fz_record=full kestrel_graphics=0'
-    if os.environ.get('FZ_CHAFFEE') == '1':
+    if CHAFFEE:
         serial_opts += ' fz_persist=1'
+    if PERSIST_DISK:
+        serial_opts += ' fz_persist_uuid=' + PERSIST_UUID
     if os.environ.get('FZ_EXTRA_CMDLINE'):
         serial_opts += ' ' + os.environ['FZ_EXTRA_CMDLINE']
     cfg = cfg.replace('set timeout=10', 'set timeout=1').replace(' kestrel_efilog=0', ' kestrel_efilog=0' + serial_opts)
@@ -463,15 +468,14 @@ def main():
     NVME = os.environ.get('FZ_NVME') == '1'
     WD = os.environ.get('FZ_WAYDROID') == '1'
     WINE = os.environ.get('FZ_WINE') == '1'
-    CHAFFEE = os.environ.get('FZ_CHAFFEE') == '1'
     ENTRY = bool(os.environ.get('FZ_ENTRY'))
-    PERSIST_DISK = CHAFFEE or os.environ.get('FZ_PERSIST_DISK') == '1'  # the disk alone: only the booted entry's own options use it
     if PERSIST_DISK:
         pimg = B / 'qemu-persist-test.img'
         pimg.unlink(missing_ok=True)
         with pimg.open('wb') as f:
             f.truncate(512 * 1024 * 1024)
-        subprocess.run(['mkfs.ext4', '-q', '-F', '-L', 'FROODZ_PERSIST', str(pimg)], check=True, capture_output=True)
+        subprocess.run(['mkfs.ext4', '-q', '-F', '-L', 'FROODZ_PERSIST', '-U', PERSIST_UUID, str(pimg)],
+                       check=True, capture_output=True)
     if WINE or CHAFFEE:
         for exe in ('fz-hello-a64.exe', 'fz-hello-x64.exe'):
             subprocess.run(['mcopy', '-i', fs, '-o', str(B / 'wine' / exe), '::/' + exe], check=True)

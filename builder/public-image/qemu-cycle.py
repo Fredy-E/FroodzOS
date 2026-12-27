@@ -20,6 +20,7 @@ IMG = B / os.environ.get('FZ_IMG', 'FroodzOS-0.1.0-dev-maverick-arm64-83n3-nofw.
 FW = Path('/mnt/d/FroodzOS-ARM64/testing/boot-failure/uefi-package/usr/share/qemu-efi-aarch64/QEMU_EFI.fd')
 TEST = B / 'qemu-cycle-test.img'
 PERSIST = B / 'qemu-cycle-persist.img'
+PERSIST_UUID = '7f3c2a10-4b5d-4e6f-8a9b-0c1d2e3f4a5b'  # fixed test UUID shared with qemu-public.py
 APP = os.environ.get('FZ_CYCLE_APP', 'htop')
 ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
 ANSI_B = re.compile(rb'\x1b\[[0-?]*[ -/]*[@-~]')
@@ -195,13 +196,15 @@ def main():
         print('refusing to overwrite', res_path); return 2
     img_sha = hashlib.file_digest(IMG.open('rb'), 'sha256').hexdigest()
     cfg = (C / 'output' / os.environ.get('FZ_CFG', 'grub.cfg.public')).read_text(encoding='utf-8')
-    cfg = cfg.replace('set timeout=10', 'set timeout=1').replace(' kestrel_efilog=0', ' kestrel_efilog=0 console=ttyAMA0,115200 fz_persist=1')
+    boot_opts = ' console=ttyAMA0,115200 fz_persist=1 fz_persist_uuid=' + PERSIST_UUID
+    cfg = cfg.replace('set timeout=10', 'set timeout=1').replace(' kestrel_efilog=0', ' kestrel_efilog=0' + boot_opts)
     tcfg = B / 'grub.cfg.qemu-cycle'
     tcfg.write_text(cfg, encoding='utf-8', newline='\n')
     windows = os.environ.get('FZ_WINDOWS_DIR', '')
     with PERSIST.open('wb') as f:
         f.truncate(int(os.environ.get('FZ_PERSIST_MB', '512')) * 1024 * 1024)
-    subprocess.run(['mkfs.ext4', '-q', '-F', '-L', 'FROODZ_PERSIST', str(PERSIST)], check=True, capture_output=True)
+    subprocess.run(['mkfs.ext4', '-q', '-F', '-L', 'FROODZ_PERSIST', '-U', PERSIST_UUID, str(PERSIST)],
+                   check=True, capture_output=True)
     results = {}
     for label, cmds, end, online in (('b1', BOOT1, '===B1END===', True), ('b2', BOOT2, '===B2END===', False)):
         shutil.copyfile(IMG, TEST)  # a fresh root every boot: only the persistence disk carries state
