@@ -5,7 +5,7 @@ The following engineering scopes retain the previously supplied structure
 draft's recommendations. They are **not** completed releases, committed dates,
 owner-promised feature lists or publication permission. Features can land early;
 a later series does not defer work on the current main goal. A failed gate stops promotion,
-not all safe source/test work. Current identity is **0.3.0-alpha.1 Hellcat**; the next series is 0.4 Viper.
+not all safe source/test work. Current identity is **0.4.0-alpha.1 Viper**; the next series is 0.5 Raptor.
 
 **Cross-cutting main goal (all series):** open every kind of file and run other platforms' apps and operating systems as natively as feasible; plan and
 feasibility in [UNIVERSAL-COMPATIBILITY.md](UNIVERSAL-COMPATIBILITY.md). It is a direction, not a delivered feature or a dated promise.

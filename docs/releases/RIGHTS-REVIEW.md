@@ -289,3 +289,18 @@ Release candidate only; nothing released. The r46 root file system has sha256 `b
 | Documented open points | The open points of the earlier sections, including the colour profile term of section 22. | Unchanged; the release does not close them and no new decision was taken on them. |
 | Helium open points | Trademark and artwork terms not reviewed separately; the signing key is not otherwise certified. | Still open. The owner released 0.3.0-alpha.1 with both open (2026-12-04). |
 | Policy gate 1 | The staged source review written for the Hermes track was not run. | The owner released the alpha without it (2026-12-04); Hermes is not part of 0.3. |
+
+## 24. Addendum for the released 0.4.0-alpha.1 build (c8, 2026-12-27)
+
+Build `viper-public-alpha-20261227.2`; root file system sha256 `7940ecb3e38c18cfa64c70df3ebb82df94494bc24643fcbe811e4d7a2e6cddfc`.
+
+| Point | Finding | Decision |
+|---|---|---|
+| Package set | The 764 packages of 0.3.0-alpha.1 at the same versions, plus `bluez` 5.88-1 and `bluez-utils` 5.88-1 (GPL-2.0-only) and `usbutils` 020-1 (GPL-2.0-only, GPL-2.0-or-later, GPL-3.0-only, LGPL-2.1-or-later, MIT). All three are unmodified Arch Linux ARM packages with a verified signature; the GPL texts are in `/usr/share/licenses/spdx` and `/usr/share/licenses/usbutils`. | Sections 1 to 23 apply. Accepted. |
+| Kernel | Rebuilt by the project from the same pinned tree and patches with one changed setting; see `SOURCE-OFFER.md`. | Accepted; covered by the written offer. |
+| Boot images | Both were made again with the rebuilt kernel and device trees changed by `fz-dtb-fixup.py` from this repository. | Accepted. |
+| Files | A comparison with the 0.3.0-alpha.1 root shows only the new packages, project files and generated files. All installed project files that were compared are identical to the tagged source. No file under `/usr/lib/firmware` changed, there is no `updates` firmware folder, no Firefox, no saved network and no private key. | Accepted. |
+| Test programs | 7-Zip, SumatraPDF, F-Droid and Fossify Notes were used for testing only. None is in the image or in any release file. The Android image is not included either. | Accepted. |
+| Documented open points | The open points of the earlier sections. | Unchanged; the release does not close them. |
+| Helium open points | Trademark and artwork terms not reviewed separately; the signing key is not otherwise certified. | Still open. The owner released 0.4.0-alpha.1 with both open (2026-12-27). |
+| Policy gate 1 | The staged source review written for the Hermes track was not run. | The owner released the alpha without it (2026-12-27); Hermes is not part of 0.4. |

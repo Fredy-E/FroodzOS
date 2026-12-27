@@ -6,7 +6,26 @@ namespaces and never mean a product release. Dates are record dates, not release
 
 ## [Unreleased]
 
-Status: **`v0.3.0-alpha.1` Hellcat, the third alpha, released 2026-12-04 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
+Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
+
+### After 0.4.0-alpha.1
+- The hands-off laptop test shows a moving progress bar, in a window on the desktop and on the bottom line of the text screens (#95). Not yet
+  seen on the laptop's own screens.
+
+### Released (2026-12-27, 0.4.0-alpha.1 Viper — safety and self-test)
+Build `viper-public-alpha-20261227.2` (candidate c8), tagged source bd53171. The 764 packages of 0.3 plus `bluez`, `bluez-utils` and `usbutils`; rebuilt kernel. Laptop (one hands-off run, from the image's own menu): 54 checks passed before and 33 after the restart, none failed; 45-minute load at most 90.7 C; Android app check and recovery console passed. Released by owner decision without policy gate 1 and with two Helium rights points open.
+- Heat protection (`fz-thermal-guard`): slows the processor step by step from 90 C, asks for a clean power-off at 105 C. The kernel waits 10 s
+  between its own emergency shutdown request and a forced power-off. Neither power-off was exercised.
+- The internal disk is set read-only before udev starts.
+- Bluetooth service, touchpad tap and natural scrolling by default, saved brightness, two more microphone routes in the device tree.
+- `fz-powercheck`, `fz-04-boot1`, `fz-04-boot2`, `fz-04-recovery`, `fz-05-load` and `fz-04-all`: read-only device checks, a bounded load and the
+  whole test without anyone at the keyboard, started once from Windows without changing the boot order (`tools/fz-stick-test.ps1`).
+- Boot menu: self-test, Windows (internal disk) and a one-time next entry.
+- Android: starts reliably after a restart (binder device names), stays off until it is set up, and `fz-waydroid lifecycle` checks that apps
+  open and keep their data.
+- Windows programs: menu entries from an installed program's own shortcuts; `fz-accept` also tests SumatraPDF ARM64.
+- First-run help window with the data-loss warnings.
+- The record of all eight candidates is `docs/releases/CANDIDATES-0.4.md`.
 
 ### Released (2026-12-04, 0.3.0-alpha.1 Hellcat — Windows programs)
 Build `hellcat-public-alpha-20261203.2`, root r46, tagged source 7fa664c. Same 764 packages and boot images as 0.2.0-alpha.2. Laptop (owner, test menu): `fz-accept` stage 1 34 passed, 0 failed; stage 2 23 passed, 0 failed; signing in to Word for the web worked. Released by owner decision without policy gate 1 and with two Helium rights points open; the release image's own menu was not booted on the laptop.

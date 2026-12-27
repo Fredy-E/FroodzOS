@@ -17,7 +17,7 @@ anyone who received the image, from us or from someone who passed it on.
 | Component | Source |
 |---|---|
 | FroodzOS code, tools, board files, kernel patches, device tree, touchpad driver | This repository at the release tag. |
-| Linux kernel (package `linux-froodzos-arm64`) | The pinned upstream tree and the cumulative patches in `reproducibility/` and `pkgs/`; build recipe in `pkgs/linux-cachyos-arm64/PKGBUILD` (the package was renamed after the build). |
+| Linux kernel (package `linux-froodzos-arm64`) | The pinned upstream tree and the cumulative patches in `reproducibility/` and `pkgs/`; build recipe in `pkgs/linux-cachyos-arm64/PKGBUILD` (the package was renamed after the build). Since `0.4.0-alpha.1` the kernel image is rebuilt from the same tree with `CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS=10000`; its configuration is `boards/lenovo-83n3/kernel.config` without the line `CONFIG_QCOM_SPMI_ADC5_GEN3=m`. |
 | Unified kernel image stub (stubble) | `third_party/stubble/` licence and the pinned source in `reproducibility/`. |
 | GRUB EFI binary and modules | Unmodified ALARM package `grub` 2:2.16-1 (installed on the build host to make the EFI binary, so it is not listed in `pkglist.tsv`), GPL-3.0-or-later; source via the ALARM PKGBUILD and the upstream GRUB tarball. |
 | Helium browser 0.21.2.1 (`/opt/helium`) | Upstream release with translations other than English, Arabic and French removed; the binaries are otherwise unmodified. Source: <https://github.com/imputnet/helium-linux> (tag `0.21.2.1`) and <https://github.com/imputnet/helium>; licence texts in `/usr/share/licenses/helium/`. |

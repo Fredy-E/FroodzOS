@@ -3,7 +3,7 @@
 **Draft of 2026-12-04. Not accepted by the owner; no 0.5 image or release exists.** This is the
 limitations page the plan says the beta must publish with its support matrix. It describes what a
 0.5 beta would have to state, not what has been established. Rows that depend on 0.4 remain
-unqualified because 0.4 is not released.
+unqualified because no 0.5 candidate exists (0.4 was released on 2026-12-27).
 
 ## Hardware and graphics
 
@@ -100,7 +100,7 @@ unqualified because 0.4 is not released.
 ## Input and desktop
 
 - **Touchpad gestures, volume keys and brightness persistence** are claims only if the 0.4 input
-  work passes and 0.4 is released. Only pointer/click and brightness-key behaviour are carried from
+  work passes. Only pointer/click and brightness-key behaviour are carried from
   earlier laptop evidence; three-finger gestures are not implemented. The 0.4 B1 human questions
   were answered yes on 0.4 candidate c2 (2026-12-13); they are 0.4 evidence only and not a 0.5
   claim until the 0.5 candidate repeats them. Brightness persistence across a restart was never

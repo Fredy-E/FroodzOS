@@ -1,7 +1,9 @@
 # FroodzOS release identity and qualification
 
-**Latest alpha: `v0.3.0-alpha.1`, FroodzOS 0.3 Hellcat — ARM64 Alpha, for the Lenovo 83N3 and a declared scope only
-([release notes](RELEASE-NOTES-0.3.0-alpha.1-hellcat.md), [scope](SUPPORT-MATRIX-0.3.md)).** Before it: `v0.2.0-alpha.2` Chaffee
+**Latest alpha: `v0.4.0-alpha.1`, FroodzOS 0.4 Viper — ARM64 Alpha, for the Lenovo 83N3 and a declared scope only
+([release notes](RELEASE-NOTES-0.4.0-alpha.1-viper.md), [scope](SUPPORT-MATRIX-0.4.md), [safety list](SAFETY-0.4.md),
+[candidate test record](CANDIDATES-0.4.md)).** Before it: `v0.3.0-alpha.1` Hellcat
+([release notes](RELEASE-NOTES-0.3.0-alpha.1-hellcat.md), [scope](SUPPORT-MATRIX-0.3.md)), `v0.2.0-alpha.2` Chaffee
 ([release notes](RELEASE-NOTES-0.2.0-alpha.2-chaffee.md), [scope](SUPPORT-MATRIX-0.2.md)), a security update of `v0.2.0-alpha.1`
 ([release notes](RELEASE-NOTES-0.2.0-alpha.1-chaffee.md)). First alpha: `v0.1.0-alpha.1` Maverick
 ([release notes](RELEASE-NOTES-0.1.0-alpha.1-maverick.md), [scope](SUPPORT-MATRIX-0.1.md)).
@@ -10,7 +12,6 @@
 - [Current evidence and blockers](CURRENT.md): observed versus accepted versus open.
 - [Promotion and publication policy](POLICY.md): engineering gates, version namespaces and authorization.
 - [Recommended milestone scopes](ROADMAP.md): future engineering recommendations, not dates/promises.
-- 0.4 Viper drafts: [proposed scope](SUPPORT-MATRIX-0.4.md), [safety contract](SAFETY-0.4.md), [release notes skeleton](RELEASE-NOTES-0.4.0-alpha.1-viper.md). Not accepted, not released.
 - 0.5 Raptor drafts: [proposed scope](SUPPORT-MATRIX-0.5.md), [known limitations](KNOWN-LIMITATIONS-0.5.md), [beta criteria](BETA-CRITERIA.md), [release notes skeleton](RELEASE-NOTES-0.5.0-beta.1-raptor.md). Not accepted, nothing built or released.
 - [Maverick alpha target](0.1-maverick.md): scope and unmet exit criteria, not shipped release notes.
 

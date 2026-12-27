@@ -1,9 +1,15 @@
-# Support scope of the 0.4 Viper alpha (Lenovo 83N3 only) — DRAFT
+# Support scope of the 0.4 Viper alpha (Lenovo 83N3 only)
 
-**Draft of 2026-12-04; c1 evidence added 2026-12-10. Not accepted by the owner; no release
-exists.** `POLICY.md` asks every release to name its declared scope and to qualify only that scope.
-This document proposes a contract; it is not evidence that any row has passed, except where a c1
-row says so.
+**Accepted by the owner on 2026-12-27 and released the same day as `v0.4.0-alpha.1` (candidate c8, build
+`viper-public-alpha-20261227.2`).** `POLICY.md` asks every release to name its declared scope and to qualify
+only that scope. The table was written while the candidates were tested; "main (unreleased)" and "proposed"
+mean the state before this release. What each candidate showed is in [CANDIDATES-0.4.md](CANDIDATES-0.4.md).
+
+**On the released image itself (c8, laptop, 2026-12-27):** 54 checks passed before and 33 after the restart, none
+failed; the 45-minute load peaked at 90.7 C; the recovery console passed; Wi-Fi ran on 2.4 GHz. Rows that rest on a
+person's answer (touchpad, brightness, volume keys, microphone, jack, Bluetooth pairing, camera and video picture)
+were answered on c2 on 2026-12-13 and not asked again. Brightness coming back after a restart, three-finger
+gestures and a forced power-off are **not claimed**.
 
 ## Status key
 
@@ -122,13 +128,8 @@ reports are `fz-04-boot1`, `fz-04-boot2` and `fz-04-all-20261209T070124Z` from 2
 - The left/right speaker swap remains on some boots; `fz-swap-lr` swaps it back. Sound output is
   not re-tested.
 
-## Still open before a 0.4 alpha
+## Decided at release (2026-12-27)
 
-1. Done: 0.3 is released (`v0.3.0-alpha.1`, 2026-12-04).
-2. The owner accepts this scope, the safety list and the claim boundary.
-3. B3 (`fz-04-recovery`) passed on c2 (2026-12-13). B1's automatic checks, B2 and the 10-minute
-   load have passed, and B1's eight human questions were answered yes on c2 (2026-12-13). A forced
-   power-off during a one-time start stays untested; the 45-minute load passed on c3 (2026-12-14) and c5
-   (2026-12-18).
-4. Rights review, source offer, signing, the release checks and the owner's tag authorisation. The
-   alpha tag stays blocked on the owner's rights review (Helium trademark/artwork) and signing key.
+1. The owner accepted this scope, the [safety list](SAFETY-0.4.md) and the claim boundary.
+2. A forced power-off stays untested and is published as a known limit.
+3. The two Helium rights points stay open ([RIGHTS-REVIEW.md](RIGHTS-REVIEW.md), section 24).
