@@ -9,6 +9,10 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- The password question now has the screen to itself: start-up messages scrolled over it. They are held back while it waits and still go to the
+  journal; a slow answer is no longer cut off after two minutes. Seen in the emulator only.
+- Emulator tests: a start with a screen and a keyboard that types at the password question and takes pictures (`qemu-desktop.py`); the check
+  for a root shell without a login now looks at what runs on the text consoles (the old one could not fail).
 - Newer kernel 7.3.10 (step H1) as two separate test entries; the proven 7.3-rc3 kernel stays the default. It carries upstream's current
   device tree and our heat protection. Built and tested on the computer only; not yet started on the laptop.
 - Roadmap reviewed after a research round: newer kernel first, then speakers, fan, sleep and graphics as separate tested steps; finish lines and
