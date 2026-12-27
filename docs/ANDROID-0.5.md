@@ -128,7 +128,12 @@ Third laptop run (2026-12-27, 0.4 candidate c7): **Android started in both boots
 Android finished booting after 31 s and, after a restart, 34 s, reported `arm64-v8a` only, resolved `f-droid.org` and
 fetched `https://f-droid.org/`. F-Droid and Fossify Notes were installed, but `monkey` refused to run (exit 251,
 `SYS_KEYS has no physical keys`), because the container has no physical system keys. The check now passes
-`--pct-syskeys 0`. Because boot 1 stopped there, app data across a restart is still not proven.
+`--pct-syskeys 0`. Because boot 1 stopped there, app data across a restart was not proven by that run.
+
+Fourth laptop run (2026-12-27, 0.4 candidate c8): **PASS.** Android finished booting after 29 s and, after a restart,
+34 s. F-Droid and Fossify Notes were installed and opened in boot 1; after the restart both were still installed,
+opened again, and the marker files in their data folders were still there. DNS, HTTPS and `arm64-v8a` passed in both
+boots. This is evidence for c8; a 0.5 candidate must repeat it.
 
 ## Binder device names
 

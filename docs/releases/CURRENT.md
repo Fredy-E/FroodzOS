@@ -1,6 +1,6 @@
 # Current FroodzOS development status
 
-Last updated 2026-12-26. Release history: [CHANGELOG.md](../../CHANGELOG.md). Declared scope: [SUPPORT-MATRIX-0.3.md](SUPPORT-MATRIX-0.3.md).
+Last updated 2026-12-27. Release history: [CHANGELOG.md](../../CHANGELOG.md). Declared scope: [SUPPORT-MATRIX-0.3.md](SUPPORT-MATRIX-0.3.md).
 How the laptop evidence is produced: [ACCEPTANCE.md](ACCEPTANCE.md).
 
 ## Identity
@@ -11,7 +11,7 @@ How the laptop evidence is produced: [ACCEPTANCE.md](ACCEPTANCE.md).
 | Selected codename | **Hellcat** |
 | Milestone | **FroodzOS 0.3 Hellcat — ARM64 Alpha** (`v0.3.0-alpha.1`); before it `v0.2.0-alpha.2`, `v0.2.0-alpha.1` Chaffee and `v0.1.0-alpha.1` Maverick |
 | Current state | Third alpha released: Windows programs through Wine with FEX, for the declared test programs; next is 0.4 Viper. |
-| Next release in test | 0.4 Viper (`0.4.0-alpha.1`), not released. Candidate c6 (build `viper-public-alpha-20261226.1`) passed all its 0.4 rows on the laptop on 2026-12-26 without anyone touching it, including the 45-minute load and the recovery check. Candidate c7 (build `viper-public-alpha-20261227.1`, 2026-12-27) adds the Android start fix and started Android in both boots; its load was ended with the power button after 21 minutes, so its load and recovery rows have no result, and the Android app check failed through a fault in the check, fixed since. The tag waits for the owner's rights review, signing and authorisation; see [RELEASE-NOTES-0.4.0-alpha.1-viper.md](RELEASE-NOTES-0.4.0-alpha.1-viper.md) |
+| Next release in test | 0.4 Viper (`0.4.0-alpha.1`), not released. Candidate c6 (build `viper-public-alpha-20261226.1`) passed all its 0.4 rows on the laptop on 2026-12-26 without anyone touching it, including the 45-minute load and the recovery check. Candidate c7 (build `viper-public-alpha-20261227.1`, 2026-12-27) adds the Android start fix and started Android in both boots; its load was ended with the power button after 21 minutes, so its load and recovery rows have no result, and the Android app check failed through a fault in the check. Candidate c8 (build `viper-public-alpha-20261227.2`, 2026-12-27) carries the fixes and passed every leg: both boots, the Windows programs, the Android apps with their data after a restart, the 45-minute load and the recovery check. The tag waits for the owner's rights review, signing and authorisation; see [RELEASE-NOTES-0.4.0-alpha.1-viper.md](RELEASE-NOTES-0.4.0-alpha.1-viper.md) |
 | Initial experimental board | Lenovo IdeaPad Slim 3 15Q8X10 / 83N3, Snapdragon X1-26-100 |
 | Architecture | AArch64 / ARM64; no universal ARM64 support claim |
 | Alpha release | `v0.3.0-alpha.1`, declared scope only, released by owner decision without policy gate 1 |

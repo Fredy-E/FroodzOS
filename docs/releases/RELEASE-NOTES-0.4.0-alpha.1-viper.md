@@ -377,6 +377,28 @@ Laptop run 11 (2026-12-27, request `20261227T072535Z`, the same legs as run 10):
   now shows a line every minute), and a second stop signal cut off the load's own report with its temperatures.
 - Wi-Fi: 2422 MHz, 2.4 GHz, channel 3, -54 dBm. No 5 GHz access point was seen.
 
+### Candidate c8 (2026-12-27)
+
+c8 is c7 plus the fixes from run 11 (pull request #94). The boot images, the menu and the pinned base are the same.
+
+| Item | Value |
+|---|---|
+| Build id | `viper-public-alpha-20261227.2` |
+| Source commit | `bd5317179c56623a735e2fcefb48bed25eee68fd` |
+| Image | `FroodzOS-0.4.0-alpha.1-viper-c8.img`, 1660944384 bytes, sha256 `6992ea76a17765ba7c11aae21b01a1e91c7e8e8acf9f027ba3e1629387fdd20d` |
+
+Laptop run 12 (2026-12-27, request `20261227T091003Z`, the same legs as runs 10 and 11, hands-off): **every leg ran and no check failed; `fz-04-all` verdict PASS.**
+
+- `fz-04-boot1`: 54 pass, 0 fail; `fz-04-boot2`: 33 pass, 0 fail. Both are INCOMPLETE as reports because the questions
+  for a person were not asked in this hands-off run. The 7-Zip pair and SumatraPDF passed, also after the restart.
+- Android: first PASS. Both apps opened, and opened again with their data after the restart:
+  [ANDROID-0.5.md](../ANDROID-0.5.md).
+- 45-minute `fz-05-load`: PASS, 2688 samples, maximum **90.7 C** at `cpu1-3-btm-thermal`, capped in 2616 samples
+  (97 %), lowest cap 2188800 of 2956800 kHz.
+- `fz-04-recovery`: PASS. The laptop returned to Windows by itself.
+- Wi-Fi: 2422 MHz, 2.4 GHz, channel 3, -53 and -54 dBm, downloads 1.8 MB/s over 6.3 MB. No 5 GHz access point was seen.
+- `fz-beta-gate.py`, used as a rehearsal: rows 1, 2, 4, 5 and 6 PASS; row 3 MISSING, because 5 GHz was not reached.
+
 ### Tool fixes after the runs
 
 Both were merged on 2026-12-10 (pull request #66). They change only the Windows tool, not the
@@ -393,7 +415,6 @@ image.
 - Microphone (needs a person).
 - Bluetooth pairing with a device.
 - Forced power-off during a one-time start.
-- A 30-60 minute load beyond the single 45-minute `fz-05-load` run on c3 (below).
 - GPU test A (optional, parked).
 - B1's human questions on c1: both c1 runs were hands-off, so they were not asked and the c1
   verdict stays INCOMPLETE as recorded. They were asked and answered yes on c2 (run 4 above).
@@ -406,7 +427,7 @@ image.
 
 ### Release status
 
-No tag and no release. The 45-minute load gate passed once on candidate c3 on 2026-12-14. B1's eight human questions were answered yes on candidate c2 on
+No tag and no release. The newest candidate, c8, passed every leg on 2026-12-27. The 45-minute load gate first passed on candidate c3 on 2026-12-14. B1's eight human questions were answered yes on candidate c2 on
 2026-12-13 (the c1 B1 verdict stays INCOMPLETE as recorded). B1's automatic checks and the
 10-minute load passed, and B3 (`fz-04-recovery`) passed on c2. `v0.4.0-alpha.1` stays blocked on
 the owner's rights review (Helium trademark/artwork) and the signing key.

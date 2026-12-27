@@ -61,10 +61,10 @@ unqualified because 0.4 is not released.
   are not supported or claimed. Android 32-bit apps are not supported.
 - **Only one FOSS app is proposed as the lifecycle test.** F-Droid plus one FOSS app must install,
   launch, reach DNS/HTTPS and keep data across a reboot before Android is a beta claim. That
-  lifecycle has not passed yet: on c5 (2026-12-23) the check itself failed, on c6 (2026-12-26)
+  lifecycle passed for the first time on 0.4 candidate c8 (2026-12-27); the beta candidate must repeat it. Before that, on c5 (2026-12-23) the check itself failed, on c6 (2026-12-26)
   Android stopped at once because its binder devices were missing (fixed in c7), and on c7
   (2026-12-27) Android started with working DNS and HTTPS but the check could not open the apps
-  (fixed after c7, see [ANDROID-0.5.md](../ANDROID-0.5.md)). On images before c7, run `sudo fz-waydroid check`
+  (fixed in c8, see [ANDROID-0.5.md](../ANDROID-0.5.md)). On images before c7, run `sudo fz-waydroid check`
   once after every start, before opening Android. Earlier laptop results show that Android booted and displayed a window.
 - **Storage and data locations.** The extracted images are about 2.3 GB; 16 GB of persistence is
   recommended and 8 GB is the absolute minimum. Images live under `/var/lib/waydroid`; app data
@@ -83,11 +83,11 @@ unqualified because 0.4 is not released.
   and now reads cached results (c4); it showed 7 and 6 access points on 2.4 GHz in this run.
 - **USB Ethernet is claimed only if the owner supplies an adapter.** Otherwise it is out, not a
   failure.
-- **The 45-minute all-core load passed four times, on 0.4 candidates: c3 (2026-12-14, maximum
-  90.0 C), c5 (2026-12-18, maximum 91.5 C, and 2026-12-23, maximum 90.7 C) and c6 (2026-12-26,
-  maximum 90.7 C).** The thermal guard
-  capped the CPU in 94 %, 98 %, 96 % and 96 % of the samples (lowest cap reached 2.38, 1.44, 2.19
-  and 2.19 GHz of 2.96), so the load did not show
+- **The 45-minute all-core load passed five times, on 0.4 candidates: c3 (2026-12-14, maximum
+  90.0 C), c5 (2026-12-18, maximum 91.5 C, and 2026-12-23, maximum 90.7 C), c6 (2026-12-26,
+  maximum 90.7 C) and c8 (2026-12-27, maximum 90.7 C).** The thermal guard
+  capped the CPU in 94 %, 98 %, 96 %, 96 % and 97 % of the samples (lowest cap reached 2.38, 1.44, 2.19,
+  2.19 and 2.19 GHz of 2.96), so the load did not show
   full-speed behaviour. The beta candidate must pass it again. A load that
   reaches 95 C is a failed check. The beta is not a beta if the load fails.
 - **Battery life and charge limiting are not characterised.**
