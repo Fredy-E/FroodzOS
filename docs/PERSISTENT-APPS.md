@@ -49,9 +49,10 @@ sudo mkfs.ext4 -L FROODZ_PERSIST /dev/sdX3
 ```
 
 The label must be exactly `FROODZ_PERSIST` (upper case, no space) and the file system
-must be ext4; `fz-persist` looks for `/dev/disk/by-label/FROODZ_PERSIST` and mounts it
-with `errors=remount-ro`. A second stick with the same label also works, but only the
-first one found is used.
+must be ext4. `fz-persist` only uses a partition on the same physical disk as the stick
+the system booted from, and mounts it with `errors=remount-ro`. A partition with the
+same label on another attached disk is ignored (labels can be copied; the parent disk
+cannot). Keep the partition on the boot stick itself.
 
 ## Enable it at boot
 
@@ -120,9 +121,20 @@ files and the package cache. Use it only on media you control, and change passwo
 if the stick is lost. The record files themselves contain package and application
 names only.
 
-**The partition is also trusted completely.** `fz-persist` takes a partition with this label from any attached drive and uses
-its home folder, so a drive prepared by someone else could run programs with administrator rights. Unplug drives you did not
-prepare yourself before booting with persistence. A fix is planned before the first 0.5 beta.
+**The partition is also trusted completely.** `fz-persist` only accepts a partition
+labelled `FROODZ_PERSIST` that is on the same physical disk as the booted medium
+(`/run/archiso/bootmnt`), checked through the block-device parent disk (sysfs/lsblk),
+not through `/dev/disk/by-label`. A labelled partition on any other attached drive is
+ignored and the session stays RAM-only. Labels and file system UUIDs can be copied, so
+the parent disk is what stops a drive prepared by someone else from running programs
+with administrator rights. If the boot medium cannot be determined or its source is not
+a block device, `fz-persist` refuses and stays RAM-only. The explicit kernel option
+`fz_persist_uuid=<filesystem uuid>` is only for the emulator test harness (it accepts
+exactly one labelled partition or disk with that UUID on another disk, refuses zero or
+two matches, and rejects malformed values); no shipped menu entry uses it, and only the
+person at the keyboard controls the boot line. **This rule has not yet been tested on
+the laptop**; so far only unit tests with simulated disk lists cover it. The partition is still
+unencrypted.
 
 ## Size
 
@@ -148,8 +160,8 @@ missing. Flatpak applications are self-contained and do not have this problem.
 ## Troubleshooting
 
 - `fz-app status` prints `persistent: no`: the stick was booted without
-  `fz_persist=1`, the label is wrong (`lsblk -f`), or the mount failed
-  (`journalctl -u fz-persist`).
+  `fz_persist=1`, the label is wrong (`lsblk -f`), the partition is on another disk, or
+  the mount failed (`journalctl -u fz-persist`).
 - `install` exits 4: nothing is mounted at `/run/fz-persist`; use `--ram` or fix the
   boot option.
 - `restore` exits 6: read `<partition>/apps/restore.log`; `pacman:NAME FAILED` means

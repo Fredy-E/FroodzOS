@@ -25,8 +25,9 @@ unqualified because no 0.5 candidate exists (0.4 was released on 2026-12-27).
 - **No in-place update.** Writing a newer image erases `FROODZ_PERSIST`. Copy files off the stick
   first. A backup and a restore check are required before writing a candidate.
 - **The persistent partition is unencrypted.** Saved browser passwords are not protected by KDE
-  Wallet. The "keep files" entry trusts any drive labelled `FROODZ_PERSIST`; unplug drives that
-  were not prepared for this boot.
+  Wallet. The "keep files" entry uses only a `FROODZ_PERSIST` partition on the stick the system
+  started from, and trusts that partition completely. Released 0.4 and older images trust any drive
+  with this label.
 - **Secure Boot must be off.**
 - **The internal-disk guard is data safety, not a security boundary.** It makes `nvme*` disks and
   partitions read-only before udev, but a root program can clear the flag. Only `nvme*` devices are
