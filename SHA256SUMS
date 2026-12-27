@@ -335,7 +335,7 @@ c2bf2bbe1a3e299992db3d911b0cba2b953fd2ca4c14325713b935b915246168  docs/releases/
 f4d0abf6195db76407fddba1d24aa4ed1d3e3a62503989a14de9b1fab172c1aa  docs/releases/RELEASE-NOTES-0.2.0-alpha.1-chaffee.md
 2e4ef10941e856eea5fe698cc531dec38327e94e68f7def713d2549a9a912672  docs/releases/RELEASE-NOTES-0.2.0-alpha.2-chaffee.md
 fba42f74ff34f634cbb57f32d4d62ba34d62c1207b661d712b5c42338d514a85  docs/releases/RELEASE-NOTES-0.3.0-alpha.1-hellcat.md
-dd1dc7a23ad12b0629804408c79914aa83bd6c038e126e62be2f1b6527683e0f  docs/releases/RELEASE-NOTES-0.4.0-alpha.1-viper.md
+c4703e0f3b135b41ed0ff9bd240f0b16a149dfd0e6c4f05b3e9c0e722772c83b  docs/releases/RELEASE-NOTES-0.4.0-alpha.1-viper.md
 9ed27261b330e144f5677e51294faf91df6fc28822ab8ecc279f3b5c69fa79d3  docs/releases/RELEASE-NOTES-0.5.0-beta.1-raptor.md
 b26b68e84cf4d3ddddf73a026b6a5121149cabca88e84bf390571d2a864106eb  docs/releases/RELEASING.md
 d5a643cf218984aae7e193ecf8c4fe0dfe7070a738f8f1d7686d51a048f3d368  docs/releases/RIGHTS-REVIEW.md
@@ -413,7 +413,7 @@ fd7ac47350d218cd1455179a8bdd14f5a957fb2bdfa8c21c2b528660d65aa101  release/manife
 4b17b4960239340b268d42363460e64b11d266eaf2b1e3bf5ace6e63527e920f  release/manifests/maverick-public-dev-20261129.4.json
 acec54c0a7ce63891cafd24c8f1732f54f025bb7c29b4b8a408ed77fc49a50b5  release/manifests/maverick-public-dev-20261130.1.json
 aecfdf461197b7c882740cbe05cef2efbf0a25e9c7cfc5448fba53ae0b173878  release/manifests/maverick-public-dev-20261201.1.json
-6a988583e4b7c674d0879cf6723d4b72f482c056bc240b06cdde609b0fda4954  release/manifests/viper-public-alpha-20261227.2.json
+c09f530af4e33c4f8bca8b16b0733fc19a2084da915185d19231a631181ff67c  release/manifests/viper-public-alpha-20261227.2.json
 75917ef56ecdf956cf855110c1eec4289bb46121300d7d403f8e965821a03933  release/signing/froodzos-release-public.asc
 96574a8a6d291bb627a719e2a162cdd423de581130d8290d6b43ac49207e4c70  reproducibility/README.md
 76cc1ff14d8e1b4d7228100eedaf0bf46553dba7eb59a2b6f6f02872722d585c  reproducibility/kernel-current-source-recovered.patch

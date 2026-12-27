@@ -52,7 +52,7 @@ picture. The full record of all eight candidates is `docs/releases/CANDIDATES-0.
 
 **In the emulator (QEMU, this exact image with a test copy of the menu; no hardware evidence):** the plain desktop, "with sound
 setup", "keep files" and fallback entries booted. The two sound entries reported only the expected failure of the sound set-up,
-because the emulator has no laptop firmware. Installing programs, powering off and restoring them at the next boot passed. An
+because it runs only on this laptop. Installing programs, powering off and restoring them at the next boot passed. An
 emulated internal disk stayed read-only and refused writes.
 
 ## Supported, not supported, experimental

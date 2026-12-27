@@ -133,7 +133,7 @@
     },
     {
       "name": "QEMU boots of the menu entries with sound setup, keep files and fallback, each with an emulated NVMe disk",
-      "result": "passed (380.3 s, 388.9 s, 395.7 s); the two sound entries showed only the expected sound set-up failure (no firmware in the emulator)",
+      "result": "passed (380.3 s, 388.9 s, 395.7 s); the two sound entries showed only the expected sound set-up failure (it refuses to run on another machine)",
       "scope": "emulator (QEMU TCG virt) with grub.cfg replaced by a test variant; image sha256 6992ea76a17765ba7c11aae21b01a1e91c7e8e8acf9f027ba3e1629387fdd20d; not laptop hardware"
     },
     {
