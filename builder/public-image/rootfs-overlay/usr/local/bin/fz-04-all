@@ -134,6 +134,36 @@ def waydroid_tool():
     return os.environ.get("FZ_WAYDROID_TOOL") or fz_diag.tool_path("fz-waydroid", sbin)
 
 
+def password_tool():
+    sbin = os.path.normpath(os.path.join(HERE, "..", "sbin"))
+    return os.environ.get("FZ_PASSWORD_TOOL") or fz_diag.tool_path("fz-password", sbin)
+
+
+def open_test_window():
+    """The owner asked for this test: allow live its temporary password-free sudo window."""
+    if not is_root():
+        return False
+    rc, out = fz_diag.run([password_tool(), "test-window", "open"], timeout=30)
+    if rc != 0:
+        print("WARNING: the password-free test window could not be opened (%s). "
+              "Checks that need administrator rights may be skipped." % (out or "exit %s" % rc),
+              file=sys.stderr, flush=True)
+        return False
+    return True
+
+
+def close_test_window():
+    """Always take the temporary sudo window away again (end, failure, cancel, stop)."""
+    if not is_root():
+        return False
+    rc, out = fz_diag.run([password_tool(), "test-window", "close"], timeout=30)
+    if rc != 0:
+        print("WARNING: the password-free test window could not be closed (%s)." % (out or "exit %s" % rc),
+              file=sys.stderr, flush=True)
+        return False
+    return True
+
+
 def android_apks_dir():
     return os.path.join(fz_diag.BOOTMNT, "FroodzOS-addons", ANDROID_APKS_NAME)
 
@@ -688,10 +718,12 @@ def start(args, sleep=time.sleep):
               "Do not start it a second time; wait for it to finish." % holder, file=sys.stderr)
         return 2
     try:
+        open_test_window()
         return _start(args, sleep)
     finally:
         end_progress()
         release_lock(lock)
+        close_test_window()
 
 
 def _start(args, sleep):
@@ -1109,6 +1141,7 @@ def recovery_leg(sleep=time.sleep):
         print("fz-04-all: another run is active (%s); the recovery check is not started twice." % holder, flush=True)
         return 2
     try:
+        open_test_window()
         raw, why = read_recovery_request()
         if raw is None:
             print("fz-04-all: no recovery check is pending (%s)." % why, flush=True)
@@ -1127,6 +1160,7 @@ def recovery_leg(sleep=time.sleep):
     finally:
         end_progress()
         release_lock(lock)
+        close_test_window()
 
 
 def _recovery_leg(request, sleep):
@@ -1220,10 +1254,12 @@ def resume(args, sleep=time.sleep):
         print("fz-04-all: another run is active (%s); the second half is not started twice." % holder, flush=True)
         return 2
     try:
+        open_test_window()
         return _resume(args, sleep)
     finally:
         end_progress()
         release_lock(lock)
+        close_test_window()
         mirrored = sys.stdout
         sys.stdout = original
         if isinstance(mirrored, Tee):
@@ -1306,6 +1342,7 @@ def main(argv=None):
                   % holder, file=sys.stderr)
             return 2
         try:
+            close_test_window()
             clear_state()
             clear_recovery_request()
         finally:

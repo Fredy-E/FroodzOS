@@ -121,6 +121,36 @@ def read(path, default=""):
         return default
 
 
+SUDO_REFUSED_RE = re.compile(r"sudo:.*(password is required|no tty present|a terminal is required|"
+                             r"not in the sudoers|may not run|no password was provided)", re.I)
+
+
+def sudo_refused(text):
+    """True when a command failed only because sudo -n had no password-free right."""
+    return bool(SUDO_REFUSED_RE.search(text or ""))
+
+
+def dmesg_read(timeout=20):
+    """(ok, text): read the kernel log directly or through sudo -n; never treat refusal as an empty log."""
+    for cmd in ("dmesg 2>/dev/null", "sudo -n dmesg 2>/dev/null"):
+        rc, out = sh(cmd, timeout)
+        if rc == 0:
+            return True, out
+    return False, "the kernel log is not readable without the administrator password"
+
+
+def root_tail(path, lines=1, timeout=10):
+    """(ok, text): last lines of a root-owned file, directly when readable else through sudo -n."""
+    if os.path.exists(path) and os.access(path, os.R_OK):
+        rc, out = sh("tail -n %d %s 2>/dev/null" % (lines, shlex.quote(path)), timeout)
+        if rc == 0:
+            return True, out
+    rc, out = sh("sudo -n tail -n %d %s 2>/dev/null" % (lines, shlex.quote(path)), timeout)
+    if rc == 0:
+        return True, out
+    return False, "not readable without the administrator password"
+
+
 def boot_id():
     return read("/proc/sys/kernel/random/boot_id").replace("-", "") or "unknown"
 
@@ -490,26 +520,44 @@ def check_system():
     ok = state.strip() in ("running", "degraded") and not bad
     add("system", "systemd is up and no unexpected unit failed", PASS if ok else FAIL,
         "state=%s failed=%s" % (state.strip() or "?", ", ".join(sorted(names)) or "none") + (" unexpected: " + ", ".join(sorted(bad)) if bad else ""))
-    rc, dm = sh("sudo -n dmesg 2>/dev/null || dmesg 2>/dev/null", 20)
-    probs = kernel_problems(dm)
+    dm_ok, dm = dmesg_read(20)
     taint = read("/proc/sys/kernel/tainted", "?")
-    add("kernel", "No kernel oops, BUG, panic or lockup in dmesg", PASS if not probs else FAIL,
-        ("taint=%s " % taint) + ("; ".join(probs) if probs else "clean"))
-    rc, ro = sh("for d in /dev/nvme[0-9]*n[0-9]*; do [ -e \"$d\" ] && echo \"$d $(blockdev --getro $d 2>/dev/null || sudo -n blockdev --getro $d)\"; done", 20)
-    if not ro.strip():
+    if not dm_ok:
+        add("kernel", "No kernel oops, BUG, panic or lockup in dmesg", SKIP,
+            "not checked: %s" % dm)
+    else:
+        probs = kernel_problems(dm)
+        add("kernel", "No kernel oops, BUG, panic or lockup in dmesg", PASS if not probs else FAIL,
+            ("taint=%s " % taint) + ("; ".join(probs) if probs else "clean"))
+    rc, ro = sh("for d in /dev/nvme[0-9]*n[0-9]*; do [ -e \"$d\" ] || continue; "
+                "v=$(blockdev --getro \"$d\" 2>/dev/null) || v=$(sudo -n blockdev --getro \"$d\" 2>/dev/null) || v=?; "
+                "echo \"$d $v\"; done", 20)
+    rows = [ln for ln in ro.splitlines() if ln.strip()]
+    if not rows:
         add("internal-ro", "Internal disk is read-only", SKIP, "no NVMe device")
     else:
-        bad = [ln for ln in ro.splitlines() if not ln.strip().endswith(" 1")]
-        add("internal-ro", "Internal disk is read-only", PASS if not bad else FAIL, "all %d nodes read-only" % len(ro.splitlines()) if not bad else "; ".join(bad))
+        unknown = [ln for ln in rows if ln.strip().endswith(" ?")]
+        bad = [ln for ln in rows if not ln.strip().endswith(" 1")]
+        if unknown:
+            add("internal-ro", "Internal disk is read-only", SKIP,
+                "not checked: read-only state needs the administrator password (%s)" % "; ".join(unknown))
+        else:
+            add("internal-ro", "Internal disk is read-only", PASS if not bad else FAIL,
+                "all %d nodes read-only" % len(rows) if not bad else "; ".join(bad))
     rc, rec = sh("systemctl is-active fz-smartlog")
     add("recorder", "Log recorder running", PASS if rec.strip() == "active" else FAIL, rec.strip())
     # Safe shutdown evidence: the kernel notes a dirty FAT volume when the previous boot did not unmount the stick cleanly.
     # (Writing to the stick from Windows without ejecting it can set the same flag, so a failure here is a pointer, not a verdict.)
-    rc, dm2 = sh("sudo -n dmesg 2>/dev/null | grep -i -E 'FAT-fs .*(not properly unmounted|error)|EXT4-fs .*error' | head -n 3", 20)
-    # fz-bootmnt-ro (the shutdown helper) records its result on the persistent partition after the stick was remounted read-only.
-    rc, ro_log = sh("sudo -n tail -n 1 %s/shutdown-bootmnt.log 2>/dev/null" % PERSIST, 10)
-    st, detail = judge_prev_shutdown(dm2, ro_log)
-    add("prev-shutdown", "The previous shutdown left the stick and the partition clean", st, detail)
+    dm_ok2, dm_all = dmesg_read(20)
+    ro_ok, ro_log = root_tail(os.path.join(PERSIST, "shutdown-bootmnt.log"), 1, 10)
+    if not dm_ok2:
+        add("prev-shutdown", "The previous shutdown left the stick and the partition clean", SKIP,
+            "not checked: %s" % dm_all)
+    else:
+        dm2 = "\n".join([ln for ln in dm_all.splitlines()
+                         if re.search(r"FAT-fs .*(not properly unmounted|error)|EXT4-fs .*error", ln, re.I)][:3])
+        st, detail = judge_prev_shutdown(dm2, ro_log if ro_ok else "")
+        add("prev-shutdown", "The previous shutdown left the stick and the partition clean", st, detail)
 
 
 def check_persistence(expect_binds=("home", "wifi", "flatpak", "pacman-cache")):
@@ -729,12 +777,17 @@ def check_devices():
         conns.append("%s=%s" % (os.path.basename(os.path.dirname(st)).split("-", 1)[-1], read(st)))
     add("display-outputs", "Display outputs", INFO, ", ".join(conns) or "none listed")
     # Evidence for the open "left and right swapped on some boots" question: how the two speaker amplifiers enumerated this boot.
-    rc, order = sh("sudo -n dmesg 2>/dev/null | grep -i -E 'wsa884x|SpkrLeft|SpkrRight|sdw:' | head -n 12 | cut -c1-120", 20)
+    order_ok, dm_all = dmesg_read(20)
+    if order_ok:
+        order = "; ".join(ln[:120] for ln in dm_all.splitlines()
+                          if re.search(r"wsa884x|SpkrLeft|SpkrRight|sdw:", ln, re.I))[:1200] or "none"
+    else:
+        order = "not readable without the administrator password"
     rc, sdw = sh("ls /sys/bus/soundwire/devices 2>/dev/null | tr '\\n' ' '", 10)
     rc, ctl = sh("amixer -c 0 scontrols 2>/dev/null | grep -i -E 'spkr' | head -n 4", 10)
     add("speaker-order", "Speaker amplifier order this boot (for the left/right investigation)", INFO,
         "%s | sdw devices: %s | controls: %s | kernel: %s" % (speaker_state(), sdw.strip() or "none",
-                                                              ctl.replace("\n", "; ") or "none", order.replace("\n", " ; ") or "none"))
+                                                              ctl.replace("\n", "; ") or "none", order))
 
 
 def speaker_state():
@@ -808,6 +861,12 @@ def user_can_list(app_kind, name):
 
 def stage1_apps(app, flatpak_id):
     rc, out = sh("sudo -n fz-app install pacman:%s" % app, 300)
+    if rc != 0 and sudo_refused(out):
+        add("app-install", "Install an Arch package with fz-app (pacman:%s)" % app, SKIP,
+            "not installed: administrator rights need the user's password")
+        add("app-record", "The record is readable without sudo", SKIP,
+            "not checked: the package was not installed")
+        return {"denied": True} if flatpak_id else None
     present = sh("pacman -Q %s" % app)[0] == 0
     add("app-install", "Install an Arch package with fz-app (pacman:%s)" % app, PASS if rc == 0 and present else FAIL, out.splitlines()[-1] if out else rc)
     ok, listing = user_can_list("pacman", app)
@@ -1007,6 +1066,10 @@ def stage1_windows(directory, no_windows=False):
 
 
 def finish_flatpak(flat):
+    if flat and flat.get("denied"):
+        add("flatpak", "Install a Flatpak app from Flathub", SKIP,
+            "not installed: administrator rights need the user's password")
+        return None
     if not flat:
         add("flatpak", "Install a Flatpak app from Flathub", SKIP, "not requested")
         return None
@@ -1019,10 +1082,15 @@ def finish_flatpak(flat):
         except subprocess.TimeoutExpired:
             pass
     secs = int(time.monotonic() - flat["start"])
-    tail = read(flat["log"]).splitlines()[-1:] or [""]
+    log_text = read(flat["log"])
+    tail = log_text.splitlines()[-1:] or [""]
     if p.poll() is None:
         p.terminate()
         add("flatpak", "Install a Flatpak app from Flathub", FAIL, "still running after %d s: too slow (the stick is the limit)" % secs)
+        return None
+    if p.returncode != 0 and sudo_refused(log_text):
+        add("flatpak", "Install a Flatpak app from Flathub", SKIP,
+            "not installed: administrator rights need the user's password")
         return None
     ok = p.returncode == 0 and sh("flatpak info %s" % flat["id"])[0] == 0
     add("flatpak", "Install a Flatpak app from Flathub (%s)" % flat["id"], PASS if ok else FAIL, "%d s; %s" % (secs, tail[0]))
@@ -1049,8 +1117,9 @@ def stage2_checks(state, app):
     add("app-record-2", "fz-app list works for the normal user", PASS if ok else FAIL, listing.replace("\n", ", ")[:160])
     rc, st = sh("systemctl show fz-app-restore.service -p Result -p ActiveState --value | tr '\\n' ' '")
     add("restore-unit", "fz-app-restore.service finished without error", PASS if "success" in st else FAIL, st.strip())
-    rc, log = sh("sudo -n tail -n 6 %s/apps/restore.log" % PERSIST)
-    add("restore-log", "Restore log", INFO, log.replace("\n", " | "))
+    log_ok, log = root_tail(os.path.join(PERSIST, "apps", "restore.log"), 6, 10)
+    add("restore-log", "Restore log", INFO,
+        log.replace("\n", " | ") if log_ok else "not checked: %s" % log)
     fid = state.get("flatpak")
     if fid:
         okf = sh("flatpak info %s" % fid)[0] == 0
@@ -1278,6 +1347,9 @@ def write_reports(stage, dirs, started):
                 ok = ok and p.returncode == 0
             if ok:
                 written.append(d)
+            else:
+                print("WARNING: could not write the report to %s: administrator rights need the user's "
+                      "password or the folder is not writable" % d, flush=True)
     home = os.path.expanduser("~/fz-accept-report.txt")
     try:
         with open(home, "w", encoding="utf-8") as fh:
@@ -1329,8 +1401,13 @@ def save_state(state):
             json.dump(state, fh)
     except OSError:
         # replace the file (an old root-owned 0600 one would keep its mode); world-readable on purpose
-        subprocess.run(["sudo", "-n", "sh", "-c", "umask 022; mkdir -p '%s' && rm -f '%s' && cat > '%s' && chmod 644 '%s'" % (d, path, path, path)],
-                       input=json.dumps(state), text=True)
+        script = ("umask 022; mkdir -p '%s' && rm -f '%s' && cat > '%s' && chmod 644 '%s'"
+                  % (d, path, path, path))
+        p = subprocess.run(["sudo", "-n", "sh", "-c", script],
+                           input=json.dumps(state), text=True, capture_output=True)
+        if p.returncode != 0:
+            print("WARNING: could not save the test state to %s: administrator rights need the user's "
+                  "password or the folder is not writable" % path, flush=True)
 
 
 def main(argv=None):

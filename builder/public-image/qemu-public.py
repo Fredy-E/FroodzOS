@@ -15,6 +15,9 @@ the table below is the one place to adjust a marker.
 import hashlib, json, os, re, select, shutil, socket, subprocess, sys, tempfile, time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from qemu_login import Login, new_password  # noqa: E402
+
 C = Path('/mnt/d/FroodzOS-ARM64/maverick-dev-candidate-20261110'); B = Path('/mnt/d/FroodzOS-build')
 IMG = B / os.environ.get('FZ_IMG', 'FroodzOS-0.1.0-dev-maverick-arm64-83n3-nofw.img'); TEST = B / 'qemu-public-test.img'
 EXPECT_BUILD = os.environ.get('FZ_EXPECT_BUILD', 'maverick-public-dev')
@@ -391,6 +394,20 @@ PROVEN_RELEASE = '7.3.0-rc3'
 ENTRY_MARKER_KEYS = ('entry_is_the_chosen_one', 'entry_kernel_ok', 'entry_command_line_seen', 'entry_console_ok', 'entry_persistence_ok',
                      'entry_failed_units_ok')
 
+# Own password and firewall (0.5): what the running system really has, not what the files say.
+SECURITY_CMD = (b'echo ===SEC===; sudo -n fz-firewall check; sudo -n nft list tables | head -5; sudo -n fz-password status; '
+                b'echo ROOTSHELLS_$(pgrep -a agetty | grep -c autologin)_END; '
+                b'echo OPENRULES_$(sudo -n sh -c "grep -rhE NOPASSWD:[[:space:]]*ALL /etc/sudoers /etc/sudoers.d --exclude=zz-fz-test" | grep -vc "^#")_END; '
+                b'sudo -n fz-password test-window close; sudo -k; sudo -n true 2>/dev/null; echo CLOSEDRC_$?_END; echo ===SECEND===\n')
+
+
+def evaluate_security_markers(text):
+    closed = re.search(r'CLOSEDRC_(\d+)_END', text)
+    return {'firewall_on': 'firewall: ON' in text, 'password_is_set': 'user live: password set' in text,
+            'no_root_shell_without_login': 'ROOTSHELLS_0_END' in text, 'no_open_sudo_rule': 'OPENRULES_0_END' in text,
+            'window_closes_again': closed is not None and closed.group(1) != '0'}
+
+
 # The failed units, then how many systemd counted: without that line, or with fewer names than it, nothing is proven.
 UNITS_CMD = (b'echo ===UNITS===; systemctl is-enabled fz-touchpad; '
              b'out=$(systemctl --failed --no-legend) && { printf "%s\\n" "$out" | head -8; '
@@ -459,6 +476,10 @@ def main():
         serial_opts += ' fz_persist=1'
     if PERSIST_DISK:
         serial_opts += ' fz_persist_uuid=' + PERSIST_UUID
+    chosen = chosen_entry_words(cfg, int(os.environ['FZ_ENTRY'])) if os.environ.get('FZ_ENTRY') else []
+    root_console = 'kestrel_graphics=0' in chosen  # the recovery entry: no question, live is locked, root on tty1 (here: on the serial line)
+    if root_console:
+        serial_opts += ' systemd.set_credential=agetty.autologin:root'
     if os.environ.get('FZ_EXTRA_CMDLINE'):
         serial_opts += ' ' + os.environ['FZ_EXTRA_CMDLINE']
     cfg = cfg.replace('set timeout=10', 'set timeout=1').replace(' kestrel_efilog=0', ' kestrel_efilog=0' + serial_opts)
@@ -506,7 +527,13 @@ def main():
     start = time.monotonic(); out = b''; reason = 'deadline'; mu_at = None; typed = False; end_at = None; login_at = None
     nonce = 'qemu%06d' % (int(start) % 1000000)
     hmp = None
-    CMDS = [b'live\n', b'live\n',
+    typed_word = new_password()
+
+    def write(data):
+        proc.stdin.write(data); proc.stdin.flush()
+    login = Login(write, typed_word, root_console)
+    sent = False
+    CMDS = [
             b'echo ===JOBS===; systemctl list-jobs --no-pager 2>&1 | head -20; systemctl is-system-running; echo ===JOBSEND===\n',
             b'echo ===ID===; grep -E "^(PRETTY_NAME|BUILD_ID|ID)=" /etc/os-release; uname -r; pacman -Q linux-froodzos-arm64; pacman -Q | wc -l\n',
             *([ENTRY_CMD] if os.environ.get('FZ_ENTRY') else []),
@@ -520,12 +547,12 @@ def main():
             *([b'echo ===WD===; sudo -n fz-waydroid check 2>&1 | tail -n 22; sudo -n lsmod | grep -c binder_linux; sudo -n fz-waydroid init 2>&1 | tail -n 3; echo ===WDEND===\n'] if WD else []),
             *([WINE_CMD] if WINE else []),
             *([CHAFFEE_CMD] if CHAFFEE else []),
+            SECURITY_CMD,
             b'echo ===MOUNTS===;findmnt -no SOURCE,FSTYPE / ; ls /run/archiso/bootmnt | head -8; echo ===END===\n']
-    rec_cmds = [b'live\n', b'live\n',
-                b'echo FZREC_MARKER_' + nonce.encode() + b'\n',
+    rec_cmds = [b'echo FZREC_MARKER_' + nonce.encode() + b'\n',
                 b'false\n',
                 b'echo "password=FZREC_SECRET_' + nonce.encode() + b'"\n',
-                b'exit\n', b'SLEEP:20', b'live\n', b'live\n',
+                b'exit\n', b'SLEEP:20', b'live\n', typed_word.encode() + b'\n',
                 b'sh /run/archiso/bootmnt/fz-recorder-selftest.sh ' + nonce.encode() + b' /run/archiso/bootmnt ' + REC.encode() + b'\n']
     with log_path.open('xb') as log:
         while time.monotonic() - start < (2400 if WINE else 1500) and proc.poll() is None:
@@ -533,7 +560,10 @@ def main():
             if login_at is None and b'login:' in cleanw: login_at = time.monotonic()
             stalled = mu_at is None and login_at is not None and time.monotonic() - login_at > 120
             if (stalled or (mu_at and time.monotonic() - mu_at > 25)) and not typed and b'login:' in cleanw:
-                typed = True; reason = 'logged-in'
+                typed = True; login.begin()
+            login.step(cleanw)
+            if login.ready and not sent:
+                sent = True; reason = 'logged-in'
                 if REC:
                     if hmp is None:
                         try:
@@ -545,7 +575,7 @@ def main():
                         if line.startswith(b'SLEEP:'):
                             time.sleep(int(line[6:])); continue
                         proc.stdin.write(line); proc.stdin.flush()
-                        time.sleep(15 if line == b'live\n' else 6)  # TCG guests need time between the login name and the password
+                        time.sleep(15 if line in (b'live\n', typed_word.encode() + b'\n') else 6)  # TCG guests need time between the login name and the password
                     end_at = time.monotonic() + 300
                 else:
                     for line in CMDS:
@@ -617,6 +647,12 @@ def main():
     if ENTRY:
         markers.update(evaluate_entry_markers(seg('===ENTRY===', '===ENTRYEND==='), seg('===UNITS===', '===SELFTEST==='), PERSIST_DISK,
                                               chosen_entry_words(cfg, int(os.environ['FZ_ENTRY']))))
+    booted = chosen_entry_words(cfg, int(os.environ.get('FZ_ENTRY') or 0))
+    security = login.markers(persistent=PERSIST_DISK and 'fz_persist=1' in booted)
+    if not REC:
+        found = evaluate_security_markers(seg('===SEC===', '===SECEND==='))
+        security.update({'firewall_on': found['firewall_on']} if root_console else found)
+    markers.update(security)
     if WD:
         wd = seg('===WD===', '===WDEND===')
         markers['waydroid_binder_loads'] = 'binder filesystem: available' in wd
@@ -637,7 +673,7 @@ def main():
             passed = passed and powercut_markers_pass(powercut)
     else:
         healthy = startup_healthy(markers, seg('===JOBS===', '===JOBSEND==='))
-        passed = healthy and (not ENTRY or all(markers[k] for k in ENTRY_MARKER_KEYS)) and all(markers[k] for k in ('logged_in_and_ran', 'identity_public_build', 'kernel_package_renamed', 'selftest_pass', 'no_firefox', 'no_arch_logo', 'handlers_installed', 'r3_chromium_no_falkon', 'r3_files', 'r3_no_wallet', 'smartlog_running')) and not markers['panic'] and (not NVME or all(markers[k] for k in ('nvme_all_read_only', 'nvme_write_refused', 'nvme_hidden_from_udisks'))) and (not WD or all(markers[k] for k in ('waydroid_binder_loads', 'waydroid_tools_present', 'waydroid_init_needs_persist'))) and (not WINE or all(markers[k] for k in ('wine_installed', 'webapps_listed', 'wine_not_in_binfmt', 'wine_routes_arm64_native', 'x64_runs_via_fex', 'wine_runs_arm64_pe'))) and (not CHAFFEE or all(markers[k] for k in CHAFFEE_MARKER_KEYS))
+        passed = healthy and all(security.values()) and (not ENTRY or all(markers[k] for k in ENTRY_MARKER_KEYS)) and all(markers[k] for k in ('logged_in_and_ran', 'identity_public_build', 'kernel_package_renamed', 'selftest_pass', 'no_firefox', 'no_arch_logo', 'handlers_installed', 'r3_chromium_no_falkon', 'r3_files', 'r3_no_wallet', 'smartlog_running')) and not markers['panic'] and (not NVME or all(markers[k] for k in ('nvme_all_read_only', 'nvme_write_refused', 'nvme_hidden_from_udisks'))) and (not WD or all(markers[k] for k in ('waydroid_binder_loads', 'waydroid_tools_present', 'waydroid_init_needs_persist'))) and (not WINE or all(markers[k] for k in ('wine_installed', 'webapps_listed', 'wine_not_in_binfmt', 'wine_routes_arm64_native', 'x64_runs_via_fex', 'wine_runs_arm64_pe'))) and (not CHAFFEE or all(markers[k] for k in CHAFFEE_MARKER_KEYS))
     tail = clean[clean.rfind('===ID==='):] if '===ID===' in clean else clean[-3500:]
     summary = {'tag': tag, 'seconds': round(time.monotonic() - start, 1), 'stop_reason': reason, 'markers': markers, 'passed': passed,
                'image_sha256': img_sha, 'hardware_validated': False, 'recorder_mode': REC or None,
