@@ -127,5 +127,6 @@ unqualified because no 0.5 candidate exists (0.4 was released on 2026-12-27).
 ## Security
 
 - **Passwordless root, unencrypted persistence, trusted `FROODZ_PERSIST` and no firewall.** These
-  are known limitations, not claims that the system is secure. Basic security work is deferred to
-  0.9-1.0 in the plan.
+  are known limitations today, not claims that the system is secure. The owner moved three of them
+  ahead of the beta (2026-12-27): password, firewall and the enrolled "keep files" partition. None
+  is built yet. Encryption stays in the plan for 0.9-1.0.

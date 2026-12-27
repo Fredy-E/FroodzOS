@@ -6,6 +6,7 @@ import importlib.util
 import io
 import os
 import re
+import select
 import sys
 import tempfile
 import time
@@ -104,10 +105,14 @@ class StateFile(unittest.TestCase):
         time.sleep(0.3)
         shown.stop()
         shown.stop()
-        text = os.read(master, 65536).decode()
+        # The terminal hands its output over in pieces: read on until the end has arrived (5 s at most).
+        restored = "\0337\033[r\033[25;1H\033[2K\0338"
+        text, deadline = "", time.monotonic() + 5
+        while not text.endswith(restored) and select.select([master], [], [], max(0, deadline - time.monotonic()))[0]:
+            text += os.read(master, 65536).decode()
         self.assertIn("\033[1;24r", text)
         self.assertGreater(len(re.findall(r"\0337\033\[25;1H\033\[2K\033\[7m[|/\\-] Step 5 of 6: load test \[", text)), 3)
-        self.assertTrue(text.endswith("\0337\033[r\033[25;1H\033[2K\0338"))
+        self.assertTrue(text.endswith(restored))
 
     def test_a_file_is_not_a_screen(self):
         Path(self.path).write_text("", encoding="utf-8")

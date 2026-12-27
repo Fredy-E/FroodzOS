@@ -12,6 +12,10 @@ defines what would have to be true before 0.5 may carry the Beta label and the
 3. The owner accepts the beta target, the support matrix, the known-limitations page and the
    thresholds below.
 
+4. The three security items that the owner moved ahead of the beta (2026-12-27) are in the candidate and tested on the laptop: a password
+   of the user's own with a locked root account, a firewall that refuses incoming connections, and "keep files" accepting only the
+   enrolled partition. Finish lines: [ROADMAP.md](ROADMAP.md). Not built yet.
+
 If a precondition fails, 0.5 stays an alpha even if other rows pass.
 
 ## Core rows that must pass
@@ -81,7 +85,7 @@ Raptor name does not force Beta.
 - USB Ethernet when no adapter is supplied.
 - 5 GHz when it is explicitly out with the observed reason.
 - Fan control or a fan tachometer.
-- Security hardening (deferred to 0.9-1.0 in the plan).
+- Security work beyond precondition 4, such as encryption of kept files (0.9-1.0 in the plan).
 - A Windows VM, DXVK/VKD3D, Vulkan or hardware video decode.
 
 ## Evidence that would make the beta invalid

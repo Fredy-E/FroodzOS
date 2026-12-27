@@ -74,7 +74,8 @@ A row becomes a claim only when the 0.5 candidate's B1, B2 or B3 report says so,
   365 and 32-bit-only programs.
 - Android 32-bit apps, Android video/camera/media, Google Play/GApps.
 - Security hardening: passwordless root, unencrypted persistence, trusted `FROODZ_PERSIST` and no
-  firewall. The internal-disk guard is data safety, not a security boundary.
+  firewall. All but the encryption must be fixed before the beta (owner decision, 2026-12-27); none is
+  fixed yet. The internal-disk guard is data safety, not a security boundary.
 
 ## Known limits
 
