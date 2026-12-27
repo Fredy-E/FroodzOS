@@ -828,7 +828,7 @@ def select_second_half_entry():
     menus start the test entry by default."""
     if not fz_diag.selftest_entry_available():
         return True, ""
-    ok, why = fz_diag.set_next_boot_entry(fz_diag.SELFTEST_ENTRY_ID)
+    ok, why = fz_diag.set_next_boot_entry(fz_diag.selftest_entry_id())
     if ok:
         print("The stick's menu will start the self-test entry once after the restart.", flush=True)
     return ok, why

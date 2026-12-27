@@ -90,8 +90,8 @@ Rules for these steps:
   at run time and never shipped.
 - [GPU test A](../GPU-TEST-A.md) becomes a diagnostic fallback. It tests the GPU without the screen, which no other project uses for a desktop;
   H5 follows the full set-up that is reported to work.
-- H2 may also explain the reversed left and right speakers: our device tree gives both amplifiers the same reset line (12); the corrected
-  tree uses 13 for the right one. This is a likely cause, not a proven one.
+- The reversed left and right speakers on some starts remain unexplained. The released image already gives each amplifier its own reset line
+  (12 and 13); only the board source file in `boards/` still shows the older wiring.
 
 ## Versions 0.5 to 1.0 in detail (recommendation, not a promise or a date)
 

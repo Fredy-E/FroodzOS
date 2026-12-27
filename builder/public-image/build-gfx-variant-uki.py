@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Rebuild a UKI with a different /etc/kestrel-graphics-env in its initramfs (run in the CachyOSBuilder distro, no media writes).
 
-    build-gfx-variant-uki.py <source.efi> <env-file | -> <out.efi> [<cpio-entry>=<file> | @dtb=<file> | @linux=<file> ...]
+    build-gfx-variant-uki.py <source.efi> <env-file | -> <out.efi> [<cpio-entry>=<file> | @dtb=<file> | @linux=<file> | @initrd=<file> | @uname=<text> ...]
 
 `-` keeps the environment file unchanged (and prints it). Only the .initrd section changes; everything else is copied as is.
 `@dtb=<file>` replaces the .dtbauto section; `@linux=<file>` replaces the .linux section (the raw arm64 Image) and nothing else,
 so the .uname release string stays as it is (a rebuilt kernel with the same release string, e.g. a changed config constant).
+`@initrd=<file>` replaces the whole .initrd section (made by swap-initrd-modules.py) and `@uname=<text>` the .uname text: both belong to a
+boot image with another kernel release.
 The cpio entry is rebuilt (header size field, padding) so no other entry moves.
 """
 import importlib.util, fcntl, lzma, subprocess, sys
@@ -66,10 +68,18 @@ import hashlib
 repl = [] if envfile == '-' else [(NAME, Path(envfile))]
 DTB_OVERRIDE = None
 LINUX_OVERRIDE = None
+INITRD_OVERRIDE = None
+UNAME = secs['.uname'].rstrip(b'\0\n').decode('ascii')
 for extra in sys.argv[4:]:        # optional <cpio-entry>=<file>, any entry of the initramfs (e.g. etc/kestrel-graphics-supervisor); '@dtb=<file>' replaces the .dtbauto section
     en, _, fn = extra.partition('=')
     if en == '@dtb':
         DTB_OVERRIDE = Path(fn)
+        continue
+    if en == '@initrd':
+        INITRD_OVERRIDE = Path(fn)
+        continue
+    if en == '@uname':
+        UNAME = fn
         continue
     if en == '@linux':
         LINUX_OVERRIDE = Path(fn)
@@ -86,9 +96,10 @@ for en, fp in repl:
     chk = [e for e in ents2 if e[0] == en][0]
     assert main[chk[2]:chk[2] + chk[3]] == new and len(ents2) == len(cur)
     print('--- %s: sha256 %s (%d B) -> %s (%d B)' % (en, hashlib.sha256(old_e).hexdigest()[:16], len(old_e), hashlib.sha256(new).hexdigest()[:16], len(new)))
-new_xz = lzma.compress(main, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC32, preset=9 | lzma.PRESET_EXTREME)
+assert not (repl and INITRD_OVERRIDE), '@initrd replaces everything: give no single entries with it'
+new_xz = b'' if INITRD_OVERRIDE else lzma.compress(main, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC32, preset=9 | lzma.PRESET_EXTREME)
 work = Path('/mnt/d/FroodzOS-build/uki-gfx-work'); work.mkdir(parents=True, exist_ok=True)
-(work / 'initrd.new').write_bytes(head + new_xz)
+(work / 'initrd.new').write_bytes(INITRD_OVERRIDE.read_bytes() if INITRD_OVERRIDE else head + new_xz)
 for name in ('.linux', '.osrel', '.cmdline', '.hwids', '.sbat'):
     (work / (name[1:] + '.input')).write_bytes(secs[name])
 if LINUX_OVERRIDE is not None:
@@ -102,12 +113,14 @@ with LOCK.open('rb') as lock:
            '--stub=' + str(STUB / 'stubble.efi'), '--linux=' + str(work / 'linux.input'), '--initrd=' + str(work / 'initrd.new'),
            '--devicetree-auto=' + str(work / 'tp.dtb'), '--os-release=@' + str(work / 'osrel.input'), '--cmdline=@' + str(work / 'cmdline.input'),
            '--hwids=', '--section=.hwids:@' + str(work / 'hwids.input'),
-           '--uname=' + secs['.uname'].rstrip(b'\0\n').decode('ascii'), '--no-sign-kernel', '--no-measure', '--no-policy-digest', '--output=' + str(out)]
+           '--uname=' + UNAME, '--no-sign-kernel', '--no-measure', '--no-policy-digest', '--output=' + str(out)]
     env = {'PATH': '/usr/bin:/bin', 'HOME': '/home/builder', 'LC_ALL': 'C.UTF-8', 'PYTHONDONTWRITEBYTECODE': '1', 'TMPDIR': str(work)}
     r = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, 'stubblify failed: ' + r.stderr[-300:]
 ns, nm, nh = m.sections(out.read_bytes())
-assert all(ns[k] == secs[k] for k in secs if k not in ('.initrd', '.dtbauto', '.linux')), 'an unexpected section changed'
+assert all(ns[k] == secs[k] for k in secs if k not in ('.initrd', '.dtbauto', '.linux', '.uname')), 'an unexpected section changed'
+assert ns['.uname'].rstrip(b'\0\n').decode('ascii') == UNAME, 'the release text is not the wanted one'
+assert INITRD_OVERRIDE is None or ns['.initrd'].rstrip(b'\0') == INITRD_OVERRIDE.read_bytes().rstrip(b'\0'), 'initramfs section is not the supplied one'
 assert LINUX_OVERRIDE is not None or ns['.linux'] == secs['.linux'], 'the kernel changed without @linux'
 assert LINUX_OVERRIDE is None or ns['.linux'].rstrip(b'\0') == LINUX_OVERRIDE.read_bytes().rstrip(b'\0'), 'kernel section is not the supplied one'
 assert DTB_OVERRIDE is not None or ns['.dtbauto'] == secs['.dtbauto'], 'the device tree changed without @dtb'

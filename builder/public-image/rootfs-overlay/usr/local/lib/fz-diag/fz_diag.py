@@ -182,6 +182,7 @@ GRUBENV_SIZE = 1024
 GRUBENV_HEADER = "# GRUB Environment Block\n"
 WINDOWS_ENTRY_ID = "fz_windows"   # the menu entry that hands over to the internal disk's Windows Boot Manager
 SELFTEST_ENTRY_ID = "fz_selftest"   # the release menu's 0.4 self-test entry (kernel line with fz_test_autorun=1)
+NEXT_SELFTEST_ENTRY_ID = "fz_selftest_next"   # the same test on the newer kernel (its kernel line carries fz_entry=fz_selftest_next)
 RECOVERY_ENTRY_ID = "fz_recovery"   # the release menu's text-console recovery entry (kernel line with fz_recovery_autorun=1)
 
 
@@ -210,9 +211,15 @@ def grubenv_path():
     return os.path.join(BOOTMNT, "boot", "grub", "grubenv")
 
 
+def selftest_entry_id(cmdline=None):
+    """The menu entry of the running self-test: the second half must start on the same kernel as the first."""
+    words = (read("/proc/cmdline") if cmdline is None else cmdline).split()
+    return NEXT_SELFTEST_ENTRY_ID if "fz_entry=" + NEXT_SELFTEST_ENTRY_ID in words else SELFTEST_ENTRY_ID
+
+
 def selftest_entry_available():
     """True when the stick's menu has the self-test entry (the release menu); older test menus start the test entry by default."""
-    return ("--id %s" % SELFTEST_ENTRY_ID) in read(os.path.join(BOOTMNT, "boot", "grub", "grub.cfg"))
+    return ("--id %s " % selftest_entry_id()) in read(os.path.join(BOOTMNT, "boot", "grub", "grub.cfg"))
 
 
 def windows_entry_available():

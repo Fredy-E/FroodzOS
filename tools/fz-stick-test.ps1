@@ -74,6 +74,7 @@ param(
     [string]$Then = 'windows',
     [switch]$Restart,
     [switch]$NoRearm,
+    [switch]$NewKernel,
     [string]$Entry,
     [ValidateRange(10, 600)]
     [int]$Delay = 30
@@ -83,6 +84,7 @@ $EntryName = 'FroodzOS test stick (one-shot)'
 $StickLabel = 'KESTREL_A64'
 $StickModel = 'Kingston DataTraveler 3.0'
 $EntryPath = '\EFI\BOOT\BOOTAA64.EFI'
+$SelftestId = if ($NewKernel) { 'fz_selftest_next' } else { 'fz_selftest' }   # -NewKernel: the same test on the newer test kernel
 $GrubEnvSize = 1024
 $GrubEnvHeader = "# GRUB Environment Block`n"
 $MarkerName = 'KESTREL-LOG-TARGET'
@@ -218,7 +220,7 @@ function Clear-NextEntry {
 function Test-SelftestMenu {
     param($Stick)
     $cfg = Join-Path $Stick.Root 'boot\grub\grub.cfg'
-    return ((Get-Content -LiteralPath $cfg -Raw) -match '--id fz_selftest')
+    return ((Get-Content -LiteralPath $cfg -Raw) -match ('--id {0} ' -f $SelftestId))
 }
 
 function Set-NextEntry {
@@ -405,8 +407,9 @@ function Invoke-Run {
     if (-not $entry) { throw 'No firmware entry yet: run  Setup -Yes  first (or OneShot -Yes).' }
     Repair-Marker $Stick.Root
     $selftest = Test-SelftestMenu $Stick
+    if ($NewKernel -and -not $selftest) { throw "The stick's menu has no newer-kernel self-test (--id fz_selftest_next)." }
     if ($selftest) {
-        Set-NextEntry $Stick 'fz_selftest'
+        Set-NextEntry $Stick $SelftestId
     } else {
         Clear-NextEntry $Stick
     }
@@ -423,7 +426,7 @@ function Invoke-Run {
     if (Test-Path -LiteralPath $last) { Remove-Item -LiteralPath $last }     # the stick writes a new one when it starts
     Write-VolumeCache -DriveLetter $Stick.Letter -ErrorAction SilentlyContinue
     Set-OneTimeStart $entry
-    $bad = @(Get-ArmedProblems $Stick.Root $json $(if ($selftest) { 'fz_selftest' }) $entry.Id (Invoke-Bcdedit @('/enum', '{fwbootmgr}')))
+    $bad = @(Get-ArmedProblems $Stick.Root $json $(if ($selftest) { $SelftestId }) $entry.Id (Invoke-Bcdedit @('/enum', '{fwbootmgr}')))
     if ($bad.Count) {
         Undo-Arm $Stick
         throw ("Not restarting, everything was taken back: " + ($bad -join '; '))

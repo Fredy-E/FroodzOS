@@ -157,6 +157,17 @@ if [ -n "${FZ_KERNEL_BACKSTOP_FILE:-}" ]; then
   sudo install -D -m 644 -o root -g root "$FZ_KERNEL_BACKSTOP_FILE" "$BASE/merged/etc/froodzos/kernel-backstop"
   echo "kernel backstop pin installed"
 fi
+# newer kernel (0.5, separate test entry): its modules live next to the proven kernel's, and it has its own pin
+if [ -n "${FZ_NEXT_KERNEL_DIR:-}" ]; then
+  rel=$(sed -n 's/^release=//p' "$FZ_NEXT_KERNEL_DIR/next.env")
+  case "$rel" in ''|*[!A-Za-z0-9._-]*) echo "no usable release in next.env"; exit 5 ;; esac
+  sudo test ! -e "$BASE/merged/usr/lib/modules/$rel" || { echo "modules of $rel are already in the root"; exit 5; }
+  sudo tar -xf "$FZ_NEXT_KERNEL_DIR/modules-next.tar" -C "$BASE/merged" --no-same-owner --no-overwrite-dir
+  sudo depmod -b "$BASE/merged" "$rel"
+  sudo test -s "$BASE/merged/usr/lib/modules/$rel/modules.dep.bin" || { echo "depmod did not index $rel"; exit 5; }
+  sudo install -D -m 644 -o root -g root "$FZ_NEXT_KERNEL_PIN" "$BASE/merged/etc/froodzos/kernel-backstop-$rel"
+  echo "newer kernel $rel installed"
+fi
 # the sound set-up runs from a timer (fz_sound=1 only): a oneshot unit inside the boot transaction coincided with the desktop failing to start in laptop tests (dev.5, entry 2)
 sudo rm -f "$BASE/merged/etc/systemd/system/multi-user.target.wants/fz-sound-setup.service"
 sudo mkdir -p "$BASE/merged/etc/systemd/system/timers.target.wants"
