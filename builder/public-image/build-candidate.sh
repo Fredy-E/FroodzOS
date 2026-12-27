@@ -52,6 +52,12 @@ need_env CAND_COMMIT; need_env CAND_NAME; need_env CAND_BUILD_ID
 case "$CAND_COMMIT" in *[!0-9a-f]*|"") die "CAND_COMMIT must be 40 lowercase hex digits" ;; esac
 [ "${#CAND_COMMIT}" = 40 ] || die "CAND_COMMIT must be 40 lowercase hex digits"
 case "$CAND_NAME" in *[!A-Za-z0-9._-]*|"") die "CAND_NAME may use letters, digits, dot, dash, underscore" ;; esac
+[ "$#" -gt 0 ] || die "usage: build-candidate.sh check|root|uki|menu|image|qemu|compare ... | all"
+stages=("$@")
+[ "${stages[0]}" = all ] && stages=(check root uki menu image qemu compare)
+for s in "${stages[@]}"; do
+  case "$s" in check|root|uki|menu|image|qemu|compare) ;; *) die "unknown stage: $s" ;; esac
+done
 NAME=$CAND_NAME
 W=$T/cand-$NAME
 SFS=$B/airootfs-$NAME.sfs
@@ -216,13 +222,7 @@ stage_compare() {
   echo "COMPARE_DONE"
 }
 
-if [ "$#" -eq 0 ]; then die "usage: build-candidate.sh check|root|uki|menu|image|qemu|compare ... | all"; fi
-stages=("$@")
-[ "${stages[0]}" = all ] && stages=(check root uki menu image qemu compare)
 for s in "${stages[@]}"; do
-  case "$s" in
-    check|root|uki|menu|image|qemu|compare) echo "== stage $s $(date -u +%T)"; "stage_$s" ;;
-    *) die "unknown stage: $s" ;;
-  esac
+  echo "== stage $s $(date -u +%T)"; "stage_$s"
 done
 echo "CANDIDATE_STAGES_DONE"
