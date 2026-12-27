@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-firewall - load and inspect the FroodzOS nftables input firewall.
+
+Usage: fz-firewall status | check | reload
+
+reload loads /etc/froodzos/firewall.nft (only table inet froodzos is replaced).
+status and check read the live ruleset with nft and report whether table inet froodzos and its
+input policy drop are really loaded; check exits non-zero unless both are present.
+nft list needs root, so as a normal user the state cannot be read and this says so.
+Test hooks: FZ_FIREWALL_RULES (ruleset path), FZ_FIREWALL_NFT (nft command), FZ_FIREWALL_UID.
+"""
+import os
+import re
+import subprocess
+import sys
+
+RULES = os.environ.get("FZ_FIREWALL_RULES", "/etc/froodzos/firewall.nft")
+TABLE = "inet froodzos"
+ON = "firewall: ON (table inet froodzos loaded, input policy drop)"
+CHAIN_INPUT = re.compile(r"\bchain\s+input\s*\{[^}]*\bpolicy\s+drop\s*;", re.S)
+
+
+def nft_command():
+    return os.environ.get("FZ_FIREWALL_NFT", "nft")
+
+
+def current_uid():
+    raw = os.environ.get("FZ_FIREWALL_UID", "")
+    if raw.isdigit():
+        return int(raw)
+    return os.geteuid() if hasattr(os, "geteuid") else 0
+
+
+def run_nft(args, timeout=20):
+    try:
+        result = subprocess.run([nft_command()] + list(args), capture_output=True, text=True,
+                                timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 127, "", str(exc)
+    return result.returncode, result.stdout, result.stderr
+
+
+def inspect():
+    """Return (on, detail) from the live nft ruleset; never raises."""
+    rc, out, err = run_nft(["list", "table"] + TABLE.split())
+    if rc != 0:
+        message = (err or out).strip().splitlines()
+        reason = message[0] if message else "nft exited %d" % rc
+        if "no such file" in reason.lower() or "not found" in reason.lower():
+            return False, "table inet froodzos is not loaded"
+        return False, "nft list failed: %s" % reason
+    if not re.search(r"\btable\s+inet\s+froodzos\b", out):
+        return False, "table inet froodzos is not loaded"
+    if not CHAIN_INPUT.search(out):
+        return False, "table inet froodzos loaded, but input chain with policy drop is missing"
+    return True, ON
+
+
+def report(on, detail):
+    if on:
+        print(detail, flush=True)
+    else:
+        print("firewall: OFF (%s)" % detail, flush=True)
+
+
+def require_root(command):
+    if current_uid() == 0:
+        return True
+    print("fz-firewall: root is required to read or load nftables; run: sudo fz-firewall %s" % command,
+          file=sys.stderr, flush=True)
+    return False
+
+
+def reload_rules():
+    path = RULES
+    if not os.path.isfile(path):
+        print("fz-firewall: rules file not found: %s" % path, file=sys.stderr, flush=True)
+        return 1
+    rc, out, err = run_nft(["-f", path])
+    if rc != 0:
+        text = (err or out).strip()
+        print("fz-firewall: reload failed (nft exit %d)%s" % (rc, ": " + text if text else ""),
+              file=sys.stderr, flush=True)
+        on, detail = inspect()
+        report(on, "reload failed; " + detail)
+        return 1
+    on, detail = inspect()
+    report(on, detail)
+    return 0 if on else 1
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) != 1 or args[0] not in ("status", "check", "reload"):
+        print("usage: fz-firewall status | check | reload", file=sys.stderr, flush=True)
+        return 2
+    command = args[0]
+    if not require_root(command):
+        return 2
+    if command == "reload":
+        return reload_rules()
+    on, detail = inspect()
+    report(on, detail)
+    if command == "check":
+        return 0 if on else 1
+    return 0 if on else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
