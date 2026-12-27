@@ -50,10 +50,16 @@ feasibility in [UNIVERSAL-COMPATIBILITY.md](UNIVERSAL-COMPATIBILITY.md). It is a
 - **Advanced security is for 1.5 Super Sherman and later.** Recommended content: Secure Boot support, isolating display and
   sound from foreign programs and further system hardening.
 
-**Open proposal (2026-12-27, not decided):** three small items could move from 0.9 to before the first beta, because a beta reaches more
-people: a password of the user's own with a locked root account, a firewall that refuses incoming connections, and "keep files" accepting
-only the enrolled partition (today it trusts any drive with the label `FROODZ_PERSIST`). The hands-off laptop test needs one narrow
-exception for the first item. Encryption of kept files would stay at 0.9. The decision above stands until the owner changes it.
+**Change (owner decision, 2026-12-27): three items move from 0.9 to before the first beta**, because a beta reaches more people:
+
+| Item | Finish line |
+|---|---|
+| A password of the user's own, and a locked root account | No program becomes administrator without the password; recovery still works; no password is stored in the image or the repository |
+| A firewall that refuses incoming connections | Another device cannot connect to the laptop; Wi-Fi, printing and Android apps still work |
+| "Keep files" accepts only the user's own enrolled partition | A second drive with the label `FROODZ_PERSIST` is ignored with a clear message; the owner's present stick keeps its files |
+
+The hands-off laptop test may get one narrow exception from the first item, limited to that test. None of the three is built yet. Encryption
+of kept files, the hardened partition contents and all advanced security stay where the decision above puts them.
 
 Until then known weaknesses are stated in the release notes and documents. The privacy, integrity, rights and signing checks
 of every release are unchanged.
@@ -90,6 +96,7 @@ Rules for these steps:
 ## Versions 0.5 to 1.0 in detail (recommendation, not a promise or a date)
 
 **0.5 Raptor, first beta.** Gate: [BETA-CRITERIA.md](BETA-CRITERIA.md). None of H2 to H7 is required for the beta.
+- The three security items above are required for it.
 - H1 first, then H2, H3 and H4 as far as they pass. If H1 fails, the beta ships on the present kernel.
 - `fz-wine-probe`: one command installs, starts and checks a fixed list of 15 free Windows programs and writes a result table. The
   research found almost no published results for ARM64 laptops, so the table is useful beyond this project.
@@ -116,7 +123,7 @@ recovery key in a run that followed the steps.
 updates in a row, one undone update. Laboratory side task: check once whether this laptop can start Linux at the level that virtual
 machines need (EL2), with the owner's own Windows file; two weekends at most.
 
-**0.9 Nighthawk, freeze.** Basic security as decided, including encryption of kept files; list of all contents (SBOM) and build record with each
+**0.9 Nighthawk, freeze.** The rest of the basic security, including encryption of kept files; list of all contents (SBOM) and build record with each
 release; two rebuilds of the system image compared.
 
 **1.0 Sherman, stable.** Every line in the support matrix links to a stored result from the exact signed image. The kernel is less than six months

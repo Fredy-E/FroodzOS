@@ -11,6 +11,9 @@ Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a Git
 ### After 0.4.0-alpha.1
 - Roadmap reviewed after a research round: newer kernel first, then speakers, fan, sleep and graphics as separate tested steps; finish lines and
   stop rules for 0.5 to 1.0; breakthrough candidates after 1.0. A plan only; nothing in it is delivered.
+- Owner decision: the user's own password, a firewall and "keep files" accepting only the enrolled partition move from 0.9 to before the first
+  beta. Not built yet.
+- Tests: the progress bar test read the terminal only once and could fail on a busy machine; it now reads until the end has arrived.
 - The hands-off laptop test shows a moving progress bar, in a window on the desktop and on the bottom line of the text screens (#95). Not yet
   seen on the laptop's own screens.
 

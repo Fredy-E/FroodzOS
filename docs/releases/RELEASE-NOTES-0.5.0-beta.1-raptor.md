@@ -12,9 +12,9 @@ results. No 0.5 build exists to boot on this or any other machine.
 
 > **Security warning expected to carry from 0.4: "keep files" trusts any drive labelled
 > `FROODZ_PERSIST`.** The "keep files" boot entry (and the option `fz_persist=1`) takes a partition
-> with that label from **any attached drive** and trusts what is on it. A fix is planned with the
-> basic security work for 0.9 to 1.0. This is a planned carry from the 0.4 draft; no 0.5 image
-> exists to test it.
+> with that label from **any attached drive** and trusts what is on it. The owner
+> decided on 2026-12-27 that this must be fixed before the beta. It is not built yet, and no 0.5
+> image exists to test it. Remove this warning only after the fix has passed on the laptop.
 
 ## What 0.5 proposes to change since 0.4
 
@@ -99,14 +99,16 @@ today, and every inherited 0.4 row must pass again on a 0.5 candidate.
 
 The beta target still excludes GPU acceleration, external displays and USB-C DisplayPort, suspend
 and hibernation, fan control and a tachometer, an installer and in-place update, other boards, and
-security hardening (deferred to 0.9-1.0). Windows claims stay limited to the declared set; Android
+security work beyond the password, firewall and enrolled "keep files" partition, which the beta
+requires (the rest is planned for 0.9-1.0). Windows claims stay limited to the declared set; Android
 video, camera, media, Google Play and 32-bit apps stay out; 5 GHz and USB Ethernet are claimed only
 if tested, otherwise out. VLC ARM64, LibreOffice ARM64, other Windows programs, the Microsoft 365
 web apps and the Nix/Debian/COSMIC add-ons remain experimental.
 
 ## Known problems to carry
 
-Expected to carry from the unreleased 0.4 draft, with no 0.5 re-test: passwordless root; the
+Expected to carry from the unreleased 0.4 draft, with no 0.5 re-test: passwordless root (must be fixed before
+the beta); the
 sandbox as containment, not a guarantee; the internal-disk guard as data safety, not a security
 boundary; no fan control or tachometer; no suspend or Wi-Fi after resume; no in-place update;
 unencrypted persistence; Secure Boot must be off; the left/right speaker swap; and touchpad
