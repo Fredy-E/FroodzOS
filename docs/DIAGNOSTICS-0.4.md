@@ -158,6 +158,10 @@ state and powers off after 30 s (only when the summary was saved to the stick).
   `kestrel-graphics.service` (the supervisor closes its own session) and runs
   `fz-04-boot1 --load-only` from that background service; the screen switches to the text
   console. Stay with the laptop for that part.
+- **Progress bar.** A moving bar shows the current step, its time and its usual length: in a small window on the desktop
+  (`fz-04-all --watch`; closing it does not stop the test) and on the bottom line of the text screens of the load and the
+  recovery check. The running test draws it, so a bar that stands still means a hanging system. A step that takes longer than
+  usual is shown as that, never as finished. The usual times come from laptop runs and are only estimates.
 - `--recovery` (opt-in, off by default) adds the B3 leg after boot 2 and the load: `fz-04-all`
   records the pending leg, writes `FroodzOS-autorun/recovery.json` on the stick, selects the
   release menu's `fz_recovery` entry with the stick's one-shot `next_entry`, rearms `BootNext`
