@@ -1,7 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# fz-persist: opt-in persistence for a FroodzOS live stick. With fz_persist=1 on the kernel command line and an ext4
-# partition labelled FROODZ_PERSIST (on the boot stick or any attached disk), it mounts that partition and bind-mounts
+# fz-persist: opt-in persistence for a FroodzOS live stick. With fz_persist=1 on the kernel command line it uses the ext4
+# partition labelled FROODZ_PERSIST that is on the SAME PHYSICAL DISK as the boot medium mounted at /run/archiso/bootmnt.
+# A labelled partition on another attached disk is ignored: labels and filesystem UUIDs can be copied, the parent disk
+# cannot. It mounts that partition and bind-mounts
 #   <partition>/home/<user>             over the live user's home directory (seeded from the live home on first use), and
 #   <partition>/backlight               over /var/lib/systemd/backlight (the last brightness saved by systemd-backlight), and
 #   <partition>/nm-connections (0700)   over /etc/NetworkManager/system-connections (saved Wi-Fi networks and their passwords), and
@@ -12,22 +14,164 @@
 # The last three binds happen only when the matching program is installed (flatpak, pacman, nix), so a session without them
 # keeps the old behaviour. The script also creates <partition>/apps (the fz-app records and its restore log) and
 # <partition>/stratum (the Debian container made by `fz-addon install debian`) without bind-mounting them.
-# Everything else stays RAM-only. It runs before NetworkManager and the desktop session start. Without the flag, the label, or
-# when anything fails, it exits 0 and the session is simply not persistent. Whatever is stored on the partition (browser
-# profiles, sign-ins, Wi-Fi passwords, installed programs) is readable by anyone who has the stick: use it only on media you
-# control. Create the partition once with:
+# Everything else stays RAM-only. It runs before NetworkManager and the desktop session start. Without the flag, the
+# partition, or when anything fails, it exits 0 and the session is simply not persistent. Whatever is stored on the
+# partition (browser profiles, sign-ins, Wi-Fi passwords, installed programs) is readable by anyone who has the stick: use
+# it only on media you control. `fz_persist_uuid=<filesystem uuid>` on the kernel command line is only for the emulator,
+# which attaches its persistence disk separately: it accepts exactly one partition or disk labelled FROODZ_PERSIST with
+# that UUID on any disk and refuses zero, two or a malformed value. No shipped menu entry sets it. Create the partition
+# once with:
 #   mkfs.ext4 -L FROODZ_PERSIST /dev/sdXN
-# Test hooks: FZ_CMDLINE, FZ_PERSIST_DEV, FZ_PERSIST_MNT, FZ_PERSIST_DRY (print instead of mounting), FZ_PERSIST_USER and
-# FZ_PERSIST_HOME (skip the passwd lookup, used by the tests when getent is missing).
+# Test hooks (root service environment only): FZ_CMDLINE, FZ_PERSIST_DEV, FZ_PERSIST_MNT, FZ_PERSIST_DRY, FZ_PERSIST_USER,
+# FZ_PERSIST_HOME, FZ_PERSIST_MOUNTS, FZ_PERSIST_BOOTMNT, FZ_PERSIST_LSBLK and FZ_PERSIST_WAIT. FZ_PERSIST_DEV is a test
+# hook only; it is read from the environment of this root service, so a normal user cannot set it.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 CMDLINE=${FZ_CMDLINE:-/proc/cmdline}
-DEV=${FZ_PERSIST_DEV:-/dev/disk/by-label/FROODZ_PERSIST}
+DEV=${FZ_PERSIST_DEV:-}
 M=${FZ_PERSIST_MNT:-/run/fz-persist}
+MOUNTS=${FZ_PERSIST_MOUNTS:-/proc/mounts}
+BOOTMNT=${FZ_PERSIST_BOOTMNT:-/run/archiso/bootmnt}
+LSBLK=${FZ_PERSIST_LSBLK:-lsblk}
+WAIT=${FZ_PERSIST_WAIT:-20}
 say() { echo "fz-persist: $*"; }
 run() { if [ -n "$FZ_PERSIST_DRY" ]; then echo "DRY $*"; else "$@"; fi; }
 grep -qw 'fz_persist=1' "$CMDLINE" || exit 0
-i=0; while [ ! -e "$DEV" ] && [ $i -lt 40 ]; do sleep 0.5; i=$((i+1)); done
-[ -e "$DEV" ] || { say "no partition labelled FROODZ_PERSIST, session stays RAM-only"; exit 0; }
+case "$WAIT" in ''|*[!0-9]*) WAIT=20 ;; esac
+TRIES=$((WAIT * 2)); [ "$TRIES" -lt 1 ] && TRIES=1
+WANT_UUID=
+HAVE_UUID=0
+CMDLINE_LINE=$(cat "$CMDLINE" 2>/dev/null)
+set -f
+for w in $CMDLINE_LINE; do
+  case "$w" in
+    fz_persist_uuid=*)
+      v=${w#fz_persist_uuid=}
+      bad=0
+      case "$v" in ''|*[!0-9A-Fa-f-]*) bad=1 ;; esac
+      case "$v" in [0-9A-Fa-f]*) ;; *) bad=1 ;; esac
+      case "$v" in *[0-9A-Fa-f]) ;; *) bad=1 ;; esac
+      [ ${#v} -le 64 ] || bad=1
+      if [ "$bad" = 1 ]; then
+        say "malformed fz_persist_uuid value; refusing, session stays RAM-only"
+        set +f
+        exit 0
+      fi
+      if [ "$HAVE_UUID" = 1 ] && [ "$WANT_UUID" != "$v" ]; then
+        say "conflicting fz_persist_uuid values; refusing, session stays RAM-only"
+        set +f
+        exit 0
+      fi
+      WANT_UUID=$v
+      HAVE_UUID=1
+      ;;
+  esac
+done
+set +f
+norm_dev() { case "$1" in /dev/*) printf '%s' "${1#/dev/}" ;; *) printf '%s' "$1" ;; esac; }
+if [ -n "$DEV" ]; then
+  i=0
+  while [ ! -e "$DEV" ] && [ "$i" -lt "$TRIES" ]; do sleep 0.5; i=$((i + 1)); done
+  [ -e "$DEV" ] || { say "no partition labelled FROODZ_PERSIST, session stays RAM-only"; exit 0; }
+else
+  SRC=$(awk -v m="$BOOTMNT" '$2 == m { print $1; exit }' "$MOUNTS" 2>/dev/null)
+  if [ -z "$SRC" ]; then
+    say "boot medium is not mounted at $BOOTMNT; cannot find the boot disk, refusing, session stays RAM-only"
+    exit 0
+  fi
+  case "$SRC" in
+    /dev/*) ;;
+    *) say "boot medium source $SRC is not a block device; refusing, session stays RAM-only"; exit 0 ;;
+  esac
+  if [ -L "$SRC" ]; then
+    RSRC=$(readlink -f "$SRC" 2>/dev/null) || RSRC=
+    [ -n "$RSRC" ] && SRC=$RSRC
+  fi
+  if [ -e "$SRC" ] && [ ! -b "$SRC" ]; then
+    say "boot medium source $SRC is not a block device; refusing, session stays RAM-only"
+    exit 0
+  fi
+  BOOT_N=$(norm_dev "$SRC")
+  i=0
+  FOUND=
+  while :; do
+    LINES=$("$LSBLK" -P -p -n -o NAME,PKNAME,LABEL,UUID 2>/dev/null)
+    BOOT_PARENT=
+    BOOT_SEEN=0
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      line=" $line"
+      rest=${line#* NAME=\"}; nm=${rest%%\"*}
+      rest=${line#* PKNAME=\"}; pk=${rest%%\"*}
+      [ "$(norm_dev "$nm")" = "$BOOT_N" ] || continue
+      BOOT_SEEN=1
+      if [ -n "$pk" ]; then BOOT_PARENT=$(norm_dev "$pk"); else BOOT_PARENT=$BOOT_N; fi
+      break
+    done <<EOF
+$LINES
+EOF
+    if [ "$BOOT_SEEN" -ne 1 ]; then
+      say "boot medium source $SRC is not a block device; refusing, session stays RAM-only"
+      exit 0
+    fi
+    CAND=
+    WRONG=
+    MATCH_COUNT=0
+    MATCH_DEV=
+    LABEL_COUNT=0
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      line=" $line"
+      rest=${line#* NAME=\"}; nm=${rest%%\"*}
+      rest=${line#* PKNAME=\"}; pk=${rest%%\"*}
+      rest=${line#* LABEL=\"}; lb=${rest%%\"*}
+      rest=${line#* UUID=\"}; uu=${rest%%\"*}
+      [ "$lb" = FROODZ_PERSIST ] || continue
+      LABEL_COUNT=$((LABEL_COUNT + 1))
+      if [ "$HAVE_UUID" = 1 ]; then
+        if [ "$uu" = "$WANT_UUID" ]; then
+          MATCH_COUNT=$((MATCH_COUNT + 1))
+          MATCH_DEV=$nm
+        fi
+      else
+        if [ -n "$pk" ]; then p=$(norm_dev "$pk"); else p=$(norm_dev "$nm"); fi
+        if [ "$p" = "$BOOT_PARENT" ]; then
+          [ -n "$CAND" ] || CAND=$nm
+        else
+          [ -n "$WRONG" ] || WRONG="device $nm labelled FROODZ_PERSIST is on disk $p, not on the boot disk $BOOT_PARENT"
+        fi
+      fi
+    done <<EOF
+$LINES
+EOF
+    if [ "$HAVE_UUID" = 1 ]; then
+      if [ "$MATCH_COUNT" -gt 1 ]; then
+        say "fz_persist_uuid matches $MATCH_COUNT partitions; refusing, session stays RAM-only"
+        exit 0
+      fi
+      if [ "$MATCH_COUNT" -eq 1 ]; then FOUND=$MATCH_DEV; break; fi
+    else
+      if [ -n "$CAND" ]; then FOUND=$CAND; break; fi
+    fi
+    i=$((i + 1))
+    [ "$i" -ge "$TRIES" ] && break
+    sleep 0.5
+  done
+  if [ -z "$FOUND" ]; then
+    if [ "$HAVE_UUID" = 1 ]; then
+      if [ "$LABEL_COUNT" -gt 0 ]; then
+        say "no partition labelled FROODZ_PERSIST matches fz_persist_uuid; refusing, session stays RAM-only"
+      else
+        say "no partition labelled FROODZ_PERSIST for fz_persist_uuid; refusing, session stays RAM-only"
+      fi
+    elif [ -n "$WRONG" ]; then
+      say "found FROODZ_PERSIST on another disk ($WRONG); refusing, session stays RAM-only"
+    else
+      say "no partition labelled FROODZ_PERSIST on the boot disk, session stays RAM-only"
+    fi
+    exit 0
+  fi
+  DEV=$FOUND
+fi
 U=${FZ_PERSIST_USER:-$(getent passwd 2>/dev/null | awk -F: '$3>=1000 && $3<60000 && $7 !~ /nologin|false/ {print $1; exit}')}
 [ -n "$U" ] || { say "no desktop user found"; exit 0; }
 H=${FZ_PERSIST_HOME:-$(getent passwd "$U" 2>/dev/null | cut -d: -f6)}

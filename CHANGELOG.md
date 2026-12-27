@@ -15,6 +15,8 @@ Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a Git
   beta. Not built yet.
 - Firewall: other devices on the network can no longer open connections to the laptop, except ping, printer discovery and what Wi-Fi and
   Android need; everything outgoing works as before (`docs/FIREWALL.md`). Tested between virtual networks; not yet in the image.
+- "Keep files" uses only a `FROODZ_PERSIST` partition on the same disk the system started from; the same label on any other drive is ignored.
+  The partition is still not encrypted. Unit-tested; not yet tried in the emulator or on the laptop.
 - Tests: the progress bar test read the terminal only once and could fail on a busy machine; it now reads until the end has arrived.
 - The hands-off laptop test shows a moving progress bar, in a window on the desktop and on the bottom line of the text screens (#95). Not yet
   seen on the laptop's own screens.
