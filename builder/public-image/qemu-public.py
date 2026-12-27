@@ -521,11 +521,11 @@ def main():
     start = time.monotonic(); out = b''; reason = 'deadline'; mu_at = None; typed = False; end_at = None; login_at = None
     nonce = 'qemu%06d' % (int(start) % 1000000)
     hmp = None
-    password = new_password()
+    typed_word = new_password()
 
     def write(data):
         proc.stdin.write(data); proc.stdin.flush()
-    login = Login(write, password, root_console)
+    login = Login(write, typed_word, root_console)
     sent = False
     CMDS = [
             b'echo ===JOBS===; systemctl list-jobs --no-pager 2>&1 | head -20; systemctl is-system-running; echo ===JOBSEND===\n',
@@ -546,7 +546,7 @@ def main():
     rec_cmds = [b'echo FZREC_MARKER_' + nonce.encode() + b'\n',
                 b'false\n',
                 b'echo "password=FZREC_SECRET_' + nonce.encode() + b'"\n',
-                b'exit\n', b'SLEEP:20', b'live\n', password.encode() + b'\n',
+                b'exit\n', b'SLEEP:20', b'live\n', typed_word.encode() + b'\n',
                 b'sh /run/archiso/bootmnt/fz-recorder-selftest.sh ' + nonce.encode() + b' /run/archiso/bootmnt ' + REC.encode() + b'\n']
     with log_path.open('xb') as log:
         while time.monotonic() - start < (2400 if WINE else 1500) and proc.poll() is None:
@@ -569,7 +569,7 @@ def main():
                         if line.startswith(b'SLEEP:'):
                             time.sleep(int(line[6:])); continue
                         proc.stdin.write(line); proc.stdin.flush()
-                        time.sleep(15 if line in (b'live\n', password.encode() + b'\n') else 6)  # TCG guests need time between the login name and the password
+                        time.sleep(15 if line in (b'live\n', typed_word.encode() + b'\n') else 6)  # TCG guests need time between the login name and the password
                     end_at = time.monotonic() + 300
                 else:
                     for line in CMDS:

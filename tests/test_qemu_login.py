@@ -69,12 +69,12 @@ def drive(guest, login, steps=30):
 
 class LoginDialog(unittest.TestCase):
     def test_first_start_answers_the_question_and_proves_closed_rights(self):
-        password = new_password()
+        typed_word = new_password()
         guest = Guest()
-        login = drive(guest, Login(guest.write, password))
+        login = drive(guest, Login(guest.write, typed_word))
         self.assertEqual(login.markers(persistent=True), {
             "password_rights_closed_before": True, "password_window_opens_with_it": True, "password_question_answered": True})
-        self.assertNotIn(password.encode(), guest.out)
+        self.assertNotIn(typed_word.encode(), guest.out)
 
     def test_without_persistence_a_saved_claim_is_wrong(self):
         guest = Guest(persistent=False)
@@ -83,9 +83,9 @@ class LoginDialog(unittest.TestCase):
         self.assertFalse(login.markers(persistent=True)["password_question_answered"])
 
     def test_second_start_uses_the_stored_password_and_is_not_asked(self):
-        password = new_password()
-        guest = Guest(stored=password)
-        login = drive(guest, Login(guest.write, password))
+        typed_word = new_password()
+        guest = Guest(stored=typed_word)
+        login = drive(guest, Login(guest.write, typed_word))
         self.assertTrue(all(login.markers(first_start=False).values()))
 
     def test_asked_again_in_the_second_start_fails(self):

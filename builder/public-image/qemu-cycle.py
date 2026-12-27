@@ -212,13 +212,13 @@ def main():
     subprocess.run(['mkfs.ext4', '-q', '-F', '-L', 'FROODZ_PERSIST', '-U', PERSIST_UUID, str(PERSIST)],
                    check=True, capture_output=True)
     results = {}
-    password = new_password()  # chosen in the first start, stored as a hash on the persistence disk, needed again in the second
+    typed_word = new_password()  # chosen in the first start, stored as a hash on the persistence disk, needed again in the second
     for label, cmds, end, online in (('b1', BOOT1, '===B1END===', True), ('b2', BOOT2, '===B2END===', False)):
         shutil.copyfile(IMG, TEST)  # a fresh root every boot: only the persistence disk carries state
         subprocess.run(['mcopy', '-i', str(TEST) + '@@1M', '-o', str(tcfg), '::/boot/grub/grub.cfg'], check=True)
         if windows:
             add_windows_files(TEST, windows)
-        results[label] = run_boot(label, cmds, end, online, log_path, password)
+        results[label] = run_boot(label, cmds, end, online, log_path, typed_word)
         print(label, 'reason', results[label][1], 'seconds', results[label][2], flush=True)
     TEST.unlink(missing_ok=True)
     markers = evaluate_cycle_markers(results['b1'][0], results['b2'][0], APP)
