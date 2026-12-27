@@ -57,6 +57,9 @@ boot: the recovery entry stays a text console that saves nothing, and its pendin
 power-off cannot make it run twice.  The recovery autorun unit does nothing without that valid request and the
 recovery entry's own kernel flag (fz_recovery_autorun=1); no other entry carries it.
 
+While it runs, a moving bar shows the current step: in a small window on the desktop (fz-04-all --watch) and on the
+bottom line of the text screens of the load and the recovery check.  A bar that stands still means a hanging system.
+
 Only one run at a time: a second start (by hand while the automatic one is waiting) is refused.
 """
 import argparse
@@ -72,6 +75,7 @@ import time
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "lib", "fz-diag")))
 import fz_diag  # noqa: E402
+import fz_progress  # noqa: E402
 
 TOOL = "fz-04-all"
 STATE_VERSION = 1
@@ -493,6 +497,75 @@ def systemctl(*args):
     return fz_diag.run(["systemctl"] + list(args), timeout=90)
 
 
+def run_steps(load=False, minutes=0.0, android=False, recovery=False):
+    """The steps of one run in order, as (key, label, usual seconds).  The times come from laptop runs of 2026-12."""
+    steps = [("boot1", "first checks", 260)]
+    if android:
+        steps.append(("android1", "Android apps", 90))
+    steps.append(("boot2", "checks after the restart", 260))
+    if android:
+        steps.append(("android2", "Android apps again", 60))
+    if load:
+        steps.append(("load", "load test", float(minutes) * 60 + 20))
+    if recovery:
+        steps.append(("recovery", "recovery check", 60))
+    return steps
+
+
+def progress(steps, key):
+    """Tell the bar which step starts now.  Best effort: the test never depends on it."""
+    for number, (name, label, seconds) in enumerate(steps, 1):
+        if name == key:
+            return fz_progress.write_step(number, len(steps), label, seconds)
+    return False
+
+
+def open_progress_window():
+    """The bar in a small window on the desktop.  Best effort, like the pop-up."""
+    uid = desktop_user_uid()
+    if uid is None or not os.path.exists("/run/user/%d/bus" % uid):
+        return False
+    import pwd
+    try:
+        user = pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return False
+    # the user's own service manager starts it, because only that one knows the desktop's display
+    rc, _ = fz_diag.run(["runuser", "-u", user, "--", "env", "XDG_RUNTIME_DIR=/run/user/%d" % uid,
+                         "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%d/bus" % uid,
+                         "systemd-run", "--user", "--collect", "--quiet",
+                         "konsole", "--hide-menubar", "--hide-tabbar", "-p", "TerminalColumns=100", "-p", "TerminalRows=9",
+                         "-e", os.path.realpath(__file__), "--watch"], timeout=15)
+    return rc == 0
+
+
+SCREEN_BAR = [None]
+
+
+def start_screen_bar(path):
+    stop_screen_bar()
+    shown = fz_progress.ScreenBar(path)
+    if shown.start():
+        SCREEN_BAR[0] = shown
+
+
+def stop_screen_bar():
+    if SCREEN_BAR[0] is not None:
+        SCREEN_BAR[0].stop()
+        SCREEN_BAR[0] = None
+
+
+def end_progress():
+    stop_screen_bar()
+    fz_progress.clear_step()
+
+
+def active_screen():
+    """The text screen that is visible now, e.g. /dev/tty1."""
+    name = fz_diag.read("/sys/class/tty/tty0/active")
+    return "/dev/" + name if re.fullmatch(r"tty[0-9]+", name) else ""
+
+
 def desktop_user_uid():
     import pwd  # POSIX only; imported here so the module also loads on a Windows test host
     for entry in sorted(pwd.getpwall(), key=lambda x: x.pw_uid):
@@ -617,6 +690,7 @@ def start(args, sleep=time.sleep):
     try:
         return _start(args, sleep)
     finally:
+        end_progress()
         release_lock(lock)
 
 
@@ -660,13 +734,21 @@ def _start(args, sleep):
           % (plan, ending, " and stay with the laptop for the last part" if load else ""), flush=True)
     if note:
         print("NOTE: " + note + ".\n", flush=True)
+    steps = run_steps(load, minutes, android, bool(args.recovery))
+    progress(steps, "boot1")
+    if not args.auto:
+        open_progress_window()
     if args.auto:
         # started by fz-04-autorun right after the boot: the checks need the desktop session
         print("This test was started by itself (from Windows). Do not type test commands: a second start is refused.\n",
               flush=True)
-        settle(sleep, notice=lambda: notify("The test is running by itself (started from Windows). Do not type test "
-                                            "commands. It checks, restarts the laptop once, checks again and then will %s."
-                                            % ending))
+
+        def announce():
+            notify("The test is running by itself (started from Windows). Do not type test commands. It checks, "
+                   "restarts the laptop once, checks again and then will %s." % ending)
+            open_progress_window()
+
+        settle(sleep, notice=announce)
     try:
         rc, text = run_tool(boot1_tool(), ["--no-prompts", "--no-load"], 7500)
     except (KeyboardInterrupt, fz_diag.Interrupted):
@@ -678,6 +760,7 @@ def _start(args, sleep):
         return 1
     android_before = {}
     if android:
+        progress(steps, "android1")
         android_before = run_android_phase("before")
         if android_before.get("skip"):
             print("The Android check is skipped: %s." % android_before["skip"], flush=True)
@@ -839,6 +922,7 @@ def graphics_closed(sleep=time.sleep):
         if not fz_diag.desktop_thermal_stop_active():
             fz_diag.run(["chvt", "2"], timeout=10)
             show_on_text_screen()
+            start_screen_bar(os.environ.get("FZ_04_ALL_TTY", "/dev/tty2"))
             print("The desktop is closed; the load runs here. To stop it: log in (user live) and run:\n"
                   "  sudo systemctl stop fz-04-all-resume.service\nLast resort: hold the power button.", flush=True)
             return True
@@ -874,7 +958,15 @@ def _resume(args, sleep=time.sleep):
                 "INCOMPLETE on a half is expected: no questions are asked, and without --load the load is skipped",
                 source=TOOL)
     stage_result(results, "boot1", "First half (fz-04-boot1, before the restart)", state.get("boot1") or {})
-    settle(sleep, notice=lambda: notify("The second half of the test is running by itself. Do not type test commands."))
+    steps = run_steps(bool(state.get("load")), float(state.get("minutes", DEFAULT_MINUTES)), bool(state.get("android")),
+                      bool(state.get("recovery")))
+    progress(steps, "boot2")
+
+    def announce():
+        notify("The second half of the test is running by itself. Do not type test commands.")
+        open_progress_window()
+
+    settle(sleep, notice=announce)
     boot2 = {}
     boot3 = {}
     android_before = {}
@@ -889,9 +981,11 @@ def _resume(args, sleep=time.sleep):
             if android_before.get("skip"):
                 android_after = {"skip": "not run: boot 1 skipped (%s)" % android_before["skip"]}
             else:
+                progress(steps, "android2")
                 android_after = run_android_phase("after")
             add_android_legs(results, android_before, android_after)
         if state.get("load"):
+            progress(steps, "load")
             if not graphics_closed(sleep):
                 fz_diag.add(results, "load", "Opt-in CPU load", fz_diag.FAIL,
                             "the desktop did not close within %d s; load not started" % GRAPHICS_STOP_WAIT_S, source=TOOL)
@@ -1031,6 +1125,7 @@ def recovery_leg(sleep=time.sleep):
             return 1
         return _recovery_leg(request, sleep)
     finally:
+        end_progress()
         release_lock(lock)
 
 
@@ -1054,6 +1149,9 @@ def _recovery_leg(request, sleep):
     else:
         fz_diag.add(results, "load", "Opt-in CPU load", fz_diag.SKIP,
                     "not requested (run sudo fz-04-all --load for it)", source=TOOL)
+    steps = run_steps(request["load_requested"], DEFAULT_MINUTES, bool(request.get("android_before")), True)
+    progress(steps, "recovery")
+    start_screen_bar(active_screen())
     info = {}
     with fz_diag.report_even_if_stopped(results, TOOL, "Recovery check"):
         rc, text = run_tool(recovery_tool(), [], 1800)
@@ -1124,6 +1222,7 @@ def resume(args, sleep=time.sleep):
     try:
         return _resume(args, sleep)
     finally:
+        end_progress()
         release_lock(lock)
         mirrored = sys.stdout
         sys.stdout = original
@@ -1183,6 +1282,7 @@ def main(argv=None):
     parser.add_argument("--delay", type=int, default=20, help="seconds before the restart (default 20)")
     parser.add_argument("--status", action="store_true", help="show a pending test")
     parser.add_argument("--cancel", action="store_true", help="forget a pending test")
+    parser.add_argument("--watch", action="store_true", help="show the progress bar of the running test")
     parser.add_argument("--resume", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--recovery-leg", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--notice", metavar="TEXT", help=argparse.SUPPRESS)      # started by fz-04-autorun
@@ -1191,6 +1291,8 @@ def main(argv=None):
         args.minutes = GATE05_DEFAULT_MINUTES if args.gate05 else DEFAULT_MINUTES
     if args.status:
         return status()
+    if args.watch:
+        return fz_progress.watch()
     if args.recovery_leg:
         return recovery_leg()
     if args.notice:
