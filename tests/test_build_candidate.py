@@ -70,6 +70,11 @@ class CandidateRecipe(unittest.TestCase):
                                  env=dict(env, CAND_COMMIT="0" * 40))
         self.assertEqual(unknown.returncode, 2)
         self.assertIn("unknown stage", unknown.stderr)
+        # every name is checked before the first stage runs, and before any other program is needed
+        late = subprocess.run([BASH, str(RECIPE), "check", "frobnicate"], capture_output=True, text=True,
+                              env=dict(env, CAND_COMMIT="0" * 40))
+        self.assertIn("unknown stage: frobnicate", late.stderr)
+        self.assertNotIn("== stage", late.stdout)
 
 
 if __name__ == "__main__":

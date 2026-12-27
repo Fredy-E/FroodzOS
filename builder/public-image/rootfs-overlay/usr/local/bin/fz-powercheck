@@ -372,10 +372,18 @@ def running_uname_version():
         return ""
 
 
+def backstop_file(release=None):
+    """The pin of the running kernel: an image with a second kernel keeps that one's pin in kernel-backstop-<uname -r>."""
+    if release is None:
+        release = os.uname().release if hasattr(os, "uname") else ""
+    own = "%s-%s" % (KERNEL_BACKSTOP_FILE, release)
+    return own if os.path.isfile(own) else KERNEL_BACKSTOP_FILE
+
+
 def read_pinned_backstop(path=None):
     """The key=value pairs of the image's kernel-backstop pin; {} when the file is absent or unusable."""
     values = {}
-    for line in fz_diag.read(path or KERNEL_BACKSTOP_FILE).splitlines():
+    for line in fz_diag.read(path or backstop_file()).splitlines():
         name, sep, value = line.partition("=")
         if sep:
             values[name.strip()] = value.strip()
@@ -389,7 +397,7 @@ def check_kernel_backstop(expect=False, path=None, running=None):
     thermal_emergency_poweroff_delay_ms=10000 and has the running uname -v.  This proves the pinned
     rebuilt kernel is the one running; it does not prove a forced power-off was exercised.
     """
-    path = path or KERNEL_BACKSTOP_FILE
+    path = path or backstop_file()
     running = running_uname_version() if running is None else running
     pinned = read_pinned_backstop(path)
     title = "Kernel emergency power-off backstop"

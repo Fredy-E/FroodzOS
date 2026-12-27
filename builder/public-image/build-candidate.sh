@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# FroodzOS 0.4 candidate recipe (0.4.0-alpha.1, Lenovo IdeaPad Slim 3 15Q8X10 / 83N3 only).
+# FroodzOS candidate recipe (0.4 and 0.5, Lenovo IdeaPad Slim 3 15Q8X10 / 83N3 only).
 #
 # Builds the root, the two boot images, the release menu and the raw USB image of ONE candidate from one committed source tree and
 # pinned inputs, then runs the emulator tests and the content comparison with the earlier roots.  Run it in the WSL builder distro
@@ -16,8 +16,10 @@
 #   * boot images: the shipped main and fallback-touchpad UKIs with ONLY the kernel (.linux: Image rebuilt with
 #     CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS=10000 on a copy of the pinned tree, see docs/releases/SAFETY-0.4.md) and the device tree
 #     (.dtbauto: the --mic-vdd-micb rule of fz-dtb-fixup.py) replaced; the initramfs, command line and every other section stay;
+#   * newer test kernel (0.5, separate menu entries only): the output of builder/build-kernel-next.sh, pinned through its next.env. Its boot
+#     image is the main one with kernel, device tree, initramfs modules and release text exchanged; the disk guard and hooks stay.
 #   * /etc/froodzos/kernel-backstop: the pin the device check compares with the running kernel's uname -v.
-# Output names: $FZ_BUILD_DIR/airootfs-$CAND_NAME.sfs, uki-$CAND_NAME/, FroodzOS-$VER-viper-$CAND_NAME.img (+ .sha256), and a record
+# Output names: $FZ_BUILD_DIR/airootfs-$CAND_NAME.sfs, uki-$CAND_NAME/, FroodzOS-$VER-<codename>-$CAND_NAME.img (+ .sha256), and a record
 # file $FZ_BUILD_DIR/v04/cand-$CAND_NAME/record.txt.  Nothing existing is overwritten.
 set -uo pipefail
 
@@ -26,8 +28,9 @@ SRC=$(CDPATH= cd -- "$PI/../.." && pwd)
 B=${FZ_BUILD_DIR:-/mnt/d/FroodzOS-build}
 T=$B/v04
 KERNEL_DIR=${FZ_KERNEL_DIR:-$T/kernel-r53}
+NEXT_DIR=${FZ_NEXT_KERNEL_DIR:-$T/kernel-next}
 C=${FZ_CANDIDATE_DIR:-/mnt/d/FroodzOS-ARM64/maverick-dev-candidate-20261110}   # where qemu-public.py reads the menu and writes its logs
-VER=${CAND_VER:-0.4.0-alpha.1}
+VER=${CAND_VER:-0.5.0-dev.1}
 
 # pins
 LOWER_SFS=$B/airootfs-r46.sfs
@@ -40,6 +43,8 @@ KERNEL_IMAGE=$KERNEL_DIR/Image-r53
 KERNEL_SHA=efceebe3c0e1f2216617970b21f5191126cf25e87eed2168ba81dd9ed2bd3808
 KERNEL_UNAME_V='#4 SMP PREEMPT_DYNAMIC Tue Dec  8 21:26:37 EET 2026'
 
+NEXT_ENV_SHA=f278550c7e932844b8f42de6e741bc98fcf74e74b99a966d66586d0be0298c32   # next.env names and hashes every file of the newer kernel
+
 die() { echo "FAIL: $*" >&2; exit 2; }
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 need_env() { [ -n "${!1:-}" ] || die "$1 is not set"; }
@@ -47,15 +52,24 @@ need_env CAND_COMMIT; need_env CAND_NAME; need_env CAND_BUILD_ID
 case "$CAND_COMMIT" in *[!0-9a-f]*|"") die "CAND_COMMIT must be 40 lowercase hex digits" ;; esac
 [ "${#CAND_COMMIT}" = 40 ] || die "CAND_COMMIT must be 40 lowercase hex digits"
 case "$CAND_NAME" in *[!A-Za-z0-9._-]*|"") die "CAND_NAME may use letters, digits, dot, dash, underscore" ;; esac
+[ "$#" -gt 0 ] || die "usage: build-candidate.sh check|root|uki|menu|image|qemu|compare ... | all"
+stages=("$@")
+[ "${stages[0]}" = all ] && stages=(check root uki menu image qemu compare)
+for s in "${stages[@]}"; do
+  case "$s" in check|root|uki|menu|image|qemu|compare) ;; *) die "unknown stage: $s" ;; esac
+done
 NAME=$CAND_NAME
 W=$T/cand-$NAME
 SFS=$B/airootfs-$NAME.sfs
 UKIDIR=$B/uki-$NAME
 UKI1=$UKIDIR/froodzos-maverick-dspN2.efi
 UKI2=$UKIDIR/froodzos-maverick-tp.efi
+UKI3=$UKIDIR/froodzos-next.efi
+SLUG=$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from release_identity import slug_for; print(slug_for(sys.argv[2]))' "$PI" "$VER") || die "no codename for $VER"
+next_value() { sed -n "s/^$1=//p" "$NEXT_DIR/next.env"; }
 CFGN=grub.cfg.$NAME
 CFG=$C/output/$CFGN
-IMG=$B/FroodzOS-$VER-viper-$NAME.img
+IMG=$B/FroodzOS-$VER-$SLUG-$NAME.img
 REC=$W/record.txt
 export FZ_FONT_DIR=$B/fonts PYTHONDONTWRITEBYTECODE=1
 
@@ -70,7 +84,11 @@ stage_check() {
   [ "$(sha "$UKI_TP_SRC")" = "$UKI_TP_SHA" ] || die "fallback boot image does not match its pin"
   [ "$(sha "$KERNEL_IMAGE")" = "$KERNEL_SHA" ] || die "rebuilt kernel Image does not match its pin"
   grep -a -c -F "$KERNEL_UNAME_V" "$KERNEL_IMAGE" > /dev/null || die "the kernel Image does not contain the pinned uname -v"
-  for t in objcopy dtc fdtput grub-script-check mcopy mkfs.vfat unsquashfs sfdisk; do command -v "$t" > /dev/null || die "tool missing: $t"; done
+  [ "$(sha "$NEXT_DIR/next.env")" = "$NEXT_ENV_SHA" ] || die "next.env of the newer kernel does not match its pin"
+  for f in Image-next slim3-next.dtb modules-next.tar; do
+    [ "$(sha "$NEXT_DIR/$f")" = "$(next_value "$f")" ] || die "$f of the newer kernel does not match next.env"
+  done
+  for t in depmod objcopy dtc fdtput grub-script-check mcopy mkfs.vfat unsquashfs sfdisk; do command -v "$t" > /dev/null || die "tool missing: $t"; done
   [ -e "$SFS" ] && die "$SFS exists"
   [ -e "$IMG" ] && die "$IMG exists"
   [ -e "$UKIDIR" ] && [ -z "${CAND_RESUME:-}" ] && die "$UKIDIR exists"
@@ -80,6 +98,7 @@ stage_check() {
   rec "candidate $NAME version $VER build $CAND_BUILD_ID"
   rec "source commit $CAND_COMMIT (tree verified against SHA256SUMS)"
   rec "pins: r46 root $LOWER_SHA; main UKI $UKI_MAIN_SHA; tp UKI $UKI_TP_SHA; kernel Image $KERNEL_SHA; uname -v '$KERNEL_UNAME_V'"
+  rec "newer test kernel $(next_value release): next.env $NEXT_ENV_SHA; uname -v '$(next_value uname_version)'"
   rec "builder: $(uname -srm); $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "CHECK_OK"
 }
@@ -95,16 +114,25 @@ stage_root() {
     echo "kernel_image_sha256=$KERNEL_SHA"
     echo "source_commit=$CAND_COMMIT"
   } > "$pin"
+  npin=$W/kernel-backstop-next
+  {
+    echo "# FroodzOS newer test kernel, written by build-candidate.sh"
+    echo "uname_version=$(next_value uname_version)"
+    echo "thermal_emergency_poweroff_delay_ms=10000"
+    echo "kernel_image_sha256=$(next_value Image-next)"
+    echo "source_commit=$CAND_COMMIT"
+  } > "$npin"
   pkgs=$(sed 's/#.*//' "$PI/pkgs-0.4-extra.txt" | xargs)
   [ -n "$pkgs" ] || die "no extra packages listed"
   echo "extra packages: $pkgs"
   env LOWERSFS="$LOWER_SFS" PINSHA="$LOWER_SHA" FZ_ADD_ONLY=1 OUTNAME="$NAME" VER_ID="$VER" BUILD_ID="$CAND_BUILD_ID" \
-      PKGS="$pkgs" OVL="$PI/rootfs-overlay" FZ_KERNEL_BACKSTOP_FILE="$pin" \
+      PKGS="$pkgs" OVL="$PI/rootfs-overlay" FZ_KERNEL_BACKSTOP_FILE="$pin" FZ_NEXT_KERNEL_DIR="$NEXT_DIR" FZ_NEXT_KERNEL_PIN="$npin" \
       bash "$PI/build-root.sh" > "$W/root-build.log" 2>&1
   rc=$?
   tail -n 6 "$W/root-build.log"
   [ "$rc" = 0 ] && [ -f "$SFS" ] || die "root build failed (rc=$rc), see $W/root-build.log"
   grep -q "kernel backstop pin installed" "$W/root-build.log" || die "the kernel pin was not installed"
+  grep -q "newer kernel $(next_value release) installed" "$W/root-build.log" || die "the newer kernel's modules were not installed"
   grep -q "bluetooth.service enabled" "$W/root-build.log" || die "bluetooth.service was not enabled (is bluez in the root?)"
   sha256sum "$SFS" | tee "$SFS.sha256"
   rec "root $SFS sha256 $(sha "$SFS") size $(stat -c %s "$SFS")"
@@ -127,11 +155,29 @@ uki_one() {  # <source uki> <output uki> <label>
   rec "boot image $label $(basename "$out") sha256 $(sha "$out") size $(stat -c %s "$out") (from $(sha "$src"))"
 }
 
+uki_next() {  # the main boot image with the newer kernel, its device tree and its modules
+  rel=$(next_value release)
+  mods=$W/next-modules
+  mkdir -p "$mods" && tar -xf "$NEXT_DIR/modules-next.tar" -C "$mods" || die "cannot unpack the newer kernel's modules"
+  objcopy -O binary --only-section=.initrd "$UKI1" "$W/next.initrd.in" || die "cannot extract the initramfs"
+  python3 -B "$PI/swap-initrd-modules.py" "$W/next.initrd.in" "$mods" "$rel" "$W/next.initrd.out" > "$W/next.swap.out" 2>&1 || { tail -n 5 "$W/next.swap.out"; die "module exchange failed"; }
+  cat "$W/next.swap.out"
+  # the display stays with the firmware, so the sound card must not wait for DisplayPort audio
+  python3 -B "$PI/fz-dtb-fixup.py" "$NEXT_DIR/slim3-next.dtb" "$W/next.dtb.out" --sound-nodp > "$W/next.fixup.out" 2>&1 || { cat "$W/next.fixup.out"; die "fz-dtb-fixup failed on the newer device tree"; }
+  cat "$W/next.fixup.out"
+  python3 -B "$PI/build-gfx-variant-uki.py" "$UKI1" - "$UKI3" "@linux=$NEXT_DIR/Image-next" "@dtb=$W/next.dtb.out" "@initrd=$W/next.initrd.out" "@uname=$rel" > "$W/next.uki.out" 2>&1
+  rc=$?
+  tail -n 3 "$W/next.uki.out"
+  [ "$rc" = 0 ] && [ -f "$UKI3" ] || die "boot image build failed for the newer kernel"
+  rec "boot image next $(basename "$UKI3") sha256 $(sha "$UKI3") size $(stat -c %s "$UKI3") (kernel $rel)"
+}
+
 stage_uki() {
   mkdir -p "$UKIDIR"
-  [ -e "$UKI1" ] || [ -e "$UKI2" ] && die "boot images already exist in $UKIDIR"
+  [ -e "$UKI1" ] || [ -e "$UKI2" ] || [ -e "$UKI3" ] && die "boot images already exist in $UKIDIR"
   uki_one "$UKI_MAIN_SRC" "$UKI1" main
   uki_one "$UKI_TP_SRC" "$UKI2" tp
+  uki_next
   # the kernel inside must be the pinned one
   for u in "$UKI1" "$UKI2"; do
     objcopy -O binary --only-section=.linux "$u" "$W/check-linux.bin" || die "cannot read .linux of $u"
@@ -143,7 +189,7 @@ stage_uki() {
 stage_menu() {
   mkdir -p "$(dirname "$CFG")"
   [ -e "$CFG" ] && die "$CFG exists"
-  python3 -B "$PI/make-menu-release.py" --version "$VER" --out "$CFG" || die "menu generation failed"
+  python3 -B "$PI/make-menu-release.py" --version "$VER" --next-kernel "$(next_value release | cut -d- -f1)" --out "$CFG" || die "menu generation failed"
   grub-script-check "$CFG" || die "grub-script-check failed on the menu"
   rec "menu $CFG sha256 $(sha "$CFG")"
   echo "MENU_OK"
@@ -151,7 +197,7 @@ stage_menu() {
 
 stage_image() {
   [ -e "$IMG" ] && die "$IMG exists"
-  bash "$PI/make-usb-image.sh" "$IMG" "$SFS" froodzos "$CFG" "$UKI1" "$UKI2" > "$W/mkimg.out" 2>&1 || { tail -n 8 "$W/mkimg.out"; die "image build failed"; }
+  bash "$PI/make-usb-image.sh" "$IMG" "$SFS" froodzos "$CFG" "$UKI1" "$UKI2" "$UKI3" > "$W/mkimg.out" 2>&1 || { tail -n 8 "$W/mkimg.out"; die "image build failed"; }
   tail -n 4 "$W/mkimg.out"
   rec "image $IMG sha256 $(cat "$IMG.sha256") size $(stat -c %s "$IMG")"
   echo "IMAGE_OK"
@@ -176,13 +222,7 @@ stage_compare() {
   echo "COMPARE_DONE"
 }
 
-if [ "$#" -eq 0 ]; then die "usage: build-candidate.sh check|root|uki|menu|image|qemu|compare ... | all"; fi
-stages=("$@")
-[ "${stages[0]}" = all ] && stages=(check root uki menu image qemu compare)
 for s in "${stages[@]}"; do
-  case "$s" in
-    check|root|uki|menu|image|qemu|compare) echo "== stage $s $(date -u +%T)"; "stage_$s" ;;
-    *) die "unknown stage: $s" ;;
-  esac
+  echo "== stage $s $(date -u +%T)"; "stage_$s"
 done
 echo "CANDIDATE_STAGES_DONE"
