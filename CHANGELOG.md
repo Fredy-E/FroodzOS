@@ -13,6 +13,8 @@ Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a Git
   stop rules for 0.5 to 1.0; breakthrough candidates after 1.0. A plan only; nothing in it is delivered.
 - Owner decision: the user's own password, a firewall and "keep files" accepting only the enrolled partition move from 0.9 to before the first
   beta. Not built yet.
+- Own password: before the desktop starts FroodzOS asks for a password of your choice; administrator actions need it, and without one they are
+  off for that session. The shared password and password-free `sudo` are gone from the image (`docs/PASSWORD.md`). Not yet in the image.
 - Firewall: other devices on the network can no longer open connections to the laptop, except ping, printer discovery and what Wi-Fi and
   Android need; everything outgoing works as before (`docs/FIREWALL.md`). Tested between virtual networks; not yet in the image.
 - "Keep files" uses only a `FROODZ_PERSIST` partition on the same disk the system started from; the same label on any other drive is ignored.

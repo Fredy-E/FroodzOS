@@ -15,6 +15,9 @@ and re-checks them; the Windows markers are then required too. It needs FZ_PERSI
 import hashlib, json, os, re, select, shutil, subprocess, sys, time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from qemu_login import Login, new_password  # noqa: E402
+
 C = Path('/mnt/d/FroodzOS-ARM64/maverick-dev-candidate-20261110'); B = Path('/mnt/d/FroodzOS-build')
 IMG = B / os.environ.get('FZ_IMG', 'FroodzOS-0.1.0-dev-maverick-arm64-83n3-nofw.img')
 FW = Path('/mnt/d/FroodzOS-ARM64/testing/boot-failure/uefi-package/usr/share/qemu-efi-aarch64/QEMU_EFI.fd')
@@ -144,10 +147,14 @@ def qemu_cmd(online):
     return cmd
 
 
-def run_boot(label, cmds, end_marker, online, log_path, deadline=2700):
+def run_boot(label, cmds, end_marker, online, log_path, password, deadline=2700):
     """Boot the test image, log in on the serial console, type cmds, wait for end_marker twice (echo + output), power off."""
     proc = subprocess.Popen(qemu_cmd(online), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
     start = time.monotonic(); out = b''; login_at = None; typed = False; nxt = 0; waiting = None; reason = 'deadline'; off_sent = False
+
+    def write(data):
+        proc.stdin.write(data); proc.stdin.flush()
+    login = Login(write, password)
     with open(log_path, 'ab') as log:
         while time.monotonic() - start < deadline and proc.poll() is None:
             clean = ANSI_B.sub(b'', out)
@@ -155,12 +162,11 @@ def run_boot(label, cmds, end_marker, online, log_path, deadline=2700):
                 login_at = time.monotonic()
             if login_at and not typed and time.monotonic() - login_at > 90:
                 typed = True
-                for line in ('live', 'live'):
-                    proc.stdin.write((line + '\n').encode()); proc.stdin.flush(); time.sleep(15)
-                nxt = 0; waiting = None
+                login.begin(); nxt = 0; waiting = None
+            login.step(clean)
             # One command at a time: lines typed ahead while a slow command runs reach bash as one bracketed
             # paste and are never executed. Each command is followed by a marker whose text differs from its echo.
-            if typed and nxt < len(cmds) and (waiting is None or ('CMDDONE_%d' % waiting).encode() in clean):
+            if login.ready and nxt < len(cmds) and (waiting is None or ('CMDDONE_%d' % waiting).encode() in clean):
                 proc.stdin.write(('%s; echo "CMDDONE""_%d"\n' % (cmds[nxt], nxt)).encode()); proc.stdin.flush()
                 waiting = nxt; nxt += 1
             if typed and not off_sent and clean.count(end_marker.encode()) >= 2:
@@ -185,7 +191,7 @@ def run_boot(label, cmds, end_marker, online, log_path, deadline=2700):
             except subprocess.TimeoutExpired: proc.kill(); proc.wait()
         out += proc.stdout.read()
     text = ANSI.sub('', out.decode(errors='replace')).replace('\r', '')
-    return text, reason, round(time.monotonic() - start, 1)
+    return text, reason, round(time.monotonic() - start, 1), login
 
 
 def main():
@@ -206,12 +212,13 @@ def main():
     subprocess.run(['mkfs.ext4', '-q', '-F', '-L', 'FROODZ_PERSIST', '-U', PERSIST_UUID, str(PERSIST)],
                    check=True, capture_output=True)
     results = {}
+    password = new_password()  # chosen in the first start, stored as a hash on the persistence disk, needed again in the second
     for label, cmds, end, online in (('b1', BOOT1, '===B1END===', True), ('b2', BOOT2, '===B2END===', False)):
         shutil.copyfile(IMG, TEST)  # a fresh root every boot: only the persistence disk carries state
         subprocess.run(['mcopy', '-i', str(TEST) + '@@1M', '-o', str(tcfg), '::/boot/grub/grub.cfg'], check=True)
         if windows:
             add_windows_files(TEST, windows)
-        results[label] = run_boot(label, cmds, end, online, log_path)
+        results[label] = run_boot(label, cmds, end, online, log_path, password)
         print(label, 'reason', results[label][1], 'seconds', results[label][2], flush=True)
     TEST.unlink(missing_ok=True)
     markers = evaluate_cycle_markers(results['b1'][0], results['b2'][0], APP)
@@ -220,6 +227,10 @@ def main():
         extra = evaluate_windows_markers(results['b1'][0], results['b2'][0], has_sumatra_installer(windows))
         markers.update(extra)
         required += list(extra)
+    for label in results:
+        extra = results[label][3].markers(first_start=label == 'b1', persistent=True)
+        markers.update({'cycle_%s_%s' % (label, k): v for k, v in extra.items()})
+        required += ['cycle_%s_%s' % (label, k) for k in extra]
     markers['panic'] = any('Kernel panic' in results[k][0] for k in results)
     passed = all(markers[k] for k in required) and not markers['panic'] and results['b1'][1] == 'powered-off' and results['b2'][1] == 'powered-off'
     summary = {'tag': tag, 'app': APP, 'seconds': {k: results[k][2] for k in results}, 'stop_reason': {k: results[k][1] for k in results},

@@ -28,7 +28,8 @@ writable by others, or not a well-formed crypt string is refused and not applied
 Without a persistent partition the password lasts for that boot only.
 
 When the hands-off test was requested from Windows (`fz_test_autorun=1` and a pending
-request file), or when that test has restarted the laptop for its second half, the question is skipped; that test uses its own short-lived test window.
+request file), or when that test has restarted the laptop for its second half, the
+question is skipped; that test uses its own short-lived test window.
 
 The text consoles tty1 and tty2 also show a normal login in desktop sessions: systemd
 drop-ins sort lexically by file name (`95-fz-no-root-autologin.conf` after the initramfs

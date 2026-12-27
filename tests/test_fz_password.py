@@ -669,6 +669,27 @@ class FirstBootPty(PtyRootCase):
         self.assertEqual(self.f.shadow_field(), "!")
         self.assertEqual(self.f.chpasswd_lines(), [])
 
+    def test_second_half_of_the_hands_off_test_skips_the_question(self):
+        accept = str(self.f.persist / "accept")
+        self.assertEqual(root_run(["mkdir", "-p", accept]).returncode, 0)
+        self.assertEqual(root_run(["touch", accept + "/fz-04-all.json"]).returncode, 0)
+        rc, out, err = self.f.run(["first-boot"])
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("Choose a password for FroodzOS", out + err)
+        self.assertEqual(self.f.shadow_field(), "!")
+
+    def test_the_question_comes_before_the_test_services_use_up_the_request(self):
+        unit = (ROOT / "builder/public-image/rootfs-overlay/etc/systemd/system/fz-password.service").read_text(encoding="utf-8")
+        for name in ("fz-04-autorun.service", "fz-04-all-resume.service", "fz-04-recovery-autorun.service"):
+            self.assertRegex(unit, r"(?m)^Before=.*\b" + name.replace(".", r"\."))
+
+    def test_the_image_recipe_removes_the_shared_password_and_the_open_rule(self):
+        text = (ROOT / "builder/public-image/build-root.sh").read_text(encoding="utf-8")
+        for part in ('rm -f "$BASE/merged/etc/sudoers.d/live"', "s/^live:[^:]*:/live:!:/",
+                     "still has a password", "password-free sudo rule is still",
+                     "etc/sudoers.d/froodzos-live) mode=440"):
+            self.assertIn(part, text)
+
     def test_no_password_or_hash_in_output_journal_arguments_or_world_readable_files(self):
         secret = "Fz-Fake-Scan-789"
         p = self.spawn(["first-boot"])
