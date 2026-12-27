@@ -396,15 +396,17 @@ ENTRY_MARKER_KEYS = ('entry_is_the_chosen_one', 'entry_kernel_ok', 'entry_comman
 
 # Own password and firewall (0.5): what the running system really has, not what the files say.
 SECURITY_CMD = (b'echo ===SEC===; sudo -n fz-firewall check; sudo -n nft list tables | head -5; sudo -n fz-password status; '
-                b'echo ROOTSHELLS_$(pgrep -a agetty | grep -c autologin)_END; '
+                b'echo ROOTSHELLS_$(ps -eo tty=,user=,comm= | grep -E "^tty[12] +root " | grep -vc agetty)_END; '
                 b'echo OPENRULES_$(sudo -n sh -c "grep -rhE NOPASSWD:[[:space:]]*ALL /etc/sudoers /etc/sudoers.d --exclude=zz-fz-test" | grep -vc "^#")_END; '
                 b'sudo -n fz-password test-window close; sudo -k; sudo -n true 2>/dev/null; echo CLOSEDRC_$?_END; echo ===SECEND===\n')
 
 
 def evaluate_security_markers(text):
     closed = re.search(r'CLOSEDRC_(\d+)_END', text)
+    shells = re.search(r'ROOTSHELLS_(\d+)_END', text)   # an automatic login replaces agetty, so processes are counted, not agetty options
     return {'firewall_on': 'firewall: ON' in text, 'password_is_set': 'user live: password set' in text,
-            'no_root_shell_without_login': 'ROOTSHELLS_0_END' in text, 'no_open_sudo_rule': 'OPENRULES_0_END' in text,
+            'no_root_shell_without_login': shells is not None and shells.group(1) == '0',
+            'root_shell_seen': shells is not None and shells.group(1) != '0', 'no_open_sudo_rule': 'OPENRULES_0_END' in text,
             'window_closes_again': closed is not None and closed.group(1) != '0'}
 
 
@@ -651,7 +653,8 @@ def main():
     security = login.markers(persistent=PERSIST_DISK and 'fz_persist=1' in booted)
     if not REC:
         found = evaluate_security_markers(seg('===SEC===', '===SECEND==='))
-        security.update({'firewall_on': found['firewall_on']} if root_console else found)
+        security.update({'firewall_on': found['firewall_on'], 'recovery_root_shell_on_tty1': found['root_shell_seen']} if root_console
+                        else {k: v for k, v in found.items() if k != 'root_shell_seen'})
     markers.update(security)
     if WD:
         wd = seg('===WD===', '===WDEND===')

@@ -13,6 +13,9 @@ from qemu_login import Login, new_password  # noqa: E402
 SPEC = importlib.util.spec_from_file_location("fz_qemu_public_login", PUBLIC / "qemu-public.py")
 QP = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(QP)
+DESK = importlib.util.spec_from_file_location("fz_qemu_desktop", PUBLIC / "qemu-desktop.py")
+QD = importlib.util.module_from_spec(DESK)
+DESK.loader.exec_module(QD)
 
 
 class Guest:
@@ -112,15 +115,48 @@ class SecurityMarkers(unittest.TestCase):
             "ROOTSHELLS_0_END\nOPENRULES_0_END\nCLOSEDRC_1_END\n")
 
     def test_all_good(self):
-        self.assertTrue(all(QP.evaluate_security_markers(self.GOOD).values()))
+        found = QP.evaluate_security_markers(self.GOOD)
+        self.assertFalse(found.pop("root_shell_seen"))
+        self.assertTrue(all(found.values()))
 
     def test_each_fault_is_seen(self):
         for good, bad, key in (("firewall: ON", "firewall: OFF", "firewall_on"), ("password set", "password not set", "password_is_set"),
                                ("ROOTSHELLS_0", "ROOTSHELLS_1", "no_root_shell_without_login"),
                                ("OPENRULES_0", "OPENRULES_1", "no_open_sudo_rule"), ("CLOSEDRC_1", "CLOSEDRC_0", "window_closes_again")):
             found = QP.evaluate_security_markers(self.GOOD.replace(good, bad))
+            self.assertEqual(found.pop("root_shell_seen"), key == "no_root_shell_without_login")
             self.assertEqual([k for k, v in found.items() if not v], [key])
         self.assertFalse(any(QP.evaluate_security_markers("").values()))
+
+
+class Desktop(unittest.TestCase):
+    MENU = "set default=0\nset timeout=10\nlinux /x kestrel_efilog=0 quiet\n"
+
+    def test_the_screen_is_the_console_as_on_the_laptop(self):
+        text = QD.test_menu(self.MENU, 6)
+        self.assertLess(text.index("console=ttyAMA0"), text.index("console=tty1"))
+        self.assertIn("set default=6\n", text)
+        self.assertIn("DefaultDependencies=no", QD.DESKTOP_UNIT)   # otherwise systemd finds a loop and drops the unit
+        self.assertLess(len(QD.SERIAL_OPTS + QD.unit_option(True)), 1400)   # the kernel takes 2048 characters in all
+        with self.assertRaises(SystemExit):
+            QD.test_menu("nothing", 0)
+
+    def test_typing(self):
+        self.assertEqual(QD.key_names("a1"), ["a", "1", "ret"])
+        self.assertEqual(QD.key_names(""), ["ret"])
+        self.assertEqual(len(QD.key_names(new_password())), 25)
+        with self.assertRaises(ValueError):
+            QD.key_names("A b")
+
+    def test_markers(self):
+        good = "KWIN_2_END PLASMA_1_END ACCOUNT_P_END LOCKRULE__END DESKEND"
+        skipped = "KWIN_2_END PLASMA_1_END ACCOUNT_L_END LOCKRULE_1_END DESKEND"
+        self.assertTrue(all(QD.desktop_markers(good, "set").values()))
+        self.assertTrue(all(QD.desktop_markers(skipped, "skip").values()))
+        self.assertFalse(QD.desktop_markers(good, "skip")["account_as_expected"])
+        self.assertFalse(QD.desktop_markers(skipped, "set")["screen_lock_as_expected"])
+        self.assertFalse(QD.desktop_markers("KWIN_0_END PLASMA__END", "set")["kwin_runs"])
+        self.assertFalse(QD.desktop_markers("", "set")["plasma_runs"])
 
 
 if __name__ == "__main__":

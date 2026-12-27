@@ -382,6 +382,7 @@ class UnitsAndDropins(unittest.TestCase):
                        "display-manager.service", "getty.target", "getty@tty1.service", "getty@tty2.service"):
             self.assertRegex(text, r"(?m)^Before=.*\b%s" % re.escape(before))
         self.assertIn("TTYPath=/dev/console", text)
+        self.assertNotIn("TTYVTDisconnect", text)   # not a systemd setting
         self.assertRegex(text, r"(?m)^StandardInput=tty-force$")
         self.assertRegex(text, r"(?m)^StandardOutput=tty$")
         self.assertIn("ConditionKernelCommandLine=kestrel_graphics=1", text)
@@ -574,6 +575,36 @@ class FirstBootPty(PtyRootCase):
         self.assertEqual(root_run(["cat", str(hash_file)]).stdout.strip(), field)
         self.assertFalse((self.f.xdg / "kscreenlockerrc").exists())
         self.assertFalse((self.f.xdg / "kdeglobals").exists())
+
+    def test_messages_are_off_only_while_the_question_is_there(self):
+        import io
+        from unittest import mock
+        printk = self.f.tmp / "printk"
+        cases = (("quiet systemd.show_status=1", [21, 20]), ("systemd.show_status=0", [21]), ("quiet", [21]), ("x", [21, 20]))
+        for cmdline, expected in cases:
+            printk.write_text("4\t4\t1\t7\n")
+            self.f.cmdline.write_text(cmdline + "\n")
+            sent, screen, during = [], io.StringIO(), []
+            env = {k: v for k, v in os.environ.items() if k != "FZ_PASSWORD_TTY"}
+            env["FZ_PASSWORD_CMDLINE"] = str(self.f.cmdline)
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(FZP.QuietScreen, "PRINTK", str(printk)), \
+                    mock.patch.object(FZP.os, "kill", lambda pid, sig: sent.append((pid, sig - FZP.signal.SIGRTMIN))), \
+                    mock.patch.object(FZP.signal, "signal"):
+                with self.assertRaises(SystemExit):
+                    with FZP.QuietScreen(screen):
+                        during.append(printk.read_text())
+                        raise SystemExit(1)
+            self.assertEqual(during, ["1"])
+            self.assertEqual(printk.read_text(), "4")
+            self.assertEqual(sent, [(1, n) for n in expected], cmdline)
+            self.assertEqual(screen.getvalue(), "\033[2J\033[H")
+
+    def test_the_replaced_console_of_the_tests_leaves_systemd_alone(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"FZ_PASSWORD_TTY": "/dev/null"}), mock.patch.object(FZP.os, "kill") as kill:
+            with FZP.QuietScreen(None):
+                pass
+        kill.assert_not_called()
 
     def test_matching_entry_without_persistence_is_session_only(self):
         absent = self.f.tmp / "no-persist"
