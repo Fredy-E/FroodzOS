@@ -51,8 +51,8 @@ stage_pack() {
   cp "$O/arch/arm64/boot/Image" "$OUT/Image-next"
   cp "$O/arch/arm64/boot/dts/$DTB" "$OUT/slim3-next.dtb"
   cp "$O/.config" "$OUT/kernel-next.config"
-  ver=$(strings "$OUT/Image-next" | sed -n "s/^Linux version $rel .*) \(#.*\)$/\1/p" | head -n 1)
-  [ -n "$ver" ] || { echo "cannot read the version text of the new kernel"; exit 1; }
+  ver=$(sed -n 's/^#define UTS_VERSION "\(#.*\)"$/\1/p' "$O/include/generated/utsversion.h")   # what uname -v prints
+  [ -n "$ver" ] && grep -a -q -F "$ver" "$OUT/Image-next" || { echo "the kernel does not carry its version text"; exit 1; }
   {
     echo "release=$rel"
     echo "uname_version=$ver"

@@ -384,9 +384,11 @@ def evaluate_chaffee_markers(seg_text):
 ENTRY_CMD = (b'echo ===ENTRY===; cat /proc/cmdline; echo GETTY_$(systemctl is-active getty@tty1.service)_END; '
              b'echo GRAPHICS_$(systemctl is-active kestrel-graphics.service)_END; echo PERSIST_$(systemctl is-active fz-persist.service)_END; '
              b'echo HOMEMNT_$(findmnt -rn -o FSTYPE /home/live | head -n 1)_END; '
-             b'echo SOUNDSKIP_$(grep -c "this is not an 83N3" /run/fz-sound-setup.log 2>/dev/null)_END; pgrep -a agetty; echo ===ENTRYEND===\n')
+             b'echo SOUNDSKIP_$(grep -c "this is not an 83N3" /run/fz-sound-setup.log 2>/dev/null)_END; echo KREL_$(uname -r)_END; '
+             b'pgrep -a agetty; echo ===ENTRYEND===\n')
 
-ENTRY_MARKER_KEYS = ('entry_is_the_chosen_one', 'entry_command_line_seen', 'entry_console_ok', 'entry_persistence_ok',
+PROVEN_RELEASE = '7.3.0-rc3'
+ENTRY_MARKER_KEYS = ('entry_is_the_chosen_one', 'entry_kernel_ok', 'entry_command_line_seen', 'entry_console_ok', 'entry_persistence_ok',
                      'entry_failed_units_ok')
 
 # The failed units, then how many systemd counted: without that line, or with fewer names than it, nothing is proven.
@@ -422,9 +424,13 @@ def evaluate_entry_markers(entry_text, units_text, persist_disk, chosen):
     listed = count is not None and int(count.group(1)) == len(failed)  # the listing finished and names every counted unit
     # fz_sound=1 on a machine that is not the 83N3 (the emulator): the sound setup refuses and its unit fails, on purpose
     expected = listed and failed == {'fz-sound-setup.service'} and 'fz_sound=1' in words and state['SOUNDSKIP'] == '1'
+    release = re.search(r'(?m)^KREL_(\S+)_END', entry_text)
+    newer = any(w.startswith('BOOT_IMAGE=') and w.endswith('/froodzos-next.efi') for w in chosen)
+    # the newer test kernel must run on its own entries and on no other one
+    kernel_ok = release is not None and (release.group(1) != PROVEN_RELEASE) == newer
     ours = lambda items: {w for w in items if w.startswith(('BOOT_IMAGE=', 'fz_', 'kestrel_'))}
     return {'entry_is_the_chosen_one': bool(chosen) and set(chosen) <= set(words) and ours(words) == ours(chosen),
-            'entry_command_line_seen': seen, 'entry_console_ok': console, 'entry_persistence_ok': persistence,
+            'entry_kernel_ok': kernel_ok, 'entry_command_line_seen': seen, 'entry_console_ok': console, 'entry_persistence_ok': persistence,
             'entry_failed_units_ok': seen and listed and (not failed or expected), 'entry_only_expected_failure': expected}
 
 

@@ -38,9 +38,10 @@ DRYBINDS=6
 """
 
 
-def entry_block(options, getty="inactive", graphics="active", persist="inactive", home="", sound="0"):
-    return ("===ENTRY===\nBOOT_IMAGE=/EFI/Linux/x.efi archisobasedir=froodzos %s\nGETTY_%s_END\nGRAPHICS_%s_END\n"
-            "PERSIST_%s_END\nHOMEMNT_%s_END\nSOUNDSKIP_%s_END\n" % (options, getty, graphics, persist, home, sound))
+def entry_block(options, getty="inactive", graphics="active", persist="inactive", home="", sound="0", uki="x.efi", release="7.3.0-rc3"):
+    return ("===ENTRY===\nBOOT_IMAGE=/EFI/Linux/%s archisobasedir=froodzos %s\nGETTY_%s_END\nGRAPHICS_%s_END\n"
+            "PERSIST_%s_END\nHOMEMNT_%s_END\nSOUNDSKIP_%s_END\nKREL_%s_END\n"
+            % (uki, options, getty, graphics, persist, home, sound, release))
 
 
 def units(*names, count=None):
@@ -96,6 +97,12 @@ class EntryMarkers(unittest.TestCase):
                          ("BOOT_IMAGE=/EFI/Linux/a.efi archisobasedir=froodzos", False)):
             with self.subTest(line=line):
                 self.assertEqual(MOD.evaluate_entry_markers(line + "\n", "", False, want)["entry_is_the_chosen_one"], ok)
+
+    def test_the_newer_kernel_runs_on_its_own_entries_only(self):
+        for uki, release, ok in (("x.efi", "7.3.0-rc3", True), ("x.efi", "7.3.10-fz1", False),
+                                 ("froodzos-next.efi", "7.3.10-fz1", True), ("froodzos-next.efi", "7.3.0-rc3", False)):
+            with self.subTest(uki=uki, release=release):
+                self.assertEqual(self.passed(entry_block("quiet", uki=uki, release=release))["entry_kernel_ok"], ok)
 
     def test_recovery_entry_keeps_nothing(self):
         good = entry_block("kestrel_graphics=0", getty="active", graphics="inactive")
