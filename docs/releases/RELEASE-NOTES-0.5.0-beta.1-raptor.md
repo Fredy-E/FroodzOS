@@ -1,9 +1,9 @@
 # FroodzOS 0.5 Raptor — ARM64 Beta (`0.5.0-beta.1`, Lenovo 83N3 only) — DRAFT
 
 > **Draft of 2026-12-11; nothing is built or released.** No 0.5 image, candidate, manifest,
-> checksums, signature, tag, emulator run or laptop evidence exists. 0.4 Viper is not released, so
-> the preconditions in [BETA-CRITERIA.md](BETA-CRITERIA.md) are not met and 0.5 stays an alpha even
-> if other rows pass. Do not publish this file as release notes before the owner has authorised the
+> checksums, signature, tag, emulator run or laptop evidence exists. 0.4 Viper is released
+> (2026-12-27), but the gates in [BETA-CRITERIA.md](BETA-CRITERIA.md) need a 0.5 candidate;
+> until they pass, 0.5 stays an alpha. Do not publish this file as release notes before the owner has authorised the
 > release (`POLICY.md`, gate 6) and every beta gate has passed.
 
 **A beta target for one laptop only:** the Lenovo IdeaPad Slim 3 15Q8X10 (83N3, Snapdragon
@@ -58,7 +58,7 @@ wrappers named by the plan are dropped; `fz-04-all --gate05 --android --recovery
 | SumatraPDF pin | Code merged in `fz-accept` with unit tests; in the 0.4 candidates since c2. Installed, started and still started after a restart on the laptop on c6 (2026-12-26). |
 | First-run help | Code merged with unit tests; in the 0.4 candidates since c2. Started at the desktop login on c2 (journal, 2026-12-13); the window was not confirmed by a person. |
 | `fz-waydroid lifecycle` | Code merged with unit tests against a fake `waydroid`; in the 0.4 candidates since c2. First laptop run on c5 (2026-12-23): FAIL, session not started (fault in the check, fixed after c5). Second run on c6 (2026-12-26): FAIL, Android stopped at once (binder devices missing, fixed in c7). Third run on c7 (2026-12-27): Android started in both boots with DNS and HTTPS, FAIL because the check could not open the apps (fixed in c8). Fourth run on c8 (2026-12-27): PASS. |
-| 0.4 Viper | Not released; its safety list is not closed. No 0.5 row can be inherited. |
+| 0.4 Viper | Released on 2026-12-27 as `v0.4.0-alpha.1` with an accepted safety list. |
 | 0.5 test command | `fz-04-all --gate05 --android --recovery`. Without `--android` it passed on 0.4 candidates c3 and c5; with it, c5 (2026-12-23), c6 (2026-12-26) and c7 (2026-12-27) failed on the Android row; c8 (2026-12-27) passed with every leg. No separate 0.5 wrappers are planned. |
 | Android today | An earlier image booted Android on the laptop (owner test, 2026-11-25, about 16 s, carried). 0.4 candidate c7 started it in both boots (31 s and 34 s) with DNS and HTTPS (2026-12-27). c8 opened F-Droid and Notes in both boots and kept their data across a restart (2026-12-27). |
 
@@ -86,7 +86,7 @@ evidence.
 
 ### Release status
 
-No tag and no release. Nothing is built. 0.4 Viper is not released, so the beta preconditions fail.
+No tag and no release. Nothing is built. 0.4 Viper is released (2026-12-27), but no 0.5 candidate exists.
 No B1-B3 evidence, rights closure, source offer, signed `SHA256SUMS`, release checks or owner
 authorisation exists. `v0.5.0-beta.1` is a target name only.
 
@@ -95,7 +95,7 @@ authorisation exists. `v0.5.0-beta.1` is a target name only.
 The proposed scope is [SUPPORT-MATRIX-0.5.md](SUPPORT-MATRIX-0.5.md) (not accepted by the owner).
 The beta gates are [BETA-CRITERIA.md](BETA-CRITERIA.md) and the limits page is
 [KNOWN-LIMITATIONS-0.5.md](KNOWN-LIMITATIONS-0.5.md); neither is accepted. No 0.5 row is a claim
-today, and no 0.4 row is inherited because 0.4 is not released.
+today, and every inherited 0.4 row must pass again on a 0.5 candidate.
 
 The beta target still excludes GPU acceleration, external displays and USB-C DisplayPort, suspend
 and hibernation, fan control and a tachometer, an installer and in-place update, other boards, and

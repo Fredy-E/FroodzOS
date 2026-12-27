@@ -16,7 +16,7 @@ The authority for promotion gates is [POLICY.md](POLICY.md). Publishing constrai
 | Product development version | `0.1.0-dev`, then `0.1.0-dev.2`, `0.1.0-dev.3`, ... | `0.1.0-dev.2` |
 | Development tag | `v<version>-<codename-slug>` | `v0.1.0-dev-maverick`, `v0.1.0-dev.2-maverick` |
 | Build id | `<codename-slug>-public-dev-YYYYMMDD.N` | `maverick-public-dev-20261111.2` |
-| Qualified alpha tag | `v<version>-alpha.<N>` | `v0.3.0-alpha.1` (released 2026-12-04); next is 0.4 Viper |
+| Qualified alpha tag | `v<version>-alpha.<N>` | `v0.4.0-alpha.1` (released 2026-12-27); next is 0.5 Raptor |
 
 The validator accepts `-dev` with a `.N` counter. Start with the plain `-dev` version and increment the counter for
 each later development build of the same version; never reuse a number. The codename slug is the selected codename

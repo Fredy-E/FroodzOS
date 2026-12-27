@@ -1,10 +1,10 @@
-# FroodzOS 0.4 Viper safety contract — DRAFT
+# FroodzOS 0.4 Viper safety contract
 
-**Draft of 2026-12-04; c1 evidence added 2026-12-10. Not accepted by the owner; no release
-exists.** This document proposes the safety commitments for a 0.4 alpha. It is not a test report.
-The code named below is in this repository's main branch. Candidate c1 is a 0.4 image on which
-parts of it ran; the table marks the c1 evidence where it changes a row. c1 is a candidate only:
-no tag and no release exists.
+**Accepted by the owner on 2026-12-27 for `v0.4.0-alpha.1` (candidate c8).** This document states the safety
+commitments of the 0.4 alpha. It is not a test report. The table was written while the candidates were tested, so
+"in main (not in a release)" means the state before this release. On c8 (laptop, 2026-12-27) the kernel setting, the
+internal-disk guard, the 45-minute load (maximum 90.7 C, abort limit 95 C, processor capped in 97 % of the samples) and
+the recovery console all passed ([CANDIDATES-0.4.md](CANDIDATES-0.4.md)).
 
 ## Scope
 
@@ -122,16 +122,13 @@ The safety case rests on five things:
 - A skipped required human check is INCOMPLETE, never PASS.
 - Emulator results are never hardware evidence, including for the disk guard.
 
-## Open before the safety contract is closed
+## Closed at release (2026-12-27)
 
-1. Done: 0.3 is released (`v0.3.0-alpha.1`, 2026-12-04). It has no separate safety list.
-2. Owner acceptance of this safety list and the claim boundary in
-   [SUPPORT-MATRIX-0.4.md](SUPPORT-MATRIX-0.4.md).
-3. B3 (`fz-04-recovery`) passed on candidate c2 (2026-12-13: text console, USB stick writable,
-   internal NVMe read-only, 4 pass, 0 fail). B1's automatic checks, B2 and the 10-minute load have
-   passed; B1's human questions were answered yes on c2 (2026-12-13).
-4. A forced power-off during a one-time start has not been tested. The 45-minute load passed on c3
-   (2026-12-14, maximum 90.0 C) and c5 (2026-12-18, maximum 91.5 C), both with abort at 95 C.
-5. The candidate's reports name the board, the evidence class and every check.
-6. Rights review, signing, the release checks and the owner's tag authorisation. The alpha tag
-   stays blocked on the owner's rights review (Helium trademark/artwork) and signing key.
+The owner accepted this list together with [SUPPORT-MATRIX-0.4.md](SUPPORT-MATRIX-0.4.md). B1's automatic checks, B2, the
+45-minute load and B3 passed on the released image; B1's questions for a person were answered yes on candidate c2.
+
+Accepted as open limits, and published in the release notes:
+
+1. A forced emergency power-off (kernel) and the 105 C clean power-off were never exercised.
+2. That the disk guard acts before udev opens the disk is shown only in the emulator.
+3. Brightness coming back after a restart was not confirmed.

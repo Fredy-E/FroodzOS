@@ -27,8 +27,8 @@ builder results recorded for the 0.3 release candidate, and the earlier release 
 
 ## Precondition
 
-0.5 is built on a released 0.4 and its closed safety list. **0.4 is not released** in this
-repository, so no row below can be treated as inherited. If a 0.4 safety defect is still open, 0.5
+0.5 is built on a released 0.4 and its closed safety list. 0.4 was released on
+2026-12-27, but every inherited row must pass again on a 0.5 candidate. If a 0.4 safety defect is still open, 0.5
 cannot be a beta; it stays an alpha until the defect is fixed or explicitly delimited by the
 owner.
 
@@ -40,7 +40,7 @@ A row becomes a claim only when the 0.5 candidate's B1, B2 or B3 report says so,
 | Area | Proposed claim after B1-B3 | Status today | Evidence / planned check |
 |---|---|---|---|
 | Declared target | One Lenovo IdeaPad Slim 3 15Q8X10 / 83N3, live USB only | planned; no 0.5 image | B1 identity and board record |
-| Desktop and input | The 0.4 input set on the beta base; confirmed input checked automatically, not re-asked unless the input stack changed | planned; depends on 0.4, which is not released. Earlier laptop evidence exists only for the carried desktop, keyboard, pointer, clicks and brightness keys. Touchpad gestures, volume keys and brightness persistence are unproven or planned. | `libinput`, key checks, B1/B2; no human re-ask unless the stack changes |
+| Desktop and input | The 0.4 input set on the beta base; confirmed input checked automatically, not re-asked unless the input stack changed | planned; 0.4 is released. Earlier laptop evidence exists only for the carried desktop, keyboard, pointer, clicks and brightness keys. Touchpad gestures, volume keys and brightness persistence are unproven or planned. | `libinput`, key checks, B1/B2; no human re-ask unless the stack changes |
 | Critical network | Wi-Fi 2.4 GHz and 5 GHz, reconnect and a real download; USB Ethernet only if the owner supplies an adapter | 2.4 GHz was reached on the 0.4 candidate c4 on 2026-12-18 (2457 MHz, channel 10, -63 dBm, downloads 1.9 and 2.4 MB/s, 0 disconnects, by band record, with the stick's saved profile limited to 2.4 GHz for the test); not yet on a 0.5 candidate. 5 GHz was reached on the 0.4 candidate c3 on 2026-12-14 (5240 MHz, channel 48, -57 dBm, downloads worked, 0 disconnects); not yet on a 0.5 candidate. USB Ethernet is unproven and out if no adapter is supplied. | B1 association and download; 5 GHz or explicitly out; wired check or out |
 | Critical power and thermal | Battery/AC; a 30-60 minute all-core load below the written limit; fan/thermal response recorded; clean shutdown and recovery | battery readable is carried (main); the 45-minute gate (`fz-05-load`) passed once on the 0.4 candidate c3 on 2026-12-14 (maximum 90.0 C, CPU capped in 94 % of samples) and again on the 0.4 candidate c5 on 2026-12-18 (maximum 91.5 C, capped in 98 %, lowest cap 1440000 kHz) and 2026-12-23 (maximum 90.7 C, capped in 96 %, lowest cap 2188800 kHz) and on c6 on 2026-12-26 (the same three figures) and on c8 on 2026-12-27 (90.7 C, 97 %, 2188800 kHz), but no 0.5 candidate has run it; the owner remarked the fan is quieter than in Windows (no tachometer, not measured); no fan control | `fz-05-load` on the beta candidate; B1/B2; 95 C is a fail |
 | Persistence | Home, Wi-Fi, settings, installed apps, the declared Windows programs and Android app data survive a reboot | home, Wi-Fi and installed apps are carried (main, 0.2 alpha). The 7-Zip pair and SumatraPDF survived a restart on the 0.4 candidate c6 (2026-12-26). Android app data survived a restart on the 0.4 candidate c8 (2026-12-27). | B2; `windows-survived-*`; Waydroid app and data check |
@@ -94,7 +94,7 @@ short form:
 
 - No 0.5 laptop evidence, no 0.5 build and no 0.5 candidate emulator run exist. The combined test
   builds are not 0.5 candidates.
-- 0.4 is not released; its safety list is not closed.
+- 0.4 is released and its safety list accepted (2026-12-27). That is 0.4 evidence, not 0.5.
 - The 0.4 candidates are the rehearsal: c5 (2026-12-18) passed both `fz-accept` stages with the
   pinned 7-Zip pair, the 45-minute load and the recovery check. That is 0.4 evidence, not 0.5.
 - USB Ethernet has never run on the laptop. A third Windows app (SumatraPDF)
@@ -103,7 +103,7 @@ short form:
 
 ## Still open before a 0.5 beta
 
-1. 0.4 is released and its safety list is closed; no open critical safety or data-loss defect.
+1. Done for 0.4: released, safety list accepted (2026-12-27). Still needed: no open critical safety or data-loss defect.
 2. The owner accepts this matrix, the known-limitations page and the beta thresholds.
 3. The declared Windows set is selected, licensed for testing, hash-verified and run on the
    laptop; at least the 7-Zip pair plus one native ARM64 app must pass.

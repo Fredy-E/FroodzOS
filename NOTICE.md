@@ -44,10 +44,10 @@ No Windows-extracted/vendor firmware, bootable kernel image, ISO/squashfs/VHDX, 
 credential store, password database or raw private machine journal is redistributed. Referencing a
 firmware filename is not a redistribution licence.
 
-A firmware-free **alpha image** is published as a GitHub pre-release (`v0.3.0-alpha.1`, and earlier releases). It contains unmodified
+A firmware-free **alpha image** is published as a GitHub pre-release (`v0.4.0-alpha.1`, and earlier releases). It contains unmodified
 Arch Linux ARM binary packages (licences and versions in the shipped `pkglist.tsv`), one project-built kernel package, the unmodified
 ALARM `grub` package, upstream Helium with translations other than English, Arabic and French pruned, and a project-built
-Wine/Hangover 11.16 tree (`/opt/wine`). `v0.3.0-alpha.1` also carries a generated shared Windows base
+Wine/Hangover 11.16 tree (`/opt/wine`). Since `v0.3.0-alpha.1` it also carries a generated shared Windows base
 (`/opt/wine-base`); `/opt/wine-base` is not in `v0.2.0-alpha.2` or earlier. It does not contain firmware extracted from a Windows
 installation, any CachyOS repository package, Wine Mono or Wine Gecko, or Mozilla Firefox.
 The rights review, its sources and the points that remain open are in `docs/releases/RIGHTS-REVIEW.md`; the GPL written offer is in

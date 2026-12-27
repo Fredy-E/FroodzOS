@@ -1,6 +1,6 @@
 # Publishing an OS image: checklist and best practice
 
-Status (2026-12-03): the 2026-11-11 text below is kept as history. The current process is [RELEASING.md](RELEASING.md); the latest release is `0.2.0-alpha.2` (build `chaffee-public-alpha-20261203.1`). `RIGHTS-REVIEW.md`, `SIGNING.md`, `FIRMWARE.md` and `SOURCE-OFFER.md` record how each gate was handled.
+Status (2026-12-03): the 2026-11-11 text below is kept as history. The current process is [RELEASING.md](RELEASING.md); the latest release is `0.4.0-alpha.1` (build `viper-public-alpha-20261227.2`). `RIGHTS-REVIEW.md`, `SIGNING.md`, `FIRMWARE.md` and `SOURCE-OFFER.md` record how each gate was handled.
 The authority for gates is [POLICY.md](POLICY.md); rights are summarised in [NOTICE.md](../../NOTICE.md).
 
 ## 1. What exists today (and what is not an ISO)
