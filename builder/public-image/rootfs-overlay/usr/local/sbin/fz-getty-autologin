@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Choose the login program for a text console started by getty@.
+# In desktop sessions (kestrel_graphics=1) tty1 and tty2 get a normal login prompt:
+# no root shell may be opened without the user's password.  On the recovery/text
+# entry (kestrel_graphics=0) tty1 keeps the Kestrel root diagnostic console, which
+# is the way back when the user's password is forgotten.
+cmdline=$(cat "${KESTREL_CMDLINE_FILE:-/proc/cmdline}" 2>/dev/null || true)
+case " $cmdline " in
+    *" kestrel_graphics=1 "*) graphics=1 ;;
+    *) graphics=0 ;;
+esac
+tty=${1:-}
+term=${2:-}
+if [ "$tty" = tty1 ] && [ "$graphics" = 0 ]; then
+    exec /usr/bin/agetty --noreset --noclear --autologin root \
+        --login-program /usr/local/sbin/kestrel-text-login - "${term:-linux}"
+fi
+exec /usr/bin/agetty --noclear - "${term:-linux}"

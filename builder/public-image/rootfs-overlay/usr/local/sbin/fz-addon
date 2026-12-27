@@ -33,7 +33,7 @@ case "$cmd" in
   enter)
     [ "$name" = debian ] || usage
     d=$(stratum_dir)/debian
-    [ -d "$d/usr" ] || die 5 "no Debian container yet: run 'sudo fz-addon install debian'"
+    [ -d "$d/usr" ] || die 5 "no Debian container yet: run 'sudo fz-addon install debian' (needs your own administrator password)"
     exec systemd-nspawn -q -D "$d" -M fz-debian --as-pid2 /bin/bash ;;
   install)
     describe "$name" >/dev/null || die 3 "unknown add-on '$name'"
@@ -51,7 +51,8 @@ case "$cmd" in
         d=$(stratum_dir)/debian
         RUN mkdir -p "$d"
         RUN debootstrap --arch=arm64 --variant=minbase trixie "$d" http://deb.debian.org/debian || die 5 "debootstrap failed"
-        echo "Debian is ready. Enter it with: sudo fz-addon enter debian   (apt install ./some_arm64.deb)" ;;
+        echo "Debian is ready. Enter it with: sudo fz-addon enter debian   (apt install ./some_arm64.deb)"
+        echo "(needs your own administrator password)" ;;
       nix) RUN pacman -S --needed --noconfirm nix || die 5 "pacman failed"; echo "Nix installed. See 'man nix' and https://wiki.archlinux.org/title/Nix" ;;
       distrobox) RUN pacman -S --needed --noconfirm distrobox podman || die 5 "pacman failed" ;;
     esac ;;
