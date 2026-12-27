@@ -211,6 +211,7 @@ class ReportDirs(unittest.TestCase):
         child.write_text(
             "import json, os, signal, sys, time\n"
             "def stop(*a):\n"
+            "    time.sleep(0.5)\n"  # two signals that are pending together would count as one
             "    os.kill(os.getppid(), signal.SIGTERM)\n"
             "    time.sleep(0.5)\n"
             "    open(os.path.join(sys.argv[2], 'r.json'), 'w').write(json.dumps({'results': [{'id': 'load', 'status': 'fail'}]}))\n"
