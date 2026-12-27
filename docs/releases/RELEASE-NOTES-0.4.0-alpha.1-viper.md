@@ -371,9 +371,8 @@ Laptop run 11 (2026-12-27, request `20261227T072535Z`, the same legs as run 10):
 - `fz-04-boot1`: 54 pass, 0 fail; `fz-04-boot2`: 33 pass, 0 fail. The 7-Zip pair and SumatraPDF passed again.
 - Android started in both boots, with working DNS and HTTPS. The check could not open the two apps, through a fault in
   the check itself: [ANDROID-0.5.md](../ANDROID-0.5.md).
-- The 45-minute load was cut off after about 21 minutes by a normal power-off that the test did not ask for. No log
-  names its cause; the thermal guard is unlikely (it acts at 105 C, the load stops itself at 95 C). The load and the
-  recovery check have **no result on c7**.
+- The 45-minute load ended after about 21 minutes because the owner pressed the power button: the screen had shown
+  nothing new and looked frozen. It was not a fault. The load and the recovery check have **no result on c7**.
 - Two faults seen on the way are fixed after c7: the load printed nothing for 45 minutes and so looked like a hang (it
   now shows a line every minute), and a second stop signal cut off the load's own report with its temperatures.
 - Wi-Fi: 2422 MHz, 2.4 GHz, channel 3, -54 dBm. No 5 GHz access point was seen.
