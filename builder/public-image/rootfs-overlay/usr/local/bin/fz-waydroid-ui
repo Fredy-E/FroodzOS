@@ -3,7 +3,7 @@ W=${FZ_WAYDROID_DIR:-/var/lib/waydroid}
 if ! command -v waydroid >/dev/null 2>&1; then
   msg="Waydroid is not installed in this image."
 elif [ ! -s "$W/images/system.img" ] || [ ! -s "$W/images/vendor.img" ]; then
-  msg="Waydroid is not initialised. Run: sudo fz-waydroid init"
+  msg="Waydroid is not initialised. Run: sudo fz-waydroid init (needs your administrator password)"
 else
   exec waydroid show-full-ui "$@"
 fi

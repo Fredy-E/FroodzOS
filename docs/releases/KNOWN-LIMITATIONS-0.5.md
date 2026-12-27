@@ -127,7 +127,8 @@ unqualified because no 0.5 candidate exists (0.4 was released on 2026-12-27).
 
 ## Security
 
-- **Passwordless root, unencrypted persistence, trusted `FROODZ_PERSIST` and no firewall.** These
-  are known limitations today, not claims that the system is secure. The owner moved three of them
-  ahead of the beta (2026-12-27): password, firewall and the enrolled "keep files" partition. None
-  is built yet. Encryption stays in the plan for 0.9-1.0.
+- **Unencrypted persistence.** Whoever holds the stick can read it and can replace the stored
+  password. Encryption stays in the plan for 0.9-1.0.
+- **Released 0.4 and older images** also have password-free administrator access, no firewall, and
+  trust any drive labelled `FROODZ_PERSIST`. For 0.5 all three are written; none has been checked on
+  the laptop yet.

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# FroodzOS live user: administrator rights need the user's own password.
+# Only two exact menu commands run without a password; nothing else does.
+# env_reset and !setenv keep FZ_SOUND_TEST, FZ_SOUND_LOG, PATH and other caller
+# variables out of the NOPASSWD fz-sound-setup command.
+Defaults:live env_reset
+Defaults:live !setenv
+Defaults:live secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+live ALL=(ALL) ALL
+live ALL=(ALL) NOPASSWD: /usr/local/sbin/fz-sound-setup ""
+live ALL=(ALL) NOPASSWD: /usr/bin/systemctl kill -s USR1 fz-smartlog
