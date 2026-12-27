@@ -355,6 +355,29 @@ recovery, charger connected, one hour, nothing typed): **verdict FAIL**, through
   devices were missing. Cause and fix: [ANDROID-0.5.md](../ANDROID-0.5.md). It needs a new image.
 - The laptop returned to Windows by itself.
 
+### Candidate c7 (2026-12-27)
+
+c7 is c6 plus the Android start fix (pull request #93) and the more reliable automatic start (pull request #92). The
+boot images, the menu and the pinned base are the same.
+
+| Item | Value |
+|---|---|
+| Build id | `viper-public-alpha-20261227.1` |
+| Source commit | `66445a3fcc5a6f4a70c5030583066303ccd935e8` |
+| Image | `FroodzOS-0.4.0-alpha.1-viper-c7.img`, 1660944384 bytes, sha256 `fa1b2309a72f05d64d0040ce6ecd12682c8c55d4051eb490005e69e7c3f924c3` |
+
+Laptop run 11 (2026-12-27, request `20261227T072535Z`, the same legs as run 10): **verdict FAIL, and incomplete.**
+
+- `fz-04-boot1`: 54 pass, 0 fail; `fz-04-boot2`: 33 pass, 0 fail. The 7-Zip pair and SumatraPDF passed again.
+- Android started in both boots, with working DNS and HTTPS. The check could not open the two apps, through a fault in
+  the check itself: [ANDROID-0.5.md](../ANDROID-0.5.md).
+- The 45-minute load was cut off after about 21 minutes by a normal power-off that the test did not ask for. No log
+  names its cause; the thermal guard is unlikely (it acts at 105 C, the load stops itself at 95 C). The load and the
+  recovery check have **no result on c7**.
+- Two faults seen on the way are fixed after c7: the load printed nothing for 45 minutes and so looked like a hang (it
+  now shows a line every minute), and a second stop signal cut off the load's own report with its temperatures.
+- Wi-Fi: 2422 MHz, 2.4 GHz, channel 3, -54 dBm. No 5 GHz access point was seen.
+
 ### Tool fixes after the runs
 
 Both were merged on 2026-12-10 (pull request #66). They change only the Windows tool, not the

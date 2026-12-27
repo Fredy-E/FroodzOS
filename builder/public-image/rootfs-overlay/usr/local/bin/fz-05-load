@@ -125,7 +125,7 @@ def main(argv=None):
                 timeout = max(180, int(args.minutes * 60) + 180)
                 body = fz_diag.run_and_collect(
                     powercheck_tool(), ["--load", "--minutes", str(args.minutes), "--abort-c", str(args.abort_c)],
-                    load_dir, timeout, results, "fz-powercheck-load")
+                    load_dir, timeout, results, "fz-powercheck-load", live=True)
                 if isinstance(body, dict) and isinstance(body.get("load"), dict):
                     load = body["load"]
         value, counts = fz_diag.verdict(results)

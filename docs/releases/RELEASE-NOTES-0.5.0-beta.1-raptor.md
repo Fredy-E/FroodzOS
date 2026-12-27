@@ -42,7 +42,8 @@ on the laptop is stated per item. Nothing here is 0.5 evidence.
   and refuses Google apps. Its first laptop run (c5, 2026-12-23) failed before installing
   anything, because of faults in the check itself; see [ANDROID-0.5.md](../ANDROID-0.5.md). On
   c6 (2026-12-26) the session started, but Android stopped at once because its binder devices were
-  missing; fixed after c6, not yet run on the laptop.
+  missing. On c7 (2026-12-27), with that fixed, Android started in both boots with working DNS and
+  HTTPS, but the check could not open the apps; fixed after c7, not yet run on the laptop.
 
 The other 0.5 rows in [BETA-CRITERIA.md](BETA-CRITERIA.md) and
 [SUPPORT-MATRIX-0.5.md](SUPPORT-MATRIX-0.5.md) stay planned or carried. The separate 0.5
@@ -56,10 +57,10 @@ wrappers named by the plan are dropped; `fz-04-all --gate05 --android --recovery
 | `fz-05-load` | Code merged in main with unit tests. Passed on the 0.4 candidates c3 (2026-12-14, maximum 90.0 C, CPU capped in 94 % of samples) and c5 (2026-12-18, maximum 91.5 C, capped in 98 %; 2026-12-23, maximum 90.7 C, capped in 96 %). No 0.5 image contains it. |
 | SumatraPDF pin | Code merged in `fz-accept` with unit tests; in the 0.4 candidates since c2. Installed, started and still started after a restart on the laptop on c6 (2026-12-26). |
 | First-run help | Code merged with unit tests; in the 0.4 candidates since c2. Started at the desktop login on c2 (journal, 2026-12-13); the window was not confirmed by a person. |
-| `fz-waydroid lifecycle` | Code merged with unit tests against a fake `waydroid`; in the 0.4 candidates since c2. First laptop run on c5 (2026-12-23): FAIL, session not started (fault in the check, fixed after c5). Second run on c6 (2026-12-26): FAIL, Android stopped at once (binder devices missing, fixed after c6). |
+| `fz-waydroid lifecycle` | Code merged with unit tests against a fake `waydroid`; in the 0.4 candidates since c2. First laptop run on c5 (2026-12-23): FAIL, session not started (fault in the check, fixed after c5). Second run on c6 (2026-12-26): FAIL, Android stopped at once (binder devices missing, fixed in c7). Third run on c7 (2026-12-27): Android started in both boots with DNS and HTTPS, FAIL because the check could not open the apps (fixed after c7). |
 | 0.4 Viper | Not released; its safety list is not closed. No 0.5 row can be inherited. |
-| 0.5 test command | `fz-04-all --gate05 --android --recovery`. Without `--android` it passed on 0.4 candidates c3 and c5; with it, c5 (2026-12-23) and c6 (2026-12-26) failed on the Android row. No separate 0.5 wrappers are planned. |
-| Android today | An earlier image booted Android on the laptop (owner test, 2026-11-25, about 16 s, carried). F-Droid/app lifecycle, DNS/HTTPS and app-data persistence are untested. |
+| 0.5 test command | `fz-04-all --gate05 --android --recovery`. Without `--android` it passed on 0.4 candidates c3 and c5; with it, c5 (2026-12-23), c6 (2026-12-26) and c7 (2026-12-27) failed on the Android row. No separate 0.5 wrappers are planned. |
+| Android today | An earlier image booted Android on the laptop (owner test, 2026-11-25, about 16 s, carried). 0.4 candidate c7 started it in both boots (31 s and 34 s) with DNS and HTTPS (2026-12-27). Opening F-Droid and Notes, and app data across a restart, are not proven. |
 
 ## Test results
 
@@ -75,7 +76,7 @@ evidence.
 - The 45-minute load on the beta candidate (`fz-05-load` passed on the 0.4 candidates c3 and c5).
 - SumatraPDF on the beta candidate (it passed on the 0.4 candidate c6, 2026-12-26).
 - A person's confirmation of the first-run help window (it started at login on c2).
-- The Android app lifecycle, DNS/HTTPS and app data across a restart.
+- Opening the Android test apps, and their data across a restart (DNS/HTTPS worked on 0.4 candidate c7).
 - 5 GHz (reached on c3, 2026-12-14) and 2.4 GHz (reached on c4, 2026-12-18, by band record) on the
   beta candidate, USB Ethernet when no adapter is supplied and a forced power-off during a
   one-time start.

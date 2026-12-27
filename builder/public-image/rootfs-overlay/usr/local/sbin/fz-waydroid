@@ -464,7 +464,8 @@ lc_network() {
 lc_launch() {
   local pkg=$1 out rc start n=${FZ_WAYDROID_LAUNCH_WAIT:-30}
   LC_LAUNCH_WHY=
-  out=$(lc_sh 120 monkey -p "$pkg" -c android.intent.category.LAUNCHER 1); rc=$?
+  # The container has no physical system keys, and monkey refuses to run (exit 251) unless that event type is off.
+  out=$(lc_sh 120 monkey --pct-syskeys 0 -p "$pkg" -c android.intent.category.LAUNCHER 1); rc=$?
   case "$out" in *"No activities found"*|*"monkey aborted"*|*"Activity not found"*) LC_LAUNCH_WHY="no launcher activity"; return 1;; esac
   [ "$rc" -eq 0 ] || { LC_LAUNCH_WHY="exit $rc: $(printf '%s\n' "$out" | tail -n 1 | cut -c1-140)"; return 1; }
   # sent is not started: the app's own process must be there

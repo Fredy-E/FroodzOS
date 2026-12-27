@@ -124,6 +124,12 @@ The session started on `wayland-1`, so the first fault is gone. The kernel log s
 aborting on `Binder ioctl to obtain version failed: Inappropriate ioctl for device`, then
 `Got shutdown_command 'reboot,vold-failed'`; the check waited 240 s for an Android that was no longer there.
 
+Third laptop run (2026-12-27, 0.4 candidate c7): **Android started in both boots; FAIL because the check could not open the apps.**
+Android finished booting after 31 s and, after a restart, 34 s, reported `arm64-v8a` only, resolved `f-droid.org` and
+fetched `https://f-droid.org/`. F-Droid and Fossify Notes were installed, but `monkey` refused to run (exit 251,
+`SYS_KEYS has no physical keys`), because the container has no physical system keys. The check now passes
+`--pct-syskeys 0`. Because boot 1 stopped there, app data across a restart is still not proven.
+
 ## Binder device names
 
 `fz-waydroid init` loads the kernel module `binder_linux` plainly. It then offers `binder`, `hwbinder` and
@@ -134,7 +140,7 @@ had run first. This also stopped Android on c5 on 2026-12-18 (same lines in its 
 
 `waydroid-container.service` now loads the module before Waydroid does. Waydroid's own driver code was run in the
 emulator on the shipped kernel and c6 root: without that step all three saved names were missing, with it all three
-were devices. **A complete Android start with the fix has not run on the laptop yet.**
+were devices. On the laptop, candidate c7 with this fix started Android in both boots (2026-12-27).
 
 `fz-waydroid lifecycle` also checks those devices first, reports an Android that stops by itself at once with the
 kernel's reason, and stops the session after a failed start.

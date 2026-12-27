@@ -61,6 +61,7 @@ MAX_VALID_MC = 150000
 MAX_ABORT_C = 100.0
 DEFAULT_MINUTES = 10.0
 SAMPLE_SECONDS = 1.0
+PROGRESS_SECONDS = 60.0
 RESULTS = []
 
 
@@ -794,6 +795,13 @@ def cpufreq_cap_phrase(rows):
     return "guard cap: " + ", ".join(fragments)
 
 
+def load_progress(elapsed_s, minutes, now_mc, hottest_mc):
+    """One line for the person at the laptop, on stderr: without it a long load looks like a hang."""
+    print("Load test running: %.0f of %g min, now %.1f C, highest %.1f C. Please leave the laptop alone; "
+          "the power button would end the test." % (elapsed_s / 60.0, float(minutes), now_mc / 1000.0, hottest_mc / 1000.0),
+          file=sys.stderr, flush=True)
+
+
 def run_load(minutes=DEFAULT_MINUTES, abort_c=DEFAULT_ABORT_C, thermal_root=None, cpufreq_root=None,
              workers=None, interval=SAMPLE_SECONDS, results=None):
     """Run the opt-in all-core load and add one `load` result. Returns the recorded details."""
@@ -821,6 +829,7 @@ def run_load(minutes=DEFAULT_MINUTES, abort_c=DEFAULT_ABORT_C, thermal_root=None
     leftover = []
     load_started = time.monotonic()
     deadline = load_started + float(minutes) * 60.0
+    next_progress = load_started
     try:
         stop, procs = start_workers(count)
         while True:
@@ -851,9 +860,13 @@ def run_load(minutes=DEFAULT_MINUTES, abort_c=DEFAULT_ABORT_C, thermal_root=None
             if dead:
                 stopped = "error: worker exited (pid %s)" % ", ".join(str(pid) for pid in dead)
                 break
-            remaining = deadline - time.monotonic()
+            now = time.monotonic()
+            remaining = deadline - now
             if remaining <= 0:
                 break
+            if now >= next_progress:
+                load_progress(now - load_started, minutes, max(zone["temp_mc"] for zone in valid), hottest_mc)
+                next_progress += PROGRESS_SECONDS
             time.sleep(min(interval, remaining))
     except KeyboardInterrupt:
         stopped = "interrupted (Ctrl-C)"
@@ -864,6 +877,8 @@ def run_load(minutes=DEFAULT_MINUTES, abort_c=DEFAULT_ABORT_C, thermal_root=None
     finally:
         leftover = stop_workers(stop, procs)
 
+    if stopped != "completed":
+        stopped += " after %.1f min" % ((time.monotonic() - load_started) / 60.0)
     max_c = None if hottest_mc is None else hottest_mc / 1000.0
     max_zone = "%s %s" % (hottest_zone["zone"], hottest_zone["type"]) if hottest_zone else "none"
     ok = stopped == "completed"
@@ -982,7 +997,14 @@ def main(argv=None):
     return 1 if value == "FAIL" else 0
 
 
+_STOP_SEEN = []
+
+
 def _raise_load_stop(signum, _frame):
+    # only once: a second signal (systemd and the calling wrapper both send one) must not cut off the report
+    if _STOP_SEEN:
+        return
+    _STOP_SEEN.append(signum)
     raise LoadStop("signal %d" % signum)
 
 
