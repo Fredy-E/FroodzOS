@@ -701,13 +701,41 @@ class FirstBootPty(PtyRootCase):
         self.assertEqual(self.f.chpasswd_lines(), [])
 
     def test_second_half_of_the_hands_off_test_skips_the_question(self):
-        accept = str(self.f.persist / "accept")
-        self.assertEqual(root_run(["mkdir", "-p", accept]).returncode, 0)
-        self.assertEqual(root_run(["touch", accept + "/fz-04-all.json"]).returncode, 0)
+        self.write_test_state('{"version": 1, "stage": "boot1-done", "created_epoch": %d}' % (time.time() - 300))
         rc, out, err = self.f.run(["first-boot"])
         self.assertEqual(rc, 0, out + err)
         self.assertNotIn("Choose a password for FroodzOS", out + err)
         self.assertEqual(self.f.shadow_field(), "!")
+
+    def write_test_state(self, text):
+        accept = str(self.f.persist / "accept")
+        self.assertEqual(root_run(["mkdir", "-p", accept]).returncode, 0)
+        local = Path(self.f.cmdline).parent / "state-to-copy.json"
+        local.write_text(text)
+        self.assertEqual(root_run(["cp", str(local), accept + "/fz-04-all.json"]).returncode, 0)
+
+    def test_a_left_over_test_state_does_not_suppress_the_question(self):
+        # laptop, 2026-12-28: the state of the 0.4 test that had ended in the recovery entry was still there
+        now = time.time()
+        for text in ('{"version": 1, "stage": "recovery-pending", "created_epoch": %d}' % now,
+                     '{"version": 1, "stage": "boot2-running", "created_epoch": %d}' % now,
+                     '{"version": 1, "stage": "boot1-done", "created_epoch": %d}' % (now - 7 * 3600),
+                     '{"version": 1, "stage": "boot1-done"}', '[]', ''):
+            with self.subTest(state=text):
+                self.write_test_state(text)
+                p = self.spawn(["first-boot"])
+                c1 = p.read_until(["Password: "])
+                p.send("\n")
+                c2 = p.read_until(["No password set: administrator rights are off"], timeout=10)
+                self.finish_ok(p, [c1, c2], "No password set: administrator rights are off")
+
+    def test_the_test_state_rules_match_fz_04_all(self):
+        base = ROOT / "builder/public-image/rootfs-overlay/usr/local"
+        runner = (base / "bin/fz-04-all").read_text(encoding="utf-8")
+        self.assertRegex(runner, r"(?m)^STATE_VERSION = 1$")
+        self.assertRegex(runner, r"(?m)^MAX_STATE_AGE_S = 6 \* 3600\b")
+        self.assertIn('state.get("stage") != "boot1-done"', runner)
+        self.assertRegex((base / "sbin/fz-password").read_text(encoding="utf-8"), r"(?m)^TEST_STATE_MAX_AGE_S = 6 \* 3600\b")
 
     def test_the_question_comes_before_the_test_services_use_up_the_request(self):
         unit = (ROOT / "builder/public-image/rootfs-overlay/etc/systemd/system/fz-password.service").read_text(encoding="utf-8")
