@@ -220,6 +220,7 @@ class FanAllowList(unittest.TestCase):
                 ec._transfer(bad, 0)
         self.assertEqual(bus.transfers, [])
 
+    @unittest.skipUnless(hasattr(os, "O_CLOEXEC"), "opens a Linux device node")
     def test_i2c_bus_rejects_forbidden_bytes_before_ioctl(self):
         calls = []
         bus = fz.I2CBus(
@@ -237,6 +238,7 @@ class FanAllowList(unittest.TestCase):
         self.assertEqual(calls, [])
 
 
+@unittest.skipUnless(hasattr(os, "O_CLOEXEC"), "opens a Linux device node")
 class FanI2CBus(unittest.TestCase):
     def test_rpm_read_uses_one_rdwr_ioctl_with_write_then_read(self):
         calls = []
