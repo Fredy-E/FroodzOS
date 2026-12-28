@@ -1,6 +1,10 @@
 # The FroodzOS administrator password
 
-FroodzOS 0.5 gives the live user (`live`) an administrator password of the owner's own.
+> **Parked until 0.9** (owner decision, 2026-12-28). Released and test images do not contain this unless they are built with
+> `FZ_OWN_PASSWORD=1`: nothing asks at start, and administrator rights work as in 0.4. On the laptop the question ran for its full
+> 90 seconds but could not be seen; that has to be solved first. The rest of this page describes the parked feature.
+
+With it FroodzOS gives the live user (`live`) an administrator password of the owner's own.
 No program becomes administrator without it. Root itself is locked in the image, the old
 password-free sudo rule is gone, and the root autologin shells on the text consoles are
 replaced by normal login prompts in desktop sessions. The recovery entry keeps its root

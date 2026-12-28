@@ -73,8 +73,9 @@ A row becomes a claim only when the 0.5 candidate's B1, B2 or B3 report says so,
 - Windows VM, DirectX 3D, Vulkan, DXVK/VKD3D, anti-cheat, DRM, MSIX/Store apps, desktop Microsoft
   365 and 32-bit-only programs.
 - Android 32-bit apps, Android video/camera/media, Google Play/GApps.
-- Encryption of the persistent partition. (Own password, firewall and "keep files" only from the own
-  stick are written, as the owner decided on 2026-12-27, and still need their emulator and laptop checks.)
+- Encryption of the persistent partition. (The firewall and "keep files" only from the own
+  stick are built and came up on the laptop; their refusals still need a laptop check.)
+- A password of the user's own: planned for 0.9 (owner, 2026-12-28). Programs can become administrator without a password.
   The internal-disk guard is data safety, not a security boundary.
 
 ## Known limits

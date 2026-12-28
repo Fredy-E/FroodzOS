@@ -58,7 +58,10 @@ feasibility in [UNIVERSAL-COMPATIBILITY.md](UNIVERSAL-COMPATIBILITY.md). It is a
 | A firewall that refuses incoming connections | Another device cannot connect to the laptop; Wi-Fi, printing and Android apps still work |
 | "Keep files" accepts only the user's own enrolled partition | A second drive with the label `FROODZ_PERSIST` is ignored with a clear message; the owner's present stick keeps its files |
 
-The hands-off laptop test may get one narrow exception from the first item, limited to that test. None of the three is built yet. Encryption
+**Change (owner decision, 2026-12-28): the own password goes back to 0.9.** On the laptop the question ran for its 90 seconds without
+being visible. The code stays in the repository and is built in only with `FZ_OWN_PASSWORD=1`; until 0.9 administrator rights work as in
+0.4 (user `live`, no password needed for `sudo`). The firewall and the own-stick rule stay in 0.5. Before it returns, the question must be
+seen and answered on the laptop's own screen. Encryption
 of kept files, the hardened partition contents and all advanced security stay where the decision above puts them.
 
 Until then known weaknesses are stated in the release notes and documents. The privacy, integrity, rights and signing checks
@@ -96,7 +99,7 @@ Rules for these steps:
 ## Versions 0.5 to 1.0 in detail (recommendation, not a promise or a date)
 
 **0.5 Raptor, first beta.** Gate: [BETA-CRITERIA.md](BETA-CRITERIA.md). None of H2 to H7 is required for the beta.
-- The three security items above are required for it.
+- The firewall and "keep files" only from the own stick are required for it. The own password is not (0.9).
 - H1 first, then H2, H3 and H4 as far as they pass. If H1 fails, the beta ships on the present kernel.
 - `fz-wine-probe`: one command installs, starts and checks a fixed list of 15 free Windows programs and writes a result table. The
   research found almost no published results for ARM64 laptops, so the table is useful beyond this project.

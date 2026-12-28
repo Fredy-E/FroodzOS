@@ -130,7 +130,10 @@ sudo grep -q "fz-term-record.bash" "$BR" || printf '%s
 
 sudo ln -sf ../fz-backlight-max.service "$BASE/merged/etc/systemd/system/multi-user.target.wants/fz-backlight-max.service"
 sudo ln -sf ../fz-stick-autorun.service "$BASE/merged/etc/systemd/system/multi-user.target.wants/fz-stick-autorun.service"
-# own password: the shared password and the password-free rule of older images are taken out; the build stops if either is still there
+# own password: parked until 0.9 (owner decision 2026-12-28: on the laptop the question was not visible).  FZ_OWN_PASSWORD=1 builds it in.
+# Without it the image keeps the 0.4 behaviour: user live with the documented password and password-free sudo.
+if [ "${FZ_OWN_PASSWORD:-0}" = 1 ]; then
+# the shared password and the password-free rule of older images are taken out; the build stops if either is still there
 for u in fz-password-apply fz-password; do sudo ln -sf ../$u.service "$BASE/merged/etc/systemd/system/multi-user.target.wants/$u.service"; done
 sudo rm -f "$BASE/merged/etc/sudoers.d/live" "$BASE/merged/etc/shadow-"
 sudo sed -i 's/^live:[^:]*:/live:!:/' "$BASE/merged/etc/shadow"
@@ -139,6 +142,14 @@ sudo sed -i 's/^live:[^:]*:/live:!:/' "$BASE/merged/etc/shadow"
 sudo grep -rhE '^[^#]*NOPASSWD:[[:space:]]*ALL' "$BASE/merged/etc/sudoers" "$BASE/merged/etc/sudoers.d" && { echo "a password-free sudo rule is still in the image"; exit 7; }
 sudo visudo -cf "$BASE/merged/etc/sudoers.d/froodzos-live" || exit 7
 echo "own password: live is locked, no password-free sudo"
+else
+sudo rm -f "$BASE/merged/etc/sudoers.d/froodzos-live" "$BASE/merged/etc/shadow-"
+for u in fz-password-apply fz-password; do sudo rm -f "$BASE/merged/etc/systemd/system/multi-user.target.wants/$u.service"; done
+[ "$(sudo awk -F: '$2 !~ /^[!*]/ { print $1 }' "$BASE/merged/etc/shadow")" = live ] || { echo "an account other than live has a password, or live has none"; exit 7; }
+sudo grep -qE '^live[[:space:]].*NOPASSWD:[[:space:]]*ALL' "$BASE/merged/etc/sudoers.d/live" || { echo "live has no administrator rights"; exit 7; }
+sudo visudo -cf "$BASE/merged/etc/sudoers.d/live" || exit 7
+echo "own password: parked, administrator rights as in 0.4"
+fi
 sudo ln -sf ../fz-firewall.service "$BASE/merged/etc/systemd/system/multi-user.target.wants/fz-firewall.service"
 sudo ln -sf ../fz-persist.service "$BASE/merged/etc/systemd/system/multi-user.target.wants/fz-persist.service"
 sudo ln -sf ../fz-app-restore.service "$BASE/merged/etc/systemd/system/multi-user.target.wants/fz-app-restore.service"

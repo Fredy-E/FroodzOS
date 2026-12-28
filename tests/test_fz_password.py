@@ -749,6 +749,16 @@ class FirstBootPty(PtyRootCase):
                      "etc/sudoers.d/froodzos-live) mode=440"):
             self.assertIn(part, text)
 
+    def test_the_own_password_is_parked_unless_the_build_asks_for_it(self):
+        text = (ROOT / "builder/public-image/build-root.sh").read_text(encoding="utf-8")
+        start = text.index('if [ "${FZ_OWN_PASSWORD:-0}" = 1 ]; then')
+        own, parked = text[start:text.index("\nfi\n", start)].split("\nelse\n")
+        self.assertIn("multi-user.target.wants/$u.service", own)
+        self.assertNotIn("ln -sf", parked)   # neither service is enabled
+        self.assertIn('rm -f "$BASE/merged/etc/sudoers.d/froodzos-live"', parked)
+        self.assertIn("an account other than live has a password", parked)
+        self.assertEqual(text.count("fz-password-apply fz-password; do sudo ln"), 1)
+
     def test_no_password_or_hash_in_output_journal_arguments_or_world_readable_files(self):
         secret = "Fz-Fake-Scan-789"
         p = self.spawn(["first-boot"])
