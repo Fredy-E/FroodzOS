@@ -9,6 +9,9 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- First start of a 0.5 test image (d2) on the laptop: desktop, saved Wi-Fi, "keep files" from the stick, firewall and sound setup came up. The
+  password question did not: the left-over state of an earlier hands-off test counted as a running one. Now only a test that really waits for
+  its second half skips the question. The question itself has not been seen on the laptop yet.
 - The password question now has the screen to itself: start-up messages scrolled over it. They are held back while it waits and still go to the
   journal; a slow answer is no longer cut off after two minutes. Seen in the emulator only.
 - Emulator tests: a start with a screen and a keyboard that types at the password question and takes pictures (`qemu-desktop.py`); the check
@@ -20,11 +23,11 @@ Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a Git
 - Owner decision: the user's own password, a firewall and "keep files" accepting only the enrolled partition move from 0.9 to before the first
   beta. Not built yet.
 - Before the desktop starts FroodzOS now asks you to choose your own password; administrator actions need it, and without one they are
-  off for that session. The shared password and password-free `sudo` are gone from the image (`docs/PASSWORD.md`). Not yet in the image.
+  off for that session. The shared password and password-free `sudo` are gone from the image (`docs/PASSWORD.md`).
 - Firewall: other devices on the network can no longer open connections to the laptop, except ping, printer discovery and what Wi-Fi and
-  Android need; everything outgoing works as before (`docs/FIREWALL.md`). Tested between virtual networks; not yet in the image.
+  Android need; everything outgoing works as before (`docs/FIREWALL.md`). Tested between virtual networks; loads on the laptop.
 - "Keep files" uses only a `FROODZ_PERSIST` partition on the same disk the system started from; the same label on any other drive is ignored.
-  The partition is still not encrypted. Unit-tested; not yet tried in the emulator or on the laptop.
+  The partition is still not encrypted. The stick's own partition is accepted on the laptop; a second drive was only unit-tested.
 - Tests: the progress bar test read the terminal only once and could fail on a busy machine; it now reads until the end has arrived.
 - The hands-off laptop test shows a moving progress bar, in a window on the desktop and on the bottom line of the text screens (#95). Not yet
   seen on the laptop's own screens.
