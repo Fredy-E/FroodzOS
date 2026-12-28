@@ -1,0 +1,516 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-wine-probe: install, start and check a fixed list of free Windows programs through fz-wine-run.
+
+Usage: fz-wine-probe --dir DIR [--only id,...] [--out DIR] [--allow-unpinned]
+       fz-wine-probe --list
+       fz-wine-probe --compare OLD.json NEW.json
+
+It uses only installers already present in DIR; it never downloads anything. Each program runs in the sandbox and
+prefix made by fz-wine-run, with a time limit, and one that hangs or crashes does not stop the rest. Results go to
+results.json and results.tsv in --out (default: the current directory). A missing installer is SKIP; a wrong sha256
+is FAIL and is not started; a "-" sha256 is reported as "hash not pinned" and skipped unless --allow-unpinned is
+given. Statuses: SKIP, FAIL, INSTALLED, STARTED, STAYED OPEN, ANSWERED. INSTALLED means the installer succeeded and the
+program file exists. STARTED means the program was launched but no proof was seen; it never claims that it works.
+STAYED OPEN means it was still running after the check time without a Wine display error; nobody looked at the window,
+and an error message on the screen counts the same. ANSWERED means its own version output matched. --compare lists what became worse and exits 1 if anything did. Never runs as root.
+"""
+import argparse
+import glob
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+COLUMNS = ("id", "name", "arch", "version", "filename", "url", "licence", "sha256",
+           "install_args", "start", "check")
+INSTALL_OK = {0, 3010, 1641, 194, 105}
+STATUS_RANK = {"SKIP": 0, "FAIL": 1, "INSTALLED": 2, "STARTED": 3, "STAYED OPEN": 4, "ANSWERED": 4}
+ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+DEFAULT_TABLE = os.path.normpath(os.path.join(
+    os.path.dirname(os.path.realpath(__file__)), "..", "..", "share", "fz-wine-probe", "programs.tsv"))
+
+
+def die(code, msg):
+    sys.stderr.write("fz-wine-probe: %s\n" % msg)
+    sys.exit(code)
+
+
+def env_seconds(name, default):
+    value = os.environ.get(name, "")
+    try:
+        return max(0.1, float(value)) if value else float(default)
+    except ValueError:
+        return float(default)
+
+
+def table_path():
+    return os.environ.get("FZ_WINE_PROBE_TABLE") or DEFAULT_TABLE
+
+
+def parse_check(text):
+    """("window", [], seconds) or ("version", args, expected substring)."""
+    if text.startswith("window:"):
+        try:
+            seconds = int(text.split(":", 1)[1])
+        except ValueError:
+            raise ValueError("bad window check %r" % text)
+        if seconds < 1:
+            raise ValueError("bad window check %r" % text)
+        return "window", [], seconds
+    if text.startswith("version:"):
+        rest = text.split(":", 1)[1]
+        if ":" not in rest:
+            raise ValueError("bad version check %r" % text)
+        arg_text, expected = rest.split(":", 1)
+        if not expected:
+            raise ValueError("bad version check %r" % text)
+        args = [] if arg_text in ("", "-") else shlex.split(arg_text)
+        return "version", args, expected
+    raise ValueError("unknown check %r" % text)
+
+
+def load_programs(path=None):
+    """Read and validate the tab-separated program table; returns a list of dicts with raw string fields."""
+    path = path or table_path()
+    programs = []
+    seen = set()
+    with open(path, "r", encoding="utf-8", newline="") as fh:
+        for number, raw in enumerate(fh, 1):
+            line = raw.rstrip("\n").rstrip("\r")
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            fields = line.split("\t")
+            if len(fields) != len(COLUMNS):
+                raise ValueError("%s:%d: expected %d columns, got %d" % (path, number, len(COLUMNS), len(fields)))
+            row = {key: value.strip() for key, value in zip(COLUMNS, fields)}
+            if not ID_RE.match(row["id"]):
+                raise ValueError("%s:%d: bad id %r" % (path, number, row["id"]))
+            if row["id"] in seen:
+                raise ValueError("%s:%d: duplicate id %s" % (path, number, row["id"]))
+            seen.add(row["id"])
+            for key in ("name", "arch", "version", "filename", "url", "licence", "install_args", "start"):
+                if not row[key]:
+                    raise ValueError("%s:%d: %s is empty" % (path, number, key))
+            if not row["url"].startswith("https://"):
+                raise ValueError("%s:%d: URL is not https" % (path, number))
+            if row["sha256"] != "-" and not HEX64_RE.match(row["sha256"].lower()):
+                raise ValueError("%s:%d: sha256 must be 64 hex digits or -" % (path, number))
+            parse_check(row["check"])
+            programs.append(row)
+    if not programs:
+        raise ValueError("%s: no programs" % path)
+    return programs
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def run_limited(argv, logpath, timeout, env=None):
+    """Run argv in its own process group with output appended to logpath; (exit_code, timed_out).
+    On timeout the whole group is killed so a hanging program or sandbox cannot hold the probe."""
+    os.makedirs(os.path.dirname(logpath), exist_ok=True)
+    with open(logpath, "ab") as lg:
+        try:
+            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=lg, stderr=subprocess.STDOUT,
+                                    start_new_session=True, env=env)
+        except OSError as exc:
+            lg.write(("fz-wine-probe: cannot run %s: %s\n" % (argv[0], exc)).encode("utf-8", "replace"))
+            return 127, False
+        try:
+            return proc.wait(timeout=timeout), False
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (OSError, AttributeError):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            return 124, True
+
+
+def runs_path(home):
+    return os.path.join(home, ".local", "state", "fz-wine", "runs.jsonl")
+
+
+def line_count(path):
+    try:
+        with open(path, "rb") as fh:
+            return sum(1 for _ in fh)
+    except OSError:
+        return 0
+
+
+def new_run_records(path, before):
+    records = []
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return records
+    for line in lines[before:]:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict):
+            records.append(rec)
+    return records
+
+
+def pick_record(records, file_path):
+    target = os.path.realpath(file_path)
+    for rec in reversed(records):
+        name = rec.get("file")
+        if isinstance(name, str):
+            try:
+                if os.path.realpath(name) == target or os.path.abspath(name) == os.path.abspath(file_path):
+                    return rec
+            except OSError:
+                pass
+    return records[-1] if records else None
+
+
+def record_log(rec, captured):
+    if isinstance(rec, dict) and isinstance(rec.get("log"), str) and os.path.isfile(rec["log"]):
+        return rec["log"]
+    return captured
+
+
+def read_text(path, limit=512 * 1024):
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(limit).decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def dry_run_prefix(wine_run, installer, out_dir, pid):
+    logpath = os.path.join(out_dir, "logs", pid + "-dry.log")
+    code, timed = run_limited([wine_run, "--dry-run", "--no-gui", installer], logpath,
+                              env_seconds("FZ_WINE_PROBE_DRY_TIMEOUT", 60))
+    if timed:
+        return None, "fz-wine-run --dry-run timed out", 124
+    if code != 0:
+        return None, "fz-wine-run --dry-run exited %d" % code, code
+    for line in read_text(logpath).splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        prefix = data.get("prefix") if isinstance(data, dict) else None
+        if isinstance(prefix, str) and prefix:
+            return prefix, "", 0
+    return None, "could not read prefix from fz-wine-run --dry-run", code
+
+
+def resolve_program(prefix, windows_path):
+    """Map C:\\... (or a wildcard in a component) to an existing file under the prefix's drive_c."""
+    text = windows_path.strip()
+    if re.match(r"^[A-Za-z]:[\\/]", text):
+        text = text[2:]
+    parts = [part for part in re.split(r"[\\/]+", text) if part]
+    if not parts or any(part in (".", "..") or "\0" in part for part in parts):
+        return None
+    base = os.path.join(prefix, "drive_c", *parts)
+    if any(ch in base for ch in "*?["):
+        matches = sorted(glob.glob(base))
+    else:
+        matches = [base]
+    for match in matches:
+        if os.path.isfile(match):
+            return match
+    return None
+
+
+def wine_slug(path):
+    base = os.path.splitext(os.path.basename(path))[0].lower()
+    return re.sub(r"[^a-z0-9._-]", "-", base)[:24].strip("-") or "app"
+
+
+def newest_log(home, compared_path, since):
+    """A just-written fz-wine-run log for compared_path, for a run killed before it wrote runs.jsonl."""
+    logdir = os.path.join(home, ".local", "state", "fz-wine", "logs")
+    pattern = os.path.join(logdir, "*-%s.log" % wine_slug(compared_path))
+    candidates = []
+    for path in glob.glob(pattern):
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if st.st_mtime >= since - 2:
+            candidates.append((st.st_mtime, path))
+    return max(candidates)[1] if candidates else ""
+
+
+def process_program(program, installer_dir, out_dir, allow_unpinned, wine_run):
+    started = time.monotonic()
+    pid = program["id"]
+    installer = os.path.abspath(os.path.join(installer_dir, program["filename"]))
+    out_dir = os.path.abspath(out_dir)
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+
+    def result(status, detail, exit_code=None, log=""):
+        return {
+            "id": pid, "name": program["name"], "arch": program["arch"], "version": program["version"],
+            "status": status, "seconds": round(time.monotonic() - started, 2),
+            "exit_code": exit_code, "log": log or "", "detail": detail,
+            "installer": program["filename"], "url": program["url"], "licence": program["licence"],
+        }
+
+    if not os.path.isfile(installer):
+        return result("SKIP", "installer not found: %s" % program["filename"])
+    expected = program["sha256"].lower()
+    if expected == "-":
+        if not allow_unpinned:
+            return result("SKIP", "hash not pinned; not started (use --allow-unpinned)")
+        note = "; hash not pinned (allowed by --allow-unpinned)"
+    else:
+        try:
+            actual = sha256_file(installer)
+        except OSError as exc:
+            return result("FAIL", "cannot read installer: %s" % exc)
+        if actual != expected:
+            return result("FAIL", "sha256 mismatch: got %s, expected %s; not started" % (actual, expected))
+        note = ""
+
+    prefix, why, dry_code = dry_run_prefix(wine_run, installer, out_dir, pid)
+    if not prefix:
+        return result("FAIL", why, dry_code)
+
+    try:
+        install_args = [] if program["install_args"] in ("", "-") else shlex.split(program["install_args"])
+    except ValueError as exc:
+        return result("FAIL", "bad install arguments: %s" % exc)
+
+    rf = runs_path(home)
+    install_log = os.path.join(out_dir, "logs", pid + "-install.log")
+    install_timeout = env_seconds("FZ_WINE_PROBE_INSTALL_TIMEOUT", 900)
+    before = line_count(rf)
+    phase_started = time.time()
+    argv = [wine_run, "--confirm", "--yes", "--no-gui", "--no-menu", "--no-network", installer] + install_args
+    code, timed = run_limited(argv, install_log, install_timeout)
+    rec = pick_record(new_run_records(rf, before), installer)
+    log_used = record_log(rec, install_log)
+    if rec is None:
+        log_used = newest_log(home, installer, phase_started) or log_used
+    if timed:
+        return result("FAIL", "install timed out after %g s%s" % (install_timeout, note), 124, log_used)
+    if code not in INSTALL_OK:
+        return result("FAIL", "installer exited %d%s" % (code, note), code, log_used)
+
+    exe = resolve_program(prefix, program["start"])
+    if not exe:
+        return result("FAIL", "installed program not found: %s%s" % (program["start"], note), code, log_used)
+    try:
+        kind, check_args, extra = parse_check(program["check"])
+    except ValueError as exc:
+        return result("FAIL", str(exc) + note, code, log_used)
+
+    run_log = os.path.join(out_dir, "logs", pid + "-run.log")
+    before = line_count(rf)
+    if kind == "version":
+        check_timeout = env_seconds("FZ_WINE_PROBE_CHECK_TIMEOUT", 120)
+        phase_started = time.time()
+        run_code, run_timed = run_limited(
+            [wine_run, "--no-gui", "--no-menu", "--no-network", exe] + check_args, run_log, check_timeout)
+        rec = pick_record(new_run_records(rf, before), exe)
+        run_used = record_log(rec, run_log)
+        if rec is None:
+            run_used = newest_log(home, exe, phase_started) or run_used
+        if run_timed:
+            return result("FAIL", "version check timed out after %g s%s" % (check_timeout, note), 124, run_used)
+        if run_code != 0:
+            return result("FAIL", "program exited %d during version check%s" % (run_code, note), run_code, run_used)
+        output = read_text(run_used) + "\n" + read_text(run_log)
+        if extra in output:
+            return result("ANSWERED", "own version output contains %r; exit 0%s" % (extra, note), run_code, run_used)
+        return result("STARTED", "started and exited 0, but own version output did not contain %r%s"
+                      % (extra, note), run_code, run_used)
+
+    if kind == "window":
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            return result("INSTALLED", "installed; no DISPLAY or WAYLAND_DISPLAY, window not checked%s" % note,
+                          code, log_used)
+        seconds = extra
+        phase_started = time.time()
+        run_code, run_timed = run_limited([wine_run, "--no-gui", "--no-menu", "--no-network", exe], run_log, seconds)
+        rec = pick_record(new_run_records(rf, before), exe)
+        run_used = record_log(rec, run_log)
+        if rec is None:
+            run_used = newest_log(home, exe, phase_started) or run_used
+        if run_timed:
+            text = read_text(run_used) + "\n" + read_text(run_log)
+            if "nodrv_CreateWindow" in text:
+                return result("FAIL", "no window: Wine found no usable display%s" % note, 124, run_used)
+            return result("STAYED OPEN", "stayed open %d s without a Wine display error (stopped by probe)%s"
+                          % (seconds, note), 124, run_used)
+        if run_code != 0:
+            return result("FAIL", "program exited %d before the window check finished%s" % (run_code, note),
+                          run_code, run_used)
+        return result("STARTED", "started and exited 0 before %d s; it did not stay open%s" % (seconds, note),
+                      run_code, run_used)
+    return result("FAIL", "unknown check%s" % note, code, log_used)
+
+
+def write_results(out_dir, results, directory):
+    payload = {
+        "tool": "fz-wine-probe",
+        "generated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "dir": directory,
+        "results": results,
+    }
+    with open(os.path.join(out_dir, "results.json"), "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(payload, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
+    columns = ("id", "name", "arch", "version", "status", "seconds", "exit_code", "log", "detail")
+    with open(os.path.join(out_dir, "results.tsv"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("\t".join(columns) + "\n")
+        for res in results:
+            def clean(value):
+                return str(value).replace("\t", " ").replace("\r", " ").replace("\n", " ")
+
+            fh.write("\t".join([
+                clean(res["id"]), clean(res["name"]), clean(res["arch"]), clean(res["version"]),
+                clean(res["status"]), "%.2f" % res["seconds"],
+                "" if res["exit_code"] is None else clean(res["exit_code"]),
+                clean(res["log"]), clean(res["detail"]),
+            ]) + "\n")
+
+
+def print_list(programs):
+    print("id\tname\tarch\tversion\tsha256\tlicence\tfilename")
+    for p in programs:
+        sha_state = "pinned" if p["sha256"] != "-" else "hash not pinned"
+        print("\t".join([p["id"], p["name"], p["arch"], p["version"], sha_state, p["licence"], p["filename"]]))
+
+
+def load_results_file(path):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        die(5, "cannot read results %s: %s" % (path, exc))
+    if isinstance(data, dict):
+        data = data.get("results")
+    if not isinstance(data, list):
+        die(5, "%s has no results list" % path)
+    found = {}
+    for item in data:
+        if isinstance(item, dict) and isinstance(item.get("id"), str):
+            found[item["id"]] = item
+    return found
+
+
+def compare_files(old_path, new_path):
+    old = load_results_file(old_path)
+    new = load_results_file(new_path)
+    worse = better = same = 0
+    for pid in sorted(set(old) | set(new)):
+        if pid not in new:
+            worse += 1
+            print("WORSE %s: %s -> missing" % (pid, old[pid].get("status", "?")))
+            continue
+        if pid not in old:
+            print("ADDED %s: %s" % (pid, new[pid].get("status", "?")))
+            continue
+        old_status = str(old[pid].get("status", "")).upper()
+        new_status = str(new[pid].get("status", "")).upper()
+        old_rank = STATUS_RANK.get(old_status, -1)
+        new_rank = STATUS_RANK.get(new_status, -1)
+        if new_rank < old_rank:
+            worse += 1
+            print("WORSE %s: %s -> %s" % (pid, old_status, new_status))
+        elif new_rank > old_rank:
+            better += 1
+            print("BETTER %s: %s -> %s" % (pid, old_status, new_status))
+        else:
+            same += 1
+    print("fz-wine-probe: compare: %d worse, %d better, %d same" % (worse, better, same))
+    return 1 if worse else 0
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(
+        prog="fz-wine-probe",
+        description="Install, start and check cached Windows programs through fz-wine-run; never downloads.")
+    parser.add_argument("--dir", dest="directory", help="folder holding the cached installer files")
+    parser.add_argument("--only", default="", help="comma-separated program ids from programs.tsv")
+    parser.add_argument("--list", action="store_true", help="list the program table and exit")
+    parser.add_argument("--out", default=".", help="folder for results.json, results.tsv and logs (default: .)")
+    parser.add_argument("--allow-unpinned", action="store_true", help="run installers whose sha256 is not pinned")
+    parser.add_argument("--compare", nargs=2, metavar=("OLD", "NEW"), help="compare two results.json files")
+    args = parser.parse_args(argv)
+
+    if getattr(os, "geteuid", lambda: 1)() == 0:
+        die(4, "refusing to run Windows programs as root")
+    try:
+        programs = load_programs()
+    except (OSError, ValueError) as exc:
+        die(5, "cannot read program table: %s" % exc)
+    if args.list:
+        print_list(programs)
+        return 0
+    if args.compare:
+        return compare_files(args.compare[0], args.compare[1])
+    if not args.directory:
+        die(2, "--dir DIR is required (or use --list / --compare)")
+    directory = os.path.abspath(args.directory)
+    if not os.path.isdir(directory):
+        die(2, "not a directory: %s" % args.directory)
+    if args.only:
+        wanted = []
+        for item in args.only.split(","):
+            item = item.strip()
+            if item and item not in wanted:
+                wanted.append(item)
+        known = {p["id"] for p in programs}
+        unknown = [item for item in wanted if item not in known]
+        if unknown:
+            die(2, "unknown program id(s): %s" % ", ".join(unknown))
+        if not wanted:
+            die(2, "--only needs at least one id")
+        selected = set(wanted)
+        programs = [p for p in programs if p["id"] in selected]
+    wine_run = shutil.which("fz-wine-run") or "/usr/local/bin/fz-wine-run"
+    if not (os.path.isfile(wine_run) and os.access(wine_run, os.X_OK)):
+        die(5, "fz-wine-run not found; put it in PATH")
+    out_dir = os.path.abspath(args.out)
+    try:
+        os.makedirs(os.path.join(out_dir, "logs"), mode=0o700, exist_ok=True)
+    except OSError as exc:
+        die(5, "cannot create output folder %s: %s" % (out_dir, exc))
+
+    results = []
+    for program in programs:
+        res = process_program(program, directory, out_dir, args.allow_unpinned, wine_run)
+        results.append(res)
+        print("[%s] %s (%s): %s; %.2f s; exit %s; log %s"
+              % (res["status"], res["id"], res["name"], res["detail"], res["seconds"],
+                 res["exit_code"] if res["exit_code"] is not None else "-", res["log"] or "-"), flush=True)
+    write_results(out_dir, results, directory)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
