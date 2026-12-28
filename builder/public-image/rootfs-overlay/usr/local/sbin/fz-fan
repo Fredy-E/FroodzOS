@@ -1,0 +1,673 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-fan: read-only fan status and one bounded fan test for the Lenovo 83N3."""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import errno
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+
+EC_ADDRESS = 0x76
+I2C_RDWR = 0x0707
+I2C_M_RD = 0x0001
+EC_OF_PATH = "/geniqup@bc0000/i2c@b94000"
+DT_MODEL = "Lenovo IdeaPad Slim 3 15Q8X10"
+DMI_PRODUCT = "83N3"
+DMI_VENDOR = "LENOVO"
+PWM_MIN = 75
+PWM_MAX = 160
+PWM_DEFAULT = 128
+SECONDS_MIN = 10
+SECONDS_MAX = 120
+SECONDS_DEFAULT = 60
+REFUSE_TEMP_MC = 70000
+ABORT_TEMP_MC = 78000
+ZERO_RPM_SECONDS = 10
+MIN_TEMP_MC = -40000
+MAX_TEMP_MC = 150000
+GIVE_BACK_ATTEMPTS = 3
+DEFAULT_RESULT = "/run/froodzos/fz-fan-test.json"
+RPM_REQUEST = b"\x22\x01"
+GIVE_BACK = b"\x30\x01\x04\x00\x00\x00\x00"
+
+
+class Refusal(RuntimeError):
+    pass
+
+
+def checked_write(payload):
+    data = bytes(payload)
+    if data == RPM_REQUEST:
+        return data
+    if data == GIVE_BACK:
+        return data
+    if (len(data) == 7 and data[:6] == b"\x30\x01\x04\x07\x00\x00"
+            and PWM_MIN <= data[6] <= PWM_MAX):
+        return data
+    raise ValueError("EC write refused by allow-list: %s" % data.hex(" "))
+
+
+def pwm_command(pwm):
+    if type(pwm) is not int or not PWM_MIN <= pwm <= PWM_MAX:
+        raise ValueError("PWM must be an integer from %d to %d"
+                         % (PWM_MIN, PWM_MAX))
+    return bytes([0x30, 0x01, 0x04, 0x07, 0x00, 0x00, pwm])
+
+
+class _I2CMessage(ctypes.Structure):
+    _fields_ = [("addr", ctypes.c_uint16), ("flags", ctypes.c_uint16),
+                ("length", ctypes.c_uint16), ("buf", ctypes.c_void_p)]
+
+
+class _I2CRdwr(ctypes.Structure):
+    _fields_ = [("msgs", ctypes.POINTER(_I2CMessage)),
+                ("count", ctypes.c_uint32)]
+
+
+class I2CBus:
+    def __init__(self, path, open_fn=os.open, ioctl_fn=None,
+                 close_fn=os.close, sleep=time.sleep):
+        self.path = path
+        self._close_fn = close_fn
+        self._sleep = sleep
+        self.fd = open_fn(path, os.O_RDWR | os.O_CLOEXEC)
+        if ioctl_fn is None:
+            libc = ctypes.CDLL(None, use_errno=True)
+            libc.ioctl.argtypes = [ctypes.c_int, ctypes.c_ulong,
+                                   ctypes.c_void_p]
+            libc.ioctl.restype = ctypes.c_int
+            self._ioctl = lambda fd, request, pointer: libc.ioctl(
+                fd, request, pointer)
+        else:
+            self._ioctl = ioctl_fn
+
+    def transfer(self, payload, read_length=0):
+        data = checked_write(payload)
+        if not isinstance(read_length, int) or not 0 <= read_length <= 64:
+            raise ValueError("invalid I2C read length")
+        write_buffer = ctypes.create_string_buffer(data, len(data))
+        read_buffer = ctypes.create_string_buffer(max(read_length, 1))
+        count = 2 if read_length else 1
+        messages = (_I2CMessage * count)()
+        messages[0] = _I2CMessage(EC_ADDRESS, 0, len(data),
+                                  ctypes.addressof(write_buffer))
+        if read_length:
+            messages[1] = _I2CMessage(EC_ADDRESS, I2C_M_RD, read_length,
+                                      ctypes.addressof(read_buffer))
+        request = _I2CRdwr(messages, count)
+        last_error = errno.EIO
+        for attempt in range(5):
+            result = self._ioctl(self.fd, I2C_RDWR, ctypes.byref(request))
+            if result == count:
+                return read_buffer.raw[:read_length]
+            last_error = ctypes.get_errno() or errno.EIO
+            if last_error not in (errno.ENXIO, errno.EREMOTEIO):
+                break
+            if attempt < 4:
+                self._sleep(0.02)
+        raise OSError(last_error, "I2C_RDWR failed on %s" % self.path)
+
+    def close(self):
+        self._close_fn(self.fd)
+
+
+class EC:
+    def __init__(self, bus):
+        self.bus = bus
+
+    def _transfer(self, payload, read_length=0):
+        return self.bus.transfer(checked_write(payload), read_length)
+
+    def read_rpm(self):
+        response = self._transfer(RPM_REQUEST, 3)
+        if not isinstance(response, (bytes, bytearray)) or len(response) != 3:
+            raise RuntimeError("fan RPM reply has the wrong length")
+        if response[0] != 2:
+            raise RuntimeError("fan RPM reply tag is %d, expected 2"
+                               % response[0])
+        rpm = int.from_bytes(response[1:3], "little")
+        if rpm > 20000:
+            raise RuntimeError("fan RPM reply is implausible: %d" % rpm)
+        return rpm
+
+    def set_pwm(self, pwm):
+        self._transfer(pwm_command(pwm), 0)
+
+    def give_back(self):
+        self._transfer(GIVE_BACK, 0)
+
+
+@dataclass(frozen=True)
+class TempZone:
+    name: str
+    zone_type: str
+    temp_mc: int
+
+
+def read_text_stripped(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as stream:
+            return stream.read().strip()
+    except OSError:
+        return None
+
+
+def identity_check(sys_root, dt_root):
+    sources = 0
+    try:
+        with open(os.path.join(dt_root, "model"), "rb") as stream:
+            dt_model = (stream.read().rstrip(b"\x00")
+                        .decode("utf-8", "replace").strip())
+    except OSError:
+        dt_model = None
+    if dt_model is not None:
+        sources += 1
+        if dt_model != DT_MODEL:
+            raise Refusal("device-tree model %r is not %r"
+                          % (dt_model, DT_MODEL))
+    product = read_text_stripped(
+        os.path.join(sys_root, "class/dmi/id/product_name"))
+    if product is not None:
+        sources += 1
+        if product != DMI_PRODUCT:
+            raise Refusal("DMI product %r is not %r" % (product, DMI_PRODUCT))
+    vendor = read_text_stripped(
+        os.path.join(sys_root, "class/dmi/id/sys_vendor"))
+    if vendor is not None and vendor.upper() != DMI_VENDOR:
+        raise Refusal("DMI vendor %r is not %r" % (vendor, DMI_VENDOR))
+    if sources == 0:
+        raise Refusal("cannot confirm the laptop model: no device-tree model "
+                      "or DMI product")
+    return dt_model, product
+
+
+def find_ec_bus(sys_root):
+    base = os.path.join(sys_root, "bus/i2c/devices")
+    try:
+        names = sorted(os.listdir(base))
+    except OSError as exc:
+        raise Refusal("cannot list I2C buses in %s: %s" % (base, exc))
+    matches = []
+    for name in names:
+        if not name.startswith("i2c-") or not name[4:].isdigit():
+            continue
+        of_node = os.path.join(base, name, "of_node")
+        if not os.path.lexists(of_node):
+            continue
+        real = os.path.realpath(of_node).replace("\\", "/")
+        if real.endswith(EC_OF_PATH):
+            matches.append(name[4:])
+    if not matches:
+        raise Refusal("no I2C bus has the EC controller path %s" % EC_OF_PATH)
+    if len(matches) > 1:
+        raise Refusal("several I2C buses match the EC controller: %s"
+                      % ", ".join(matches))
+    number = matches[0]
+    driver_path = os.path.join(base, "%s-0076" % number, "driver")
+    if os.path.lexists(driver_path):
+        raise Refusal("a kernel driver owns the EC at address 0x76; refusing")
+    return int(number), "/dev/i2c-%s" % number
+
+
+def read_temperature_zones(sys_root):
+    base = os.path.join(sys_root, "class/thermal")
+    try:
+        names = sorted(os.listdir(base))
+    except OSError as exc:
+        raise Refusal("cannot list thermal zones in %s: %s" % (base, exc))
+    zones = []
+    for name in names:
+        if not name.startswith("thermal_zone") or not name[12:].isdigit():
+            continue
+        directory = os.path.join(base, name)
+        zone_type = read_text_stripped(os.path.join(directory, "type"))
+        raw = read_text_stripped(os.path.join(directory, "temp"))
+        if zone_type is None or raw is None:
+            continue
+        try:
+            temp_mc = int(raw)
+        except ValueError:
+            continue
+        if temp_mc <= MIN_TEMP_MC or temp_mc >= MAX_TEMP_MC:
+            continue
+        zones.append(TempZone(name, zone_type, temp_mc))
+    return zones
+
+
+def hottest_zone(sys_root):
+    zones = read_temperature_zones(sys_root)
+    if not zones:
+        raise Refusal("no readable thermal zone")
+    return max(zones, key=lambda zone: zone.temp_mc)
+
+
+def check_thermal_guard(systemctl=None, runner=subprocess.run):
+    command = systemctl or shutil.which("systemctl") or "/usr/bin/systemctl"
+    try:
+        result = runner([command, "is-active", "fz-thermal-guard"],
+                        capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, "cannot query fz-thermal-guard: %s" % exc
+    state = (result.stdout or "").strip()
+    if result.returncode == 0 and state == "active":
+        return True, state
+    return False, "fz-thermal-guard is not active (state %r)" % (
+        state or result.returncode)
+
+
+class FanTool:
+    def __init__(self, sys_root="/sys",
+                 dt_root="/sys/firmware/devicetree/base",
+                 dev_dir="/dev", ec=None, open_fn=os.open, ioctl_fn=None,
+                 close_fn=os.close, guard_checker=None, euid=None,
+                 clock=time.monotonic, sleep=time.sleep,
+                 result_path=DEFAULT_RESULT, out=None, err=None):
+        self.sys_root = sys_root
+        self.dt_root = dt_root
+        self.dev_dir = dev_dir
+        self._ec_override = ec
+        self._open_fn = open_fn
+        self._ioctl_fn = ioctl_fn
+        self._close_fn = close_fn
+        self._guard_checker = guard_checker
+        self._euid = euid
+        self.clock = clock
+        self.sleep = sleep
+        self.result_path = result_path
+        self.out = out or sys.stdout
+        self.err = err or sys.stderr
+        self.bus_number = None
+        self.dev_path = None
+        self._bus = None
+        self._ec = None
+
+    def euid(self):
+        if self._euid is not None:
+            return self._euid() if callable(self._euid) else self._euid
+        if hasattr(os, "geteuid"):
+            return os.geteuid()
+        return None
+
+    def resolve_ec(self):
+        identity_check(self.sys_root, self.dt_root)
+        number, _ = find_ec_bus(self.sys_root)
+        self.bus_number = number
+        self.dev_path = os.path.join(self.dev_dir, "i2c-%d" % number)
+        if self._ec_override is not None:
+            return self._ec_override
+        if self._ec is None:
+            self._bus = I2CBus(self.dev_path, open_fn=self._open_fn,
+                               ioctl_fn=self._ioctl_fn,
+                               close_fn=self._close_fn, sleep=self.sleep)
+            self._ec = EC(self._bus)
+        return self._ec
+
+    def close(self):
+        bus = self._bus
+        self._bus = None
+        self._ec = None
+        if bus is not None:
+            try:
+                bus.close()
+            except OSError:
+                pass
+
+    def guard_status(self):
+        if self._guard_checker is not None:
+            result = self._guard_checker()
+            if isinstance(result, tuple):
+                return bool(result[0]), str(result[1])
+            return bool(result), "fz-thermal-guard"
+        return check_thermal_guard()
+
+    def status(self, as_json=False):
+        try:
+            ec = self.resolve_ec()
+            rpm = ec.read_rpm()
+            hottest = hottest_zone(self.sys_root)
+        except (Refusal, OSError, RuntimeError, ValueError) as exc:
+            if as_json:
+                json.dump({"ok": False, "error": str(exc)}, self.out,
+                          sort_keys=True)
+                self.out.write("\n")
+            print("fz-fan: refused: %s" % exc, file=self.err)
+            return 2
+        finally:
+            self.close()
+        data = {
+            "ok": True,
+            "model": DT_MODEL,
+            "product": DMI_PRODUCT,
+            "bus": self.bus_number,
+            "device": self.dev_path,
+            "address": "0x76",
+            "kernel_driver_bound": False,
+            "rpm": rpm,
+            "temp_c": round(hottest.temp_mc / 1000.0, 1),
+            "zone": hottest.name,
+            "zone_type": hottest.zone_type,
+        }
+        if as_json:
+            json.dump(data, self.out, indent=2, sort_keys=True)
+            self.out.write("\n")
+        else:
+            print("Device: %s (%s)" % (DT_MODEL, DMI_PRODUCT), file=self.out)
+            print("EC: %s address 0x76, no kernel driver bound"
+                  % self.dev_path, file=self.out)
+            print("Fan 1: %d RPM" % rpm, file=self.out)
+            print("Hottest: %s (%s) %.1f C"
+                  % (hottest.zone_type, hottest.name,
+                     hottest.temp_mc / 1000.0), file=self.out)
+        return 0
+
+    def release(self):
+        if self.euid() != 0:
+            print("fz-fan: refused: release requires root", file=self.err)
+            return 2
+        try:
+            try:
+                ec = self.resolve_ec()
+            except (Refusal, OSError, RuntimeError, ValueError) as exc:
+                print("fz-fan: refused: %s" % exc, file=self.err)
+                return 2
+            try:
+                ec.give_back()
+            except Exception as exc:
+                print("!!! fz-fan: ALARM: failed to return fan control to "
+                      "firmware: %s" % exc, file=self.err, flush=True)
+                return 1
+        finally:
+            self.close()
+        print("fz-fan: returned fan control to firmware (0x30 flags 0x00)",
+              file=self.out)
+        return 0
+
+    def write_result(self, payload):
+        directory = os.path.dirname(self.result_path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        temporary = "%s.tmp.%d" % (self.result_path, os.getpid())
+        with open(temporary, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+        os.replace(temporary, self.result_path)
+
+    def refuse_test(self, reason, base):
+        payload = dict(base)
+        payload.update({"pass": False, "refused": True,
+                        "stop_reason": "refused", "reasons": [reason]})
+        try:
+            self.write_result(payload)
+        except OSError as exc:
+            print("fz-fan: cannot write result %s: %s"
+                  % (self.result_path, exc), file=self.err)
+        print("FAIL: refused: %s" % reason, file=self.err)
+        return 2
+
+    def test(self, pwm=PWM_DEFAULT, seconds=SECONDS_DEFAULT):
+        base = {
+            "version": 1,
+            "device": "%s (%s)" % (DT_MODEL, DMI_PRODUCT),
+            "address": "0x76",
+            "pwm": pwm,
+            "seconds_requested": seconds,
+            "refused": False,
+        }
+        if self.euid() != 0:
+            return self.refuse_test("test requires root", base)
+        try:
+            pwm_command(pwm)
+        except ValueError as exc:
+            return self.refuse_test(str(exc), base)
+        if type(seconds) is not int or not SECONDS_MIN <= seconds <= SECONDS_MAX:
+            return self.refuse_test(
+                "seconds must be an integer from %d to %d"
+                % (SECONDS_MIN, SECONDS_MAX), base)
+        try:
+            ec = self.resolve_ec()
+        except (Refusal, OSError, RuntimeError, ValueError) as exc:
+            self.close()
+            return self.refuse_test(str(exc), base)
+        base["bus"] = self.bus_number
+        base["device_path"] = self.dev_path
+        try:
+            try:
+                active, detail = self.guard_status()
+            except Exception as exc:
+                active, detail = False, "cannot query fz-thermal-guard: %s" % exc
+            if not active:
+                return self.refuse_test(
+                    detail or "fz-thermal-guard is not active", base)
+            try:
+                initial_rpm = ec.read_rpm()
+            except Exception as exc:
+                return self.refuse_test(
+                    "first fan RPM read is not certain: %s" % exc, base)
+            base["initial_rpm"] = initial_rpm
+            try:
+                initial_zone = hottest_zone(self.sys_root)
+            except Exception as exc:
+                return self.refuse_test(
+                    "hottest temperature zone is not readable: %s" % exc,
+                    base)
+            base["start_temp_c"] = round(initial_zone.temp_mc / 1000.0, 1)
+            base["start_zone"] = initial_zone.name
+            if initial_zone.temp_mc >= REFUSE_TEMP_MC:
+                return self.refuse_test(
+                    "hottest zone %s is %.1f C, at or above 70 C"
+                    % (initial_zone.zone_type,
+                       initial_zone.temp_mc / 1000.0), base)
+            return self.run_bounded_test(ec, pwm, seconds, base)
+        finally:
+            self.close()
+
+    def _on_signal(self, signum, frame):
+        self.stop_signal = signum
+
+    def _give_back(self, ec):
+        for attempt in range(1, GIVE_BACK_ATTEMPTS + 1):
+            self.give_back_attempts = attempt
+            try:
+                ec.give_back()
+                self.give_back_ok = True
+                self.give_back_error = None
+                return True
+            except Exception as exc:
+                self.give_back_error = str(exc)
+                print("!!! fz-fan: ALARM: failed to return fan control to "
+                      "firmware (attempt %d/%d): %s"
+                      % (attempt, GIVE_BACK_ATTEMPTS, exc),
+                      file=self.err, flush=True)
+                if attempt < GIVE_BACK_ATTEMPTS:
+                    self.sleep(0.2)
+        self.give_back_ok = False
+        print("!!! fz-fan: ALARM: FAN CONTROL NOT RETURNED TO FIRMWARE; run "
+              "'fz-fan release' as root and check the fan",
+              file=self.err, flush=True)
+        return False
+
+    def run_bounded_test(self, ec, pwm, seconds, base):
+        self.samples = []
+        self.stop_signal = None
+        self.stop_reason = None
+        self.give_back_ok = None
+        self.give_back_attempts = 0
+        self.give_back_error = None
+        self.error = None
+        seconds_run = 0.0
+        previous_handlers = {}
+        for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+            signum = getattr(signal, name, None)
+            if signum is None:
+                continue
+            previous_handlers[signum] = signal.getsignal(signum)
+            signal.signal(signum, self._on_signal)
+        try:
+            try:
+                ec.set_pwm(pwm)
+                start = self.clock()
+                zero_since = None
+                for second in range(0, seconds + 1):
+                    if self.stop_signal is not None:
+                        break
+                    if second:
+                        self.sleep(1.0)
+                        if self.stop_signal is not None:
+                            break
+                    elapsed = self.clock() - start
+                    seconds_run = elapsed
+                    try:
+                        rpm = ec.read_rpm()
+                    except Exception as exc:
+                        self.stop_reason = "fan RPM read failed: %s" % exc
+                        break
+                    try:
+                        zone = hottest_zone(self.sys_root)
+                    except Exception as exc:
+                        self.stop_reason = (
+                            "temperature read failed: %s" % exc)
+                        break
+                    self.samples.append({
+                        "second": second,
+                        "elapsed_s": round(elapsed, 3),
+                        "rpm": rpm,
+                        "temp_c": round(zone.temp_mc / 1000.0, 1),
+                        "zone": zone.name,
+                        "zone_type": zone.zone_type,
+                    })
+                    if rpm == 0:
+                        if zero_since is None:
+                            zero_since = elapsed
+                        if elapsed - zero_since >= ZERO_RPM_SECONDS:
+                            self.stop_reason = (
+                                "fan reported 0 RPM for %d s"
+                                % ZERO_RPM_SECONDS)
+                            break
+                    else:
+                        zero_since = None
+                    if zone.temp_mc >= ABORT_TEMP_MC:
+                        self.stop_reason = (
+                            "hottest zone reached %.1f C (limit 78 C)"
+                            % (zone.temp_mc / 1000.0))
+                        break
+                    if second == seconds:
+                        self.stop_reason = "completed"
+            except Exception as exc:
+                self.error = str(exc)
+                self.stop_reason = "error: %s" % exc
+            if self.stop_signal is not None:
+                self.stop_reason = "interrupted by %s" % (
+                    signal.Signals(self.stop_signal).name)
+            if self.stop_reason is None:
+                self.stop_reason = "stopped"
+        finally:
+            try:
+                self._give_back(ec)
+            finally:
+                for signum, handler in previous_handlers.items():
+                    signal.signal(signum, handler)
+
+        reasons = []
+        if self.stop_signal is not None:
+            reasons.append("interrupted by %s"
+                           % signal.Signals(self.stop_signal).name)
+        elif self.stop_reason == "completed":
+            reasons.append("completed %d s at PWM %d" % (seconds, pwm))
+        else:
+            reasons.append(self.stop_reason)
+        if not self.samples:
+            reasons.append("no fan samples recorded")
+        elif not any(sample["rpm"] > 0 for sample in self.samples):
+            reasons.append("fan reported 0 RPM in every sample")
+        if self.give_back_ok:
+            reasons.append("fan control returned to firmware")
+        else:
+            reasons.append("give-back to firmware failed")
+        passed = (
+            self.stop_signal is None
+            and self.stop_reason == "completed"
+            and bool(self.samples)
+            and any(sample["rpm"] > 0 for sample in self.samples)
+            and self.give_back_ok is True
+        )
+        result = dict(base)
+        result.update({
+            "samples": self.samples,
+            "seconds_run": round(seconds_run, 3),
+            "stop_reason": self.stop_reason,
+            "interrupted_by": (
+                signal.Signals(self.stop_signal).name
+                if self.stop_signal is not None else None),
+            "give_back_ok": self.give_back_ok,
+            "give_back_attempts": self.give_back_attempts,
+            "give_back_error": self.give_back_error,
+            "error": self.error,
+            "pass": passed,
+            "reasons": reasons,
+            "finished": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        })
+        try:
+            self.write_result(result)
+        except OSError as exc:
+            passed = False
+            result["pass"] = False
+            reasons.append("cannot write result file: %s" % exc)
+            result["reasons"] = reasons
+            print("fz-fan: cannot write result %s: %s"
+                  % (self.result_path, exc), file=self.err)
+        print("%s: %s" % ("PASS" if passed else "FAIL",
+                          "; ".join(reasons)), file=self.out)
+        print("result: %s" % self.result_path, file=self.out)
+        return 0 if passed else 1
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="fz-fan",
+        description="Lenovo 83N3 fan status and one bounded fan test.")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    status = subparsers.add_parser(
+        "status", help="read fan RPM and hottest zone without changing anything")
+    status.add_argument("--json", action="store_true",
+                        help="print machine-readable JSON")
+    test = subparsers.add_parser(
+        "test", help="run one bounded fan test and always return control")
+    test.add_argument("--yes", action="store_true",
+                      help="confirm the bounded fan test")
+    test.add_argument("--pwm", type=int, default=PWM_DEFAULT,
+                      help="PWM from %d to %d (default: %%(default)s)"
+                      % (PWM_MIN, PWM_MAX))
+    test.add_argument("--seconds", type=int, default=SECONDS_DEFAULT,
+                      help="duration from %d to %d s (default: %%(default)s)"
+                      % (SECONDS_MIN, SECONDS_MAX))
+    test.add_argument("--result", default=DEFAULT_RESULT,
+                      help="JSON result path (default: %(default)s)")
+    subparsers.add_parser(
+        "release", help="send only the 0x30 give-back command (root)")
+    return parser
+
+
+def main(argv=None):
+    arguments = build_parser().parse_args(argv)
+    if arguments.command == "status":
+        return FanTool().status(as_json=arguments.json)
+    if arguments.command == "release":
+        return FanTool().release()
+    if not arguments.yes:
+        print("FAIL: refused: test requires --yes (see docs/FAN.md)",
+              file=sys.stderr)
+        return 2
+    return FanTool(result_path=arguments.result).test(
+        arguments.pwm, arguments.seconds)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

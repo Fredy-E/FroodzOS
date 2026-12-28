@@ -9,6 +9,10 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- New `fz-fan` (`docs/FAN.md`): reads the fan speed, and runs one short fan test that ends by itself and always gives the fan back to the
+  laptop's own control. Only three exact messages can be sent. No permanent fan curve. Tested against a simulated controller only.
+- New `fz-wine-probe` (`docs/WINE-PROBE.md`): installs and starts a fixed list of 15 free Windows programs from a folder, one after the other,
+  and writes a table that can be compared with an earlier one. It downloads nothing. Not yet run on the laptop.
 - The own administrator password is parked until 0.9 (owner decision): on the laptop the question ran for its 90 seconds but could not be
   seen. Nothing asks at start any more and administrator rights work as in 0.4 (user `live`, no password for `sudo`). The code stays and is
   built in only with `FZ_OWN_PASSWORD=1`; the entries about it below describe that build.
