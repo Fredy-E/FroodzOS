@@ -2,13 +2,15 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The emulator's login helper against a pretend guest, and the markers for the own password and the firewall."""
 import importlib.util
+import os
 import sys
 import unittest
 from pathlib import Path
 
 PUBLIC = Path(__file__).resolve().parents[1] / "builder/public-image"
 sys.path.insert(0, str(PUBLIC))
-from qemu_login import Login, new_password  # noqa: E402
+import qemu_login  # noqa: E402
+from qemu_login import Login  # noqa: E402
 
 SPEC = importlib.util.spec_from_file_location("fz_qemu_public_login", PUBLIC / "qemu-public.py")
 QP = importlib.util.module_from_spec(SPEC)
@@ -16,6 +18,10 @@ SPEC.loader.exec_module(QP)
 DESK = importlib.util.spec_from_file_location("fz_qemu_desktop", PUBLIC / "qemu-desktop.py")
 QD = importlib.util.module_from_spec(DESK)
 DESK.loader.exec_module(QD)
+
+
+def new_password():
+    return "0123456789abcdef01234567"   # as long as the random one
 
 
 class Guest:
@@ -74,40 +80,70 @@ class LoginDialog(unittest.TestCase):
     def test_first_start_answers_the_question_and_proves_closed_rights(self):
         typed_word = new_password()
         guest = Guest()
-        login = drive(guest, Login(guest.write, typed_word))
+        login = drive(guest, Login(guest.write, typed_word, own=True))
         self.assertEqual(login.markers(persistent=True), {
             "password_rights_closed_before": True, "password_window_opens_with_it": True, "password_question_answered": True})
         self.assertNotIn(typed_word.encode(), guest.out)
 
     def test_without_persistence_a_saved_claim_is_wrong(self):
         guest = Guest(persistent=False)
-        login = drive(guest, Login(guest.write, new_password()))
+        login = drive(guest, Login(guest.write, new_password(), own=True))
         self.assertTrue(login.markers()["password_question_answered"])
         self.assertFalse(login.markers(persistent=True)["password_question_answered"])
 
     def test_second_start_uses_the_stored_password_and_is_not_asked(self):
         typed_word = new_password()
         guest = Guest(stored=typed_word)
-        login = drive(guest, Login(guest.write, typed_word))
+        login = drive(guest, Login(guest.write, typed_word, own=True))
         self.assertTrue(all(login.markers(first_start=False).values()))
 
     def test_asked_again_in_the_second_start_fails(self):
         guest = Guest()
-        login = drive(guest, Login(guest.write, new_password()))
+        login = drive(guest, Login(guest.write, new_password(), own=True))
         self.assertFalse(login.markers(first_start=False)["password_kept_and_not_asked_again"])
 
     def test_open_administrator_rights_are_reported(self):
         guest = Guest(open_rights=True)
-        login = drive(guest, Login(guest.write, new_password()))
+        login = drive(guest, Login(guest.write, new_password(), own=True))
         self.assertFalse(login.markers()["password_rights_closed_before"])
 
     def test_nothing_happens_before_the_question_or_the_login_prompt(self):
         sent = []
-        login = Login(sent.append, new_password())
+        login = Login(sent.append, new_password(), own=True)
         for _ in range(5):
             login.step(b"boot messages only")
         self.assertEqual(sent, [])
         self.assertFalse(login.ready)
+
+
+class ParkedPassword(unittest.TestCase):
+    """The own password is parked until 0.9: the documented account logs in and nothing may ask."""
+
+    def test_the_switch(self):
+        before = os.environ.pop("FZ_OWN_PASSWORD", None)
+        try:
+            self.assertFalse(qemu_login.own_password())
+            self.assertEqual(qemu_login.new_password(), "live")
+            os.environ["FZ_OWN_PASSWORD"] = "1"
+            self.assertRegex(qemu_login.new_password(), r"^[0-9a-f]{24}$")
+        finally:
+            os.environ.pop("FZ_OWN_PASSWORD", None)
+            if before is not None:
+                os.environ["FZ_OWN_PASSWORD"] = before
+
+    def test_logs_in_without_a_question(self):
+        guest = Guest(stored="live", open_rights=True)
+        login = drive(guest, Login(guest.write, "live", own=False))
+        self.assertTrue(login.ready)
+        self.assertEqual(login.markers(first_start=False), {"password_question_not_asked": True, "administrator_rights_open": True})
+
+    def test_a_question_or_closed_rights_fail(self):
+        guest = Guest()
+        login = drive(guest, Login(guest.write, "live", own=False))
+        self.assertFalse(login.markers()["password_question_not_asked"])
+        self.assertEqual(guest.typed, [])
+        guest = Guest(stored="live")
+        self.assertFalse(drive(guest, Login(guest.write, "live", own=False)).markers()["administrator_rights_open"])
 
 
 class SecurityMarkers(unittest.TestCase):
@@ -152,6 +188,7 @@ class Desktop(unittest.TestCase):
         good = "KWIN_2_END PLASMA_1_END ACCOUNT_P_END LOCKRULE__END DESKEND"
         skipped = "KWIN_2_END PLASMA_1_END ACCOUNT_L_END LOCKRULE_1_END DESKEND"
         self.assertTrue(all(QD.desktop_markers(good, "set").values()))
+        self.assertTrue(all(QD.desktop_markers(good, "plain").values()))
         self.assertTrue(all(QD.desktop_markers(skipped, "skip").values()))
         self.assertFalse(QD.desktop_markers(good, "skip")["account_as_expected"])
         self.assertFalse(QD.desktop_markers(skipped, "set")["screen_lock_as_expected"])

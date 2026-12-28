@@ -9,9 +9,12 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
-- First start of a 0.5 test image (d2) on the laptop: desktop, saved Wi-Fi, "keep files" from the stick, firewall and sound setup came up. The
-  password question did not: the left-over state of an earlier hands-off test counted as a running one. Now only a test that really waits for
-  its second half skips the question. The question itself has not been seen on the laptop yet.
+- The own administrator password is parked until 0.9 (owner decision): on the laptop the question ran for its 90 seconds but could not be
+  seen. Nothing asks at start any more and administrator rights work as in 0.4 (user `live`, no password for `sudo`). The code stays and is
+  built in only with `FZ_OWN_PASSWORD=1`; the entries about it below describe that build.
+- First two starts of a 0.5 test image (d2) on the laptop: desktop, saved Wi-Fi, "keep files" from the stick, firewall and sound setup came
+  up; one start ran for eight and a half hours. The left-over state of an earlier hands-off test had suppressed the question in the first
+  start; now only a test that really waits for its second half does.
 - The password question now has the screen to itself: start-up messages scrolled over it. They are held back while it waits and still go to the
   journal; a slow answer is no longer cut off after two minutes. Seen in the emulator only.
 - Emulator tests: a start with a screen and a keyboard that types at the password question and takes pictures (`qemu-desktop.py`); the check

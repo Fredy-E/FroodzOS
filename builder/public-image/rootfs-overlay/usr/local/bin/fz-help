@@ -29,7 +29,7 @@ have fz-internal-disk-ro "set the internal NVMe disk read-only early at boot (us
 have fz-kexec-uki "stage or kexec into a changed kernel/device tree; experimental and black-screen on the 83N3"
 have fz-mount-image "attach a disk image read-only through udisks and open its file system"
 have fz-open "open a file with the right viewer or helper; it never executes the file"
-have fz-password "set or change the live user's own administrator password; status, reset, apply (root)"
+have fz-password "own-password feature for the live user, parked until 0.9: nothing asks at start (root)"
 have fz-getty-autologin "choose the text-console login: normal login in desktop sessions, root console in recovery"
 have fz-persist "mount FROODZ_PERSIST and bind the kept folders at boot when fz_persist=1 (used by its service)"
 have fz-powercheck "read-only power, thermal, disk, Bluetooth, key, camera and video checks; optional CPU load with an abort limit"

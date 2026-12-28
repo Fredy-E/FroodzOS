@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Start the image in QEMU with a screen and a keyboard, as on the laptop, and photograph what a person sees.
 
-    FZ_IMG=<image> FZ_CFG=<grub.cfg name> FZ_TAG=<name> qemu-desktop.py set|skip
+    FZ_IMG=<image> FZ_CFG=<grub.cfg name> FZ_TAG=<name> qemu-desktop.py plain|set|skip
 
+plain: no question may appear, the desktop starts by itself and the documented account logs in on the serial line.
+set and skip need an image built with FZ_OWN_PASSWORD=1 and the same variable here (the own password is parked until 0.9).
 set:  the password question appears on the screen, a random password is typed on the USB keyboard (twice), the desktop starts, and the
       same password logs in on the serial line.
 skip: Enter is pressed at the question; the desktop must start with the account still locked.
@@ -28,7 +30,7 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from qemu_login import Login, new_password  # noqa: E402
+from qemu_login import Login, new_password, own_password  # noqa: E402
 
 C = Path('/mnt/d/FroodzOS-ARM64/maverick-dev-candidate-20261110')
 B = Path('/mnt/d/FroodzOS-build')
@@ -84,8 +86,8 @@ def desktop_markers(text, mode):
     def last(name):
         return (re.findall(r'%s_(\w*?)_END' % name, text) or [''])[-1]
     return {'kwin_runs': last('KWIN') not in ('', '0'), 'plasma_runs': last('PLASMA') not in ('', '0'),
-            'account_as_expected': last('ACCOUNT') == ('P' if mode == 'set' else 'L'),
-            'screen_lock_as_expected': (last('LOCKRULE') in ('', '0')) == (mode == 'set')}
+            'account_as_expected': last('ACCOUNT') == ('L' if mode == 'skip' else 'P'),
+            'screen_lock_as_expected': (last('LOCKRULE') in ('', '0')) == (mode != 'skip')}
 
 
 def ppm_to_png(ppm, png):
@@ -126,7 +128,7 @@ class Monitor:
 
 def main():
     mode = sys.argv[1] if len(sys.argv) == 2 else ''
-    if mode not in ('set', 'skip'):
+    if mode not in ('plain', 'set', 'skip') or (mode != 'plain') != own_password():
         raise SystemExit(__doc__)
     img, tag = B / os.environ['FZ_IMG'], os.environ['FZ_TAG']
     out_dir = C / 'output'
@@ -155,7 +157,7 @@ def main():
         proc.stdin.write(data)
         proc.stdin.flush()
     login = Login(write, word)
-    start, out, stage, due = time.monotonic(), b'', 'question', None
+    start, out, stage, due = time.monotonic(), b'', 'start' if mode == 'plain' else 'question', None
     reason, seen_question = 'deadline', False
     with log_path.open('xb') as log:
         while time.monotonic() - start < 900 and proc.poll() is None:
@@ -175,7 +177,7 @@ def main():
                 stage, due = 'start', None
             elif stage == 'start' and b'DESKEND' in clean:
                 stage, due = 'picture', now
-                if mode == 'set':
+                if mode != 'skip':
                     login.begin()
                     stage, due = 'login', now + 120
             elif stage == 'login':
@@ -209,9 +211,13 @@ def main():
             proc.wait()
     test.unlink(missing_ok=True)
     text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', out.decode(errors='replace')).replace('\r', '')
-    markers = {'question_unit_started': seen_question, 'finished': reason == 'finished'}
+    if mode == 'plain':
+        seen_question = bool(re.search(QUESTION_UNIT, text.encode()))
+    markers = {('no_question_unit' if mode == 'plain' else 'question_unit_started'): seen_question != (mode == 'plain'), 'finished': reason == 'finished'}
     if mode == 'set':
         markers.update({'typed_word_logs_in': login.ready, 'rights_closed_before': login.rights_closed is True})
+    if mode == 'plain':
+        markers.update({'documented_account_logs_in': login.ready, **login.markers()})
     markers.update(desktop_markers(text, mode))
     summary = {'tag': tag, 'mode': mode, 'changed_program_tried': bool(tried), 'stage': stage, 'stop_reason': reason, 'seconds': round(time.monotonic() - start), 'markers': markers,
                'passed': all(markers.values()), 'look_at': [p.name for p in sorted(out_dir.glob(tag + '-*.png'))], 'hardware_validated': False}

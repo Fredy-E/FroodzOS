@@ -12,9 +12,10 @@ defines what would have to be true before 0.5 may carry the Beta label and the
 3. The owner accepts the beta target, the support matrix, the known-limitations page and the
    thresholds below.
 
-4. The three security items that the owner moved ahead of the beta (2026-12-27) are in the candidate and tested on the laptop: a password
-   of the user's own with a locked root account, a firewall that refuses incoming connections, and "keep files" accepting only the
-   enrolled partition. Finish lines: [ROADMAP.md](ROADMAP.md). Not built yet.
+4. Two security items are in the candidate and tested on the laptop: a firewall that refuses incoming connections, and "keep files"
+   accepting only the partition on the stick the system started from. Finish lines: [ROADMAP.md](ROADMAP.md). Both are built; on the
+   laptop both came up, their refusals are not tested there. The third item, the user's own password, went back to 0.9 (owner, 2026-12-28),
+   so the beta must state plainly that programs can become administrator without a password.
 
 If a precondition fails, 0.5 stays an alpha even if other rows pass.
 

@@ -127,8 +127,9 @@ unqualified because no 0.5 candidate exists (0.4 was released on 2026-12-27).
 
 ## Security
 
-- **Unencrypted persistence.** Whoever holds the stick can read it and can replace the stored
-  password. Encryption stays in the plan for 0.9-1.0.
-- **Released 0.4 and older images** also have password-free administrator access, no firewall, and
-  trust any drive labelled `FROODZ_PERSIST`. For 0.5 all three are written; none has been checked on
-  the laptop yet.
+- **Any program you run can become administrator without a password**, as in 0.4 (user `live`,
+  password `live`). A password of your own is planned for 0.9.
+- **Unencrypted persistence.** Whoever holds the stick can read it. Encryption stays in the plan for
+  0.9-1.0.
+- **Released 0.4 and older images** also have no firewall and trust any drive labelled
+  `FROODZ_PERSIST`. 0.5 fixes both; on the laptop both came up, their refusals are not tested there.

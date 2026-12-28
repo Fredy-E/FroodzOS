@@ -16,7 +16,7 @@ import hashlib, json, os, re, select, shutil, socket, subprocess, sys, tempfile,
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from qemu_login import Login, new_password  # noqa: E402
+from qemu_login import Login, new_password, own_password  # noqa: E402
 
 C = Path('/mnt/d/FroodzOS-ARM64/maverick-dev-candidate-20261110'); B = Path('/mnt/d/FroodzOS-build')
 IMG = B / os.environ.get('FZ_IMG', 'FroodzOS-0.1.0-dev-maverick-arm64-83n3-nofw.img'); TEST = B / 'qemu-public-test.img'
@@ -654,7 +654,8 @@ def main():
     if not REC:
         found = evaluate_security_markers(seg('===SEC===', '===SECEND==='))
         security.update({'firewall_on': found['firewall_on'], 'recovery_root_shell_on_tty1': found['root_shell_seen']} if root_console
-                        else {k: v for k, v in found.items() if k != 'root_shell_seen'})
+                        else {k: v for k, v in found.items() if k != 'root_shell_seen'} if own_password()
+                        else {k: found[k] for k in ('firewall_on', 'no_root_shell_without_login')})
     markers.update(security)
     if WD:
         wd = seg('===WD===', '===WDEND===')

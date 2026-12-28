@@ -99,7 +99,7 @@ today, and every inherited 0.4 row must pass again on a 0.5 candidate.
 
 The beta target still excludes GPU acceleration, external displays and USB-C DisplayPort, suspend
 and hibernation, fan control and a tachometer, an installer and in-place update, other boards, and
-security work beyond the password, firewall and enrolled "keep files" partition, which the beta
+security work beyond the firewall and "keep files" only from the own stick, which the beta
 requires (the rest is planned for 0.9-1.0). Windows claims stay limited to the declared set; Android
 video, camera, media, Google Play and 32-bit apps stay out; 5 GHz and USB Ethernet are claimed only
 if tested, otherwise out. VLC ARM64, LibreOffice ARM64, other Windows programs, the Microsoft 365
@@ -107,8 +107,8 @@ web apps and the Nix/Debian/COSMIC add-ons remain experimental.
 
 ## Known problems to carry
 
-Expected to carry from the unreleased 0.4 draft, with no 0.5 re-test: passwordless root (must be fixed before
-the beta); the
+Expected to carry from the unreleased 0.4 draft, with no 0.5 re-test: passwordless root (a password
+of the user's own is planned for 0.9); the
 sandbox as containment, not a guarantee; the internal-disk guard as data safety, not a security
 boundary; no fan control or tachometer; no suspend or Wi-Fi after resume; no in-place update;
 unencrypted persistence; Secure Boot must be off; the left/right speaker swap; and touchpad
