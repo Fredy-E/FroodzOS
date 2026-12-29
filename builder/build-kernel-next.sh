@@ -5,7 +5,7 @@
 #
 #   build-kernel-next.sh fetch | build | pack        (or: all)
 #
-# Settings: boards/lenovo-83n3/kernel.config carried over with olddefconfig, plus the four changes in stage_build.
+# Settings: boards/lenovo-83n3/kernel.config carried over with olddefconfig, plus the changes in stage_build.
 # No source patch is needed: the fixes the older kernel needed (pkgs/linux-cachyos-arm64/patches 0001-0005) are solved upstream or
 # concern files that build unchanged here, and the trouble-shooting patches 0006-0020 are not carried over.
 # Output: $OUT/Image-next, $OUT/slim3-next.dtb, $OUT/modules-next.tar, $OUT/kernel-next.config, $OUT/next.env
@@ -30,12 +30,14 @@ stage_fetch() {
 stage_build() {
   mkdir -p "$O"
   [ -e "$O/.config" ] || cp "$REPO/boards/lenovo-83n3/kernel.config" "$O/.config"
-  # 10 s forced power-off behind an orderly one; an own release name; no fan driver that writes to wrong registers on this laptop
+  # 10 s forced power-off behind an orderly one; an own release name; no fan driver that writes to wrong registers on this laptop;
+  # the M.2 slot driver: this kernel's device tree describes the Wi-Fi/Bluetooth card as an M.2 slot, without it neither one appears
   "$TREE/scripts/config" --file "$O/.config" --set-val THERMAL_EMERGENCY_POWEROFF_DELAY_MS 10000 \
-    --set-str LOCALVERSION "-fz1" -d LOCALVERSION_AUTO -d EC_QCOM_HAMOA
+    --set-str LOCALVERSION "-fz1" -d LOCALVERSION_AUTO -d EC_QCOM_HAMOA -m POWER_SEQUENCING_PCIE_M2
   make -s -C "$TREE" O="$O" ARCH=arm64 olddefconfig
   grep -qx 'CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS=10000' "$O/.config"
   grep -qx '# CONFIG_EC_QCOM_HAMOA is not set' "$O/.config"
+  grep -qx 'CONFIG_POWER_SEQUENCING_PCIE_M2=m' "$O/.config"
   export KBUILD_BUILD_USER=froodzos KBUILD_BUILD_HOST=builder
   nice -n 10 make -C "$TREE" O="$O" ARCH=arm64 -j"$JOBS" Image modules "$DTB" > "$WORK/build.log" 2>&1 || { grep -nE 'error:|Error ' "$WORK/build.log" | head; exit 1; }
 }

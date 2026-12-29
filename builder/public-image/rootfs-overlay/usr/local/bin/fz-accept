@@ -498,6 +498,12 @@ def verdict(results):
 
 # ---------------------------------------------------------------- automatic checks
 
+def is_laptop(product=None):
+    """The one laptop this image is for: there, missing hardware is a fault and not a reason to skip."""
+    prod = product if product is not None else read("/sys/class/dmi/id/product_name") or read("/sys/firmware/devicetree/base/model")
+    return "83N3" in prod or "IdeaPad" in prod or "Ideapad" in prod or "Lenovo" in read("/sys/class/dmi/id/sys_vendor")
+
+
 def check_identity():
     osr = read("/etc/os-release")
     bid = re.search(r"^BUILD_ID=(.*)$", osr, re.M)
@@ -507,7 +513,7 @@ def check_identity():
     ok = bool(bid) and bool(ver)
     add("identity", "Image identity", PASS if ok else FAIL,
         "version %s build %s kernel %s machine %s" % (ver.group(1) if ver else "?", bid.group(1) if bid else "?", kern, prod or "?"))
-    laptop = "83N3" in prod or "IdeaPad" in prod or "Ideapad" in prod or "Lenovo" in read("/sys/class/dmi/id/sys_vendor")
+    laptop = is_laptop(prod)
     add("hardware", "Running on the target laptop", PASS if laptop else INFO,
         "yes: %s" % prod if laptop else "not the Lenovo 83N3 (%s): results are not laptop evidence" % (prod or "unknown machine"))
 
@@ -654,7 +660,8 @@ def check_network(started):
     rc, dev = sh("nmcli -t -f DEVICE,TYPE,STATE dev")
     state = wifi_state(parse_nmcli_devices(dev))
     if state == "none":
-        add("wifi", "Wi-Fi connected", SKIP, "no Wi-Fi device")
+        # the newer kernel's first laptop run (2026-12-28) passed without any Wi-Fi: this was only a skip
+        add("wifi", "Wi-Fi connected", FAIL if is_laptop() else SKIP, "no Wi-Fi device")
         return state
     add("wifi", "Wi-Fi connected", PASS if state == "connected" else FAIL, state)
     check_wifi_band()
@@ -768,7 +775,7 @@ def check_devices():
     add("touchpad", "Touchpad device present", PASS if tp else FAIL, "found" if tp else "none in /proc/bus/input/devices")
     check_touchpad_settings()
     bt = glob.glob("/sys/class/bluetooth/hci*")
-    add("bluetooth", "Bluetooth controller present", PASS if bt else INFO, os.path.basename(bt[0]) if bt else "none (not required for 0.1)")
+    add("bluetooth", "Bluetooth controller present", PASS if bt else FAIL if is_laptop() else INFO, os.path.basename(bt[0]) if bt else "none")
     adsp = [read(p) for p in glob.glob("/sys/class/remoteproc/remoteproc*/state")]
     names = [read(p) for p in glob.glob("/sys/class/remoteproc/remoteproc*/name")]
     add("dsp", "ADSP running (battery and sound need it)", PASS if "running" in adsp else FAIL, ", ".join("%s:%s" % (n, s) for n, s in zip(names, adsp)) or "no remoteproc")
@@ -1439,7 +1446,7 @@ def main(argv=None):
     check_system()
     check_persistence()
     if stage == 1:
-        check_network(started)
+        network = check_network(started)
         check_power_thermal()
         check_devices()
         check_open_anything()
@@ -1463,7 +1470,10 @@ def main(argv=None):
         ask(not args.no_prompts, args.full)
         fid = finish_flatpak(flat) if persistent else None
         rc, nm = sh("journalctl -b -u NetworkManager --no-pager --since '@%d' 2>/dev/null | grep -c -i 'disconnected'" % int(started))
-        add("wifi-stayed", "Wi-Fi stayed connected during the test", PASS if nm.strip() in ("0", "") else FAIL, "%s disconnect events" % (nm.strip() or "0"))
+        if network == "none":
+            add("wifi-stayed", "Wi-Fi stayed connected during the test", SKIP, "no Wi-Fi device")
+        else:
+            add("wifi-stayed", "Wi-Fi stayed connected during the test", PASS if nm.strip() in ("0", "") else FAIL, "%s disconnect events" % (nm.strip() or "0"))
         v, counts, written = write_reports(1, report_dirs(args.report_dir), started)
         if persistent:
             save_state(stage1_state(args.app, appimage, fid, windows))

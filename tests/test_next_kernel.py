@@ -63,6 +63,16 @@ class Menu(unittest.TestCase):
         self.assertEqual(text.count("--id fz_selftest {"), 1)
 
 
+class Config(unittest.TestCase):
+    def test_the_wifi_card_slot_has_its_driver(self):
+        # the device tree describes the Wi-Fi/Bluetooth card as an M.2 slot: without this driver neither appears (laptop, 2026-12-28)
+        config = (ROOT / "boards/lenovo-83n3/kernel-7.3.10.config").read_text(encoding="utf-8").split("\n")
+        recipe = (ROOT / "builder/build-kernel-next.sh").read_text(encoding="utf-8")
+        for line in ("CONFIG_POWER_SEQUENCING_PCIE_M2=m", "CONFIG_POWER_SEQUENCING_QCOM_WCN=m", "# CONFIG_EC_QCOM_HAMOA is not set"):
+            self.assertIn(line, config)
+        self.assertIn("-m POWER_SEQUENCING_PCIE_M2", recipe)
+
+
 class SecondHalf(unittest.TestCase):
     def test_default_and_foreign_values(self):
         for text in ("", "quiet", "fz_entry=other", "xfz_entry=fz_selftest_next"):

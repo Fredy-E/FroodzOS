@@ -25,13 +25,13 @@ feasibility in [UNIVERSAL-COMPATIBILITY.md](UNIVERSAL-COMPATIBILITY.md). It is a
 | 0.7 | Apache | Beta | Qualify installation and migration on disposable targets first, then separately approved owner targets; include interruption/data-preservation/recovery tests. A live-only alpha does not imply an installer. |
 | 0.8 | Wolverine | Beta | Run bounded endurance, regression and fault-injection qualification after thermal/power safety is established; verify persistence, updates, suspend and recovery under the declared support contract. |
 | 0.9 | Nighthawk | RC | Freeze the intended first-stable feature set and qualify release candidates. Basic security work (see Security timing). No open critical safety/data-loss defects in the supported configuration. Rebuild/revalidate actual Sherman artifacts rather than just renaming Nighthawk binaries. |
-| 1.0 | Sherman | Stable / major generation | First maintained stable baseline for explicitly qualified hardware. Documented support/security policy, signed distribution/update path, matching sources, tested install/live/recovery workflows and accepted supported features. Basic security work finished. |
-| 1.1 | Mustang | Stable feature release | Extend the stable foundation to an independently qualified additional board or VM target, without implying that shared ARM64/SoC identity establishes compatibility. |
+| 1.0 | Sherman | Stable / major generation | The universal ARM64 release (see "Device reach"): first maintained stable baseline, one image for several ARM64 devices, each listed with its proof. Documented support/security policy, signed distribution/update path, matching sources, tested install/live/recovery workflows and accepted supported features. Basic security work finished. |
+| 1.1 | Mustang | Stable feature release | Apple computers with Apple chips and further ARM64 device families (see "Device reach"), each qualified on its own; a shared chip family alone proves nothing. |
 | 1.2 | Bulldog | Stable feature release | Strengthen stable-platform reliability, security maintenance and recovery behavior; security is already a requirement before this release, not a feature deferred until Bulldog. |
 | 1.3 | Corsair | Stable feature release | Add a deliberately selected and qualified workload/profile or use case on supported targets; preserve compatibility and maintenance commitments. |
 | 1.4 | Phantom | Stable feature release | Deliver measured kernel/desktop/device compatibility improvements across the supported matrix, retaining the stable upgrade contract. |
 | 1.5 | Super Sherman | Enhanced stable | Enhanced stable 1.x consolidation: mature supported features, maintenance and upgrade preparation before Abrams. Advanced security. Retain both Sherman 1.0 and Super Sherman 1.5 as separate selected identities. |
-| 2.0 | Abrams | Stable / major generation | Second major platform generation, only when a substantial approved baseline/architecture/compatibility change justifies a major version; provide migration and recovery evidence. |
+| 2.0 | Abrams | Stable / major generation | Intended for x64, then x86, after ARM64 (see "Device reach"). Second major platform generation, only when a substantial approved baseline/architecture/compatibility change justifies a major version; provide migration and recovery evidence. |
 | 2.1 | Thunderbolt | Stable feature release | Measured reliability/performance refinements to the qualified Abrams generation; no speed claims from the aircraft name. |
 | 2.2 | Bradley | Stable feature release | Deeper integration of approved desktop, device and management capabilities within the maintained 2.x contract. |
 | 2.3 | Stryker | Stable feature release | Qualified portability and laptop/mobile-operation improvements on explicitly tested targets. |
@@ -41,6 +41,34 @@ feasibility in [UNIVERSAL-COMPATIBILITY.md](UNIVERSAL-COMPATIBILITY.md). It is a
 | 3.2 | Hornet | Stable feature release | Broaden verified use cases and target profiles while retaining the 3.x maintenance contract. |
 | 3.3 | Valkyrie | Stable feature release | Graduate sufficiently validated experimental engineering into the stable feature line. The Valkyrie name does not make unstable defaults acceptable. |
 | 4.0 | Banshee | Stable / major generation | Fourth justified major generation, with its own approved scope, migrations and evidence. No 4.1+ codename is assigned. |
+
+## Device reach (owner direction, 2026-12-29)
+
+The owner's order: **first a great universal release for ARM64 devices; Apple and other ARM64 devices later; x64 and x86 systems after that.**
+FroodzOS should also build systems of its own that are new and better than what exists, not only collect what others made. The order is the
+owner's; the steps and versions below are a recommendation. Today only one laptop (83N3) is supported.
+
+| Stage | Aim | Reach | What has to be built | Finish line |
+|---|---|---|---|---|
+| R1 | 0.6 | The laptop and ARM64 virtual machines, from **one** image | Everything that belongs to one device (device tree, sound, touchpad, fan, heat limits, firmware names) moves into one folder per device; the start menu recognises the machine; an unknown machine gets a safe, plain start | The same image file passes on the laptop and in a virtual machine; nothing made for the laptop runs elsewhere |
+| R2 | 0.7 to 0.9 | Other Snapdragon X laptops whose device trees are in our kernel source | A test start that changes nothing on the device and writes a report without personal data, so that owners of other laptops can tell what works | Three other models with a stored report; at least one of them passes the full laptop test |
+| R3 | 1.0 | **Universal ARM64 release** | A public device list; ARM64 computers and servers that start through standard UEFI | Every listed device links to its stored result; an unlisted device starts safely or says clearly why it cannot |
+| R4 | 1.1 and later | Apple computers with Apple chips, boards such as Raspberry Pi, other ARM64 families | A separate start path for each family; for Apple computers the work of the Asahi Linux project is the base | As R3, family by family |
+| R5 | 2.0 and later | x64, then x86 | A second build from the same recipes with its own kernel and packages. Program translation turns round: ARM64 programs are then the foreign ones | The same acceptance test passes on an x64 computer; 32-bit x86 is decided after a check of what still maintains it |
+
+Starting point for R2: the source of our newer kernel (7.3.10) contains 70 device trees for other Snapdragon X and X2 computers (Acer, ASUS, Dell,
+HP, Lenovo, Microsoft, Samsung and others; some models have more than one). A device tree is a description, not a proof that the model works.
+
+Rules:
+
+- "Universal" means one image that recognises the device. It does not mean that every device works. Each device is listed as **proven**
+  (our full test passed on it), **reported** (its owner sent a test report) or **unknown**.
+- Heat protection comes first on every device: without a known temperature sensor and limit the image does not run load tests or raise speeds.
+- Internal disks stay read-only on every device until the installer is qualified there.
+- We have one laptop. R2 and later need borrowed devices or volunteers; without them those lines stay open and 1.0 names a shorter list.
+- iPhones and iPads are not in this plan: they do not let another system start.
+- "Better than what exists" is claimed only with a published comparison against the best existing system, with the same test on both. The
+  candidates are under "Breakthrough candidates"; the first is proven "open anything".
 
 ## Security timing (owner decision, 2026-12-03)
 
@@ -109,7 +137,7 @@ Rules for these steps:
 - OnlyOffice or LibreOffice as a one-command add-on, not in the image (LibreOffice alone is 467 MB installed).
 - Android stays at version 13 with pinned images. The upstream fault on ARM64-only processors (Files app, ringtone picker) is listed.
 
-**0.6 Pershing, signed updates.**
+**0.6 Pershing, signed updates.** Also stage R1 of "Device reach".
 - Two system copies on the stick. An update is checked against a signed list, written to the unused copy, and used at the next start. If it
   does not reach the desktop, the old copy starts again. Kept files are never touched.
 - Finish line: a good update works; a changed or unsigned one is refused; a broken one falls back; a power cut during writing leaves the
@@ -129,7 +157,7 @@ machines need (EL2), with the owner's own Windows file; two weekends at most.
 **0.9 Nighthawk, freeze.** The rest of the basic security, including encryption of kept files; list of all contents (SBOM) and build record with each
 release; two rebuilds of the system image compared.
 
-**1.0 Sherman, stable.** Every line in the support matrix links to a stored result from the exact signed image. The kernel is less than six months
+**1.0 Sherman, stable and universal for ARM64** (stage R3 of "Device reach"). Every line in the support matrix links to a stored result from the exact signed image. The kernel is less than six months
 behind. Two updates in a row are proven. A feature that breaks later is moved back to "experimental". The release names what it does not
 do. Until someone else repeats the tests, it says "checked by one maintainer".
 
@@ -139,12 +167,12 @@ Phases refer to [UNIVERSAL-COMPATIBILITY.md](UNIVERSAL-COMPATIBILITY.md). The or
 
 | Version | Codename | Focus (recommended) |
 |---|---|---|
-| 1.1 | Mustang | First a virtual-machine target that anyone can test on an ordinary PC, then a second laptop once one is in hand. Closest relative: IdeaPad Slim 5x (83HL). Creative add-on set (GIMP, Krita, Inkscape, Scribus, darktable, Kdenlive) with measured limits. |
+| 1.1 | Mustang | Stage R4 of "Device reach": Apple computers and other ARM64 families. The virtual-machine target and the second laptop (closest relative: IdeaPad Slim 5x, 83HL) moved before 1.0. Creative add-on set (GIMP, Krita, Inkscape, Scribus, darktable, Kdenlive) with measured limits. |
 | 1.2 | Bulldog | Reliability and security maintenance; Intel/AMD **Linux** programs through FEX; offline reading of files (breakthrough 2). |
 | 1.3 | Corsair | **Phase 4:** optional "virtual machine mode" start entry. ARM64 Linux guests first, then a Windows 11 recipe with the user's own licence and without 3D. Needs the 0.8 check to succeed; otherwise only small, slow guests. |
 | 1.4 | Phantom | Windows games and 3D programs on the GPU (DXVK, VKD3D-Proton), with measured frame rates. Trials may start as soon as H5 is stable. |
 | 1.5 | Super Sherman | Advanced security: Secure Boot, stronger isolation, and a badge that shows what each opened program can reach. |
-| 2.0 | Abrams | Second generation, only with a substantial justified change. |
+| 2.0 | Abrams | Second generation: x64, then x86 (stage R5 of "Device reach"). |
 | 2.1 | Thunderbolt | Measured translation-speed improvements. |
 | 2.2 | Bradley | "Open Anything" fully integrated in the desktop. |
 | 2.3 | Stryker | Laptop and mobile operation, including Android apps. |

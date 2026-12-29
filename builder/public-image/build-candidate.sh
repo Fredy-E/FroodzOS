@@ -43,7 +43,7 @@ KERNEL_IMAGE=$KERNEL_DIR/Image-r53
 KERNEL_SHA=efceebe3c0e1f2216617970b21f5191126cf25e87eed2168ba81dd9ed2bd3808
 KERNEL_UNAME_V='#4 SMP PREEMPT_DYNAMIC Tue Dec  8 21:26:37 EET 2026'
 
-NEXT_ENV_SHA=f278550c7e932844b8f42de6e741bc98fcf74e74b99a966d66586d0be0298c32   # next.env names and hashes every file of the newer kernel
+NEXT_ENV_SHA=da402e5e9061113159524abaf0e666a9c3f1649932e9e26581acac4210050717   # next.env names and hashes every file of the newer kernel
 
 die() { echo "FAIL: $*" >&2; exit 2; }
 sha() { sha256sum "$1" | cut -d' ' -f1; }

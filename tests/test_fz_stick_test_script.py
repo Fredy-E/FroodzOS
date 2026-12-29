@@ -316,6 +316,76 @@ class StickChecks(unittest.TestCase):
         self.assertEqual(len(_run_functions(self.root, code % "{abc}")), 3)
 
 
+class StaleEntry(unittest.TestCase):
+    """A new image changes the partition id: the entry of the last image then points at nothing (laptop, 2026-12-28)."""
+
+    # exit code of the listing, device line of our entry, does setting the one-time start fail
+    MOCK = """
+$EntryName = 'FroodzOS test stick (one-shot)'
+$script:device = '%s'; $script:calls = @()
+function bcdedit.exe {
+    $line = $args -join ' '
+    $script:calls += $line
+    $global:LASTEXITCODE = 0
+    if ($line -eq '/enum firmware') {
+        "Firmware Boot Manager`r`n---`r`nidentifier              {fwbootmgr}`r`n"
+        %s
+        if ($script:device -eq 'unknown') { 'A device which does not exist was specified.'; $global:LASTEXITCODE = 1 }
+    } elseif ($line -like '/enum *') { "identifier              {abc}`r`ndevice                  $($script:device)`r`n" }
+    elseif ($line -like '/set {abc} device *') { $script:device = $args[3] }
+    elseif ($line -like '*bootsequence {abc}') { if (%s) { 'A device which does not exist was specified.'; $global:LASTEXITCODE = 1 } }
+}
+function Clear-NextEntry { param($Stick) $script:calls += 'clear next_entry' }
+$Stick = [pscustomobject]@{ Letter = 'E'; Root = [IO.Path]::GetTempPath() }
+"""
+    OURS = "\"identifier              {abc}`r`ndescription             $EntryName`r`n\""
+
+    def run_code(self, code, device="unknown", listed=True, start_fails="$false"):
+        def cut(first, after):
+            return SCRIPT[SCRIPT.index("function " + first):SCRIPT.index("function " + after)]
+        parts = [cut("Invoke-Bcdedit", "Invoke-Quiet"), cut("Get-FirmwareEntries", "Get-DisplayOrder"),
+                 cut("Get-OurEntry", "Read-GrubEnv"), cut("Set-OneTimeStart", "Invoke-Restart"), cut("Undo-Arm", "Show-Status")]
+        mock = self.MOCK % (device, self.OURS if listed else "", start_fails)
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "t.ps1"
+            script.write_text("$ErrorActionPreference = 'Stop'\n" + "\n".join(parts) + mock + code + "\n$script:calls\n", encoding="utf-8")
+            out = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", str(script)], capture_output=True, text=True, timeout=120)
+        return out.stdout
+
+    @unittest.skipUnless(PWSH, "needs pwsh")
+    def test_a_stale_entry_is_found_and_pointed_at_the_stick(self):
+        out = self.run_code("$e = Get-OurEntry\nRepair-EntryTarget $Stick $e")
+        self.assertIn("/set {abc} device partition=E:", out)
+        self.assertIn("current boot partition again", out)
+
+    @unittest.skipUnless(PWSH, "needs pwsh")
+    def test_a_good_entry_is_left_alone(self):
+        out = self.run_code("$e = Get-OurEntry\nRepair-EntryTarget $Stick $e", device="partition=E:")
+        self.assertIn("/enum {abc}", out)
+        self.assertNotIn("/set", out)
+
+    @unittest.skipUnless(PWSH, "needs pwsh")
+    def test_a_failed_listing_without_our_entry_is_an_error_not_a_missing_entry(self):
+        out = self.run_code("try { Get-OurEntry; 'NO ERROR' } catch { \"ERROR $_\" }", listed=False)
+        self.assertIn("ERROR bcdedit /enum firmware failed", out)
+
+    @unittest.skipUnless(PWSH, "needs pwsh")
+    def test_a_refused_one_time_start_is_taken_back(self):
+        out = self.run_code("try { Set-OneTimeStart ([pscustomobject]@{Id='{abc}'}) $Stick; 'NO ERROR' } catch { \"ERROR $_\" }",
+                            start_fails="$true")
+        self.assertIn("ERROR Not restarting, everything was taken back", out)
+        self.assertIn("/deletevalue {fwbootmgr} bootsequence", out)
+        self.assertIn("clear next_entry", out)
+
+    def test_every_start_repairs_the_entry_first(self):
+        run = SCRIPT[SCRIPT.index("function Invoke-Run"):SCRIPT.index("if (-not (Test-Admin))")]
+        start = SCRIPT[SCRIPT.index("'Start' {"):SCRIPT.index("'Cancel' {")]
+        setup = SCRIPT[SCRIPT.index("function Invoke-Setup"):SCRIPT.index("function Assert-RunComplete")]
+        for block in (run, start):
+            self.assertLess(block.index("Repair-EntryTarget"), block.index("Set-NextEntry"))
+        self.assertIn("Repair-EntryTarget $Stick $existing", setup)
+
+
 class Cancel(unittest.TestCase):
     def test_cancel_goes_on_when_nothing_is_pending(self):
         block = SCRIPT[SCRIPT.index("'Cancel' {"):SCRIPT.index("'Report' {")]

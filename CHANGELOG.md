@@ -9,6 +9,15 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- Owner direction: first a universal release for ARM64 devices (now the aim of 1.0), then Apple and other ARM64 devices, then x64 and x86; and
+  own systems that are measurably better than what exists. The roadmap has the stages ("Device reach"). A plan only.
+- First laptop run of the newer kernel 7.3.10 (test image d3, two starts, no failed check): desktop, sound card, battery, touchpad, camera,
+  43 heat sensors and the read-only internal disk work. **Wi-Fi and Bluetooth were missing**: this kernel describes their card as an M.2 slot
+  and the driver for such slots was not built. It is now (`CONFIG_POWER_SEQUENCING_PCIE_M2`); not yet proven on the laptop.
+- The acceptance test reported that run as passed because a missing Wi-Fi device was only a skip. On the laptop a missing Wi-Fi or Bluetooth
+  device is now a failure.
+- `fz-stick-test.ps1`: a new image changes the partition id, and the firmware entry of the last image then pointed at nothing. The tool now
+  points it at the stick again, and takes everything back when Windows refuses the one-time start.
 - New `fz-fan` (`docs/FAN.md`): reads the fan speed, and runs one short fan test that ends by itself and always gives the fan back to the
   laptop's own control. Only three exact messages can be sent. No permanent fan curve. Tested against a simulated controller only.
 - New `fz-wine-probe` (`docs/WINE-PROBE.md`): installs and starts a fixed list of 15 free Windows programs from a folder, one after the other,
