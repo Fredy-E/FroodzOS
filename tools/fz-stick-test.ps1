@@ -145,7 +145,11 @@ function Get-TestStick {
 
 function Get-FirmwareEntries {
     # the blocks of 'bcdedit /enum firmware' as objects: Id, Description
-    $text = Invoke-Bcdedit @('/enum', 'firmware')
+    # bcdedit ends this list with an error when an entry points at a partition that no longer exists (a new image changes the
+    # partition's id), after it has printed the entries; the text counts then, but only when our own entry is in it
+    $ErrorActionPreference = 'Continue'
+    $text = (& bcdedit.exe /enum firmware 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0 -and -not $text.Contains($EntryName)) { throw "bcdedit /enum firmware failed: $($text.Trim())" }
     $entries = @()
     foreach ($block in ($text -split "(?:\r?\n){2,}")) {
         $id = $null
@@ -178,6 +182,21 @@ function Get-OurEntry {
     if ($mine.Count -gt 1) { throw "More than one firmware entry is named '$EntryName'; remove the extra ones by hand." }
     if ($mine.Count -eq 1) { return $mine[0] }
     return $null
+}
+
+function Test-EntryTarget {
+    # does the text of 'bcdedit /enum <our id>' point at the stick's boot partition?
+    param([string]$Text, [string]$Letter)
+    return $Text -match ('(?m)^device\s+partition=' + [regex]::Escape($Letter) + ':\s*$')
+}
+
+function Repair-EntryTarget {
+    # writing a new image gives the partition a new id; our entry then points at nothing ('device unknown') and cannot be started
+    param($Stick, $FwEntry)
+    if (Test-EntryTarget (Invoke-Bcdedit @('/enum', $FwEntry.Id)) $Stick.Letter) { return }
+    Invoke-Bcdedit @('/set', $FwEntry.Id, 'device', ("partition={0}:" -f $Stick.Letter)) | Out-Null
+    if (-not (Test-EntryTarget (Invoke-Bcdedit @('/enum', $FwEntry.Id)) $Stick.Letter)) { throw "The firmware entry $($FwEntry.Id) does not point at $($Stick.Letter): and could not be repaired." }
+    Write-Output "Pointed the firmware entry $($FwEntry.Id) at the stick's current boot partition again ($($Stick.Letter):)."
 }
 
 function Read-GrubEnv {
@@ -254,8 +273,15 @@ function Resolve-MenuEntry {
 
 function Set-OneTimeStart {
     # the firmware's one-time start (BootNext): used up at the next start, the normal boot order is never touched
-    param($Entry)
-    Invoke-Bcdedit @('/set', '{fwbootmgr}', 'bootsequence', $Entry.Id) | Out-Null
+    param($Entry, $Stick)
+    try {
+        Invoke-Bcdedit @('/set', '{fwbootmgr}', 'bootsequence', $Entry.Id) | Out-Null
+    } catch {
+        # bcdedit can report an error and still leave the one-time start set: take everything back
+        $why = $_.Exception.Message
+        Undo-Arm $Stick
+        throw "Not restarting, everything was taken back: $why"
+    }
 }
 
 function Invoke-Restart {
@@ -363,7 +389,8 @@ function Show-Status {
 
 function Invoke-Setup {
     param($Stick)
-    if (Get-OurEntry) { Write-Output 'The firmware entry already exists; nothing to do.'; return }
+    $existing = Get-OurEntry
+    if ($existing) { Write-Output 'The firmware entry already exists.'; Repair-EntryTarget $Stick $existing; return }
     $before = Get-DisplayOrder
     $copied = Invoke-Bcdedit @('/copy', '{bootmgr}', '/d', $EntryName)
     if ($copied -notmatch '(\{[0-9a-fA-F-]{36}\})') { throw "Could not read the new entry's id from: $copied" }
@@ -405,6 +432,7 @@ function Invoke-Run {
     Assert-RunComplete $Stick
     $entry = Get-OurEntry
     if (-not $entry) { throw 'No firmware entry yet: run  Setup -Yes  first (or OneShot -Yes).' }
+    Repair-EntryTarget $Stick $entry
     Repair-Marker $Stick.Root
     $selftest = Test-SelftestMenu $Stick
     if ($NewKernel -and -not $selftest) { throw "The stick's menu has no newer-kernel self-test (--id fz_selftest_next)." }
@@ -425,7 +453,7 @@ function Invoke-Run {
     $last = Join-Path $dir 'last-result.txt'
     if (Test-Path -LiteralPath $last) { Remove-Item -LiteralPath $last }     # the stick writes a new one when it starts
     Write-VolumeCache -DriveLetter $Stick.Letter -ErrorAction SilentlyContinue
-    Set-OneTimeStart $entry
+    Set-OneTimeStart $entry $Stick
     $bad = @(Get-ArmedProblems $Stick.Root $json $(if ($selftest) { $SelftestId }) $entry.Id (Invoke-Bcdedit @('/enum', '{fwbootmgr}')))
     if ($bad.Count) {
         Undo-Arm $Stick
@@ -477,8 +505,9 @@ switch ($Action) {
         # not $entry: PowerShell names ignore case, so that would overwrite the -Entry parameter
         $fwEntry = Get-OurEntry
         if (-not $fwEntry) { throw 'No firmware entry yet: run  Setup -Yes  first (or OneShot -Yes).' }
+        Repair-EntryTarget $stick $fwEntry
         Set-NextEntry $stick $menuEntry
-        Set-OneTimeStart $fwEntry
+        Set-OneTimeStart $fwEntry $stick
         Write-Output ("The firmware will start the stick ONCE on the next restart ({0}) and open menu entry '{1}' ({2})." -f $fwEntry.Id, $title, $menuEntry)
         Write-Output 'No request is written, so the automatic test cannot start. To withdraw:  fz-stick-test.ps1 Cancel'
         Invoke-Restart

@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "builder/public-image/rootfs-overlay/usr/local/bin/fz-accept"
@@ -27,6 +28,19 @@ class Parsers(unittest.TestCase):
         text = "● iio-sensor-proxy.service loaded failed failed IIO Sensor Proxy service\n  foo.service loaded failed failed Foo\n"
         self.assertEqual(MOD.parse_failed_units(text), {"iio-sensor-proxy.service", "foo.service"})
         self.assertEqual(MOD.parse_failed_units(""), set())
+
+    def test_no_wifi_device_is_a_fault_on_the_laptop_and_a_skip_elsewhere(self):
+        for laptop, status in ((True, "fail"), (False, "skip")):
+            with self.subTest(laptop=laptop), mock.patch.object(MOD, "RESULTS", []), \
+                    mock.patch.object(MOD, "sh", return_value=(0, "lo:loopback:connected\n")), \
+                    mock.patch.object(MOD, "is_laptop", return_value=laptop):
+                self.assertEqual(MOD.check_network(0), "none")
+                self.assertEqual([(r["id"], r["status"]) for r in MOD.RESULTS], [("wifi", status)])
+
+    def test_the_laptop_is_recognised_by_its_product_name(self):
+        with mock.patch.object(MOD, "read", return_value=""):
+            self.assertTrue(MOD.is_laptop("83N3"))
+            self.assertFalse(MOD.is_laptop("QEMU Virtual Machine"))
 
     def test_nmcli_and_wifi_state(self):
         rows = MOD.parse_nmcli_devices("wlP4p1s0:wifi:connected\nlo:loopback:connected (externally)\np2p-dev-wlP4p1s0:wifi-p2p:disconnected\n")

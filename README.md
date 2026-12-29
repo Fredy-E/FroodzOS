@@ -65,7 +65,7 @@ and right can come out reversed on some boots (`fz-swap-lr`); writing the image 
 | Camera, Bluetooth | The camera gives a picture and one Bluetooth device was paired on an earlier 0.4 candidate (owner's answers). Suspend is switched off. |
 | Hermes workstation integration | Out of scope (owner decision 2026-12-02); not scheduled. |
 | Public binary image | Signed pre-releases for the 83N3 only, no vendor firmware ([`v0.4.0-alpha.1`](https://github.com/Fredy-E/FroodzOS/releases/tag/v0.4.0-alpha.1) is the latest); rights position and open points in [docs/releases/RIGHTS-REVIEW.md](docs/releases/RIGHTS-REVIEW.md). |
-| Other boards / general ARM64 | A project goal, not established support. |
+| Other devices | Not supported yet. The order is: universal ARM64 release first, then Apple and other ARM64 devices, then x64 and x86 ([device reach](docs/releases/ROADMAP.md#device-reach-owner-direction-2026-12-29)). |
 
 Details and the evidence classes behind each row are in [docs/releases/CURRENT.md](docs/releases/CURRENT.md).
 
