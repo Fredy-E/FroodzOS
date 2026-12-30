@@ -9,6 +9,8 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- `fz-stick-test.ps1 -Restart -SignIn`: after the test Windows signs the last user in by itself and leaves the screen locked (Windows' own
+  restart sign-on). Off unless asked for; no password is stored or removed by the tool. Not yet proven with the stick start in between.
 - Second laptop run of kernel 7.3.10 (test image d4, two starts): **Wi-Fi works**, with a real download in each start; sound card, battery,
   touchpad, camera, 43 heat sensors and the read-only internal disk pass again. **Bluetooth was still missing**: the card appeared a moment
   before the serial port it needs, and the kernel looks for that port only once. The port's driver is now loaded first

@@ -48,6 +48,9 @@
       configuration store are not touched; only the firmware boot entry above is created, and only by Setup.
     * The stick must be exactly the test stick (label KESTREL_A64, Kingston DataTraveler 3.0 on USB, not dirty).
     * It restarts the computer only with -Restart, after a delay you can cancel with:  shutdown /a
+    * -SignIn (with -Restart) uses Windows' own automatic restart sign-on (shutdown /g): back in Windows the last user is
+      signed in and the screen is locked at once. No password is read, stored or removed by this tool. Windows keeps
+      sign-in data on the internal disk until that next start, so leave it out on a computer that could be stolen.
 
   Needs an elevated PowerShell (bcdedit). Run from the repository folder, for example:
       .\tools\fz-stick-test.ps1 Status
@@ -73,6 +76,7 @@ param(
     [ValidateSet('windows', 'poweroff', 'stay')]
     [string]$Then = 'windows',
     [switch]$Restart,
+    [switch]$SignIn,
     [switch]$NoRearm,
     [switch]$NewKernel,
     [string]$Entry,
@@ -287,7 +291,10 @@ function Set-OneTimeStart {
 function Invoke-Restart {
     # the same optional, cancellable restart for Run and Start
     if ($Restart) {
-        & shutdown.exe /r /t $Delay /c "FroodzOS stick test starts in $Delay s. Cancel with: shutdown /a" | Out-Null
+        # /g is the same restart, after which Windows signs the last user in by itself and leaves the screen locked
+        $how = if ($SignIn) { '/g' } else { '/r' }
+        & shutdown.exe $how /t $Delay /c "FroodzOS stick test starts in $Delay s. Cancel with: shutdown /a" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Windows refused the restart (shutdown $how, exit $LASTEXITCODE). The one-time start is still set; withdraw it with: Cancel" }
         Write-Output "Restarting in $Delay s. Cancel with:  shutdown /a   (then: fz-stick-test.ps1 Cancel)"
     } else {
         Write-Output 'Restart when you are ready (nothing happens until then). To withdraw: Cancel.'
