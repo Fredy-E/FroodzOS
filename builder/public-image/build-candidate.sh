@@ -34,6 +34,11 @@ C=${FZ_CANDIDATE_DIR:-/mnt/d/FroodzOS-ARM64/maverick-dev-candidate-20261110}   #
 VER=${CAND_VER:-0.5.0-dev.1}
 case "${FZ_SLOTS:-}" in ''|0|1) ;; *) echo "FZ_SLOTS must be 1 or unset" >&2; exit 2 ;; esac
 SLOTS=${FZ_SLOTS:-0}
+case "${FZ_EPOCH:-}" in
+  '') EPOCH_SET=0 ;;
+  *[!0-9]*) echo "FZ_EPOCH must be digits only (seconds since 1970)" >&2; exit 2 ;;
+  *) EPOCH_SET=1 ;;
+esac
 
 # pins
 LOWER_SFS=$B/airootfs-r46.sfs
@@ -52,6 +57,8 @@ die() { echo "FAIL: $*" >&2; exit 2; }
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 need_env() { [ -n "${!1:-}" ] || die "$1 is not set"; }
 need_env CAND_COMMIT; need_env CAND_NAME; need_env CAND_BUILD_ID
+EXPECT_PACKAGES=${FZ_EXPECT_PACKAGES:-}
+if [ -n "$EXPECT_PACKAGES" ] && [ ! -f "$EXPECT_PACKAGES" ]; then die "FZ_EXPECT_PACKAGES file not found: $EXPECT_PACKAGES"; fi
 case "$CAND_COMMIT" in *[!0-9a-f]*|"") die "CAND_COMMIT must be 40 lowercase hex digits" ;; esac
 [ "${#CAND_COMMIT}" = 40 ] || die "CAND_COMMIT must be 40 lowercase hex digits"
 case "$CAND_NAME" in *[!A-Za-z0-9._-]*|"") die "CAND_NAME may use letters, digits, dot, dash, underscore" ;; esac
@@ -75,8 +82,15 @@ CFG=$C/output/$CFGN
 IMG=$B/FroodzOS-$VER-$SLUG-$NAME.img
 REC=$W/record.txt
 export FZ_FONT_DIR=$B/fonts PYTHONDONTWRITEBYTECODE=1
+if [ "$EPOCH_SET" = 1 ]; then
+  export FZ_EPOCH SOURCE_DATE_EPOCH="$FZ_EPOCH" FZ_BUILD_ID="$CAND_BUILD_ID"
+fi
 
 rec() { mkdir -p "$W"; echo "$*" >> "$REC"; }
+record_epoch() {
+  [ "$EPOCH_SET" = 1 ] || return 0
+  grep -qx "epoch $FZ_EPOCH" "$REC" 2>/dev/null || rec "epoch $FZ_EPOCH"
+}
 
 root_slots() {
   if [ -f "$REC" ] && grep -qx 'slots 1' "$REC"; then echo 1; return; fi
@@ -114,11 +128,13 @@ stage_check() {
   rec "pins: r46 root $LOWER_SHA; main UKI $UKI_MAIN_SHA; tp UKI $UKI_TP_SHA; kernel Image $KERNEL_SHA; uname -v '$KERNEL_UNAME_V'"
   rec "default newer kernel $(next_value release): next.env $NEXT_ENV_SHA; uname -v '$(next_value uname_version)'"
   rec "builder: $(uname -srm); $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  record_epoch
   echo "CHECK_OK"
 }
 
 stage_root() {
   [ -e "$SFS" ] && die "$SFS exists"
+  record_epoch
   # the pin file for the device check, inside a private copy of the build directory (the committed tree stays untouched)
   pin=$W/kernel-backstop
   {
@@ -152,6 +168,14 @@ stage_root() {
   if [ "$SLOTS" = 1 ]; then
     grep -q "update slots: fz-update-mark-good.service enabled" "$W/root-build.log" || die "fz-update-mark-good.service was not enabled"
     rec "slots 1"
+  fi
+  if [ -n "$EXPECT_PACKAGES" ]; then
+    if cmp -s "$EXPECT_PACKAGES" "$B/$NAME-installed.txt"; then
+      echo "installed package list matches FZ_EXPECT_PACKAGES"
+    else
+      diff -u "$EXPECT_PACKAGES" "$B/$NAME-installed.txt" | head -n 40 >&2 || true
+      die "installed package list differs from FZ_EXPECT_PACKAGES=$EXPECT_PACKAGES"
+    fi
   fi
   sha256sum "$SFS" | tee "$SFS.sha256"
   rec "root $SFS sha256 $(sha "$SFS") size $(stat -c %s "$SFS")"
@@ -192,6 +216,7 @@ uki_next() {  # the main boot image with the default newer kernel, its device tr
 }
 
 stage_uki() {
+  record_epoch
   mkdir -p "$UKIDIR"
   [ -e "$UKI1" ] || [ -e "$UKI2" ] || [ -e "$UKI3" ] && die "boot images already exist in $UKIDIR"
   uki_one "$UKI_MAIN_SRC" "$UKI1" main
@@ -210,6 +235,7 @@ stage_uki() {
 }
 
 stage_menu() {
+  record_epoch
   check_slots_match
   mkdir -p "$(dirname "$CFG")"
   [ -e "$CFG" ] && die "$CFG exists"
@@ -224,6 +250,7 @@ stage_menu() {
 }
 
 stage_image() {
+  record_epoch
   check_slots_match
   [ -e "$IMG" ] && die "$IMG exists"
   if [ "$SLOTS" = 1 ]; then
@@ -242,6 +269,7 @@ stage_image() {
 }
 
 stage_contents() {  # contents list and build record of the finished image (docs/releases/CONTENTS-AND-REBUILD.md); both are unsigned
+  record_epoch
   [ -f "$SFS" ] && [ -f "$IMG" ] || die "root or image missing"
   [ -e "$W/contents.spdx.json" ] || [ -e "$W/build-record.json" ] && die "contents list or build record exists in $W"
   db=$(mktemp -d /var/tmp/fz-contents.XXXXXX) || die "no temporary folder"

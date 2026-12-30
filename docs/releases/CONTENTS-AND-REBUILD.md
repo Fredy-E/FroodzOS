@@ -61,20 +61,53 @@ difference is reported in `unused_acceptances`. It proves the unpacked trees are
 under these rules and accepted lines; it does not prove squashfs or image bytes are
 equal, bootability, or that an accepted difference is harmless.
 
-## Likely differences between two rebuilds (from reading the build scripts)
+## Repeatable build switch (FZ_EPOCH)
 
-- `builder/public-image/build-root.sh:59` `--gpgdir` is the merged root keyring; pacman signature checks can update trustdb or random seed there. Line 19 already creates `$BASE/gnupg`: copy the keyring there and use it as `--gpgdir`.
-- `builder/public-image/build-root.sh:80` `$PAC -Sy` refreshes the sync database inside the root at build time, and lines 81 and 85 install whatever the live mirror has. Fix: put the sync database outside the root and pin package versions or a mirror snapshot.
-- `builder/public-image/build-root.sh:81` installation writes `%INSTALLDATE%` in `var/lib/pacman/local/*/desc` and current-time lines in `var/log/pacman.log`. Fix: add `--logfile /dev/null` to `PAC` and scrub `INSTALLDATE`, or build under a fixed clock.
-- `builder/public-image/build-root.sh:103` `install` writes overlay files with current mtimes (also 106, 116, 178, 189, 206, 226, 227). Fix: add `--preserve-timestamps`, or let `mksquashfs -reproducible` normalize them.
-- `builder/public-image/build-root.sh:273` `mksquashfs -mkfs-time` fixes only the filesystem creation time; file and directory times still come from the build. Fix: add `-reproducible` or `-all-time 1794400000`.
-- `builder/public-image/build-root.sh:268` `ldconfig -r` rebuilds `etc/ld.so.cache`, a cache that can change with libraries or ldconfig version. Fix: compare only after pinning packages, then accept that path with a reason if it still differs.
-- `builder/public-image/build-root.sh:187` `depmod` writes `modules.*` with current mtimes. Fix: covered by `mksquashfs -reproducible`.
-- `builder/public-image/build-candidate.sh:104` the record stores `uname -srm` and the current UTC time. Fix: keep them in a separate log or drop the date.
-- `builder/public-image/build-candidate.sh:130` passes `BUILD_ID`, and `build-root.sh:253` writes it into `etc/os-release` and `usr/lib/os-release`. Fix: use the same build ID for a rebuild comparison, or accept those two paths.
-- `builder/public-image/build-gfx-variant-uki.py:117` runs `stubblify` without `SOURCE_DATE_EPOCH`; PE timestamps or IDs can vary. Fix: add a fixed `SOURCE_DATE_EPOCH` to that environment.
-- `builder/public-image/make-usb-image.sh:44` `sfdisk` generates a random disk GUID and partition unique GUID. Fix: give a fixed `label-id` and partition `uuid` in the script.
-- `builder/public-image/make-usb-image.sh:46` `mkfs.vfat` generates a random FAT volume serial. Fix: pass a fixed `-i` volume ID.
-- `builder/public-image/make-usb-image.sh:48` mounting and copying at lines 50 to 56 gives FAT directory entries current timestamps. Fix: run that section under a fixed clock (faketime) or use SOURCE_DATE_EPOCH-aware tools.
-- `builder/public-image/make-usb-image.sh:36` `grub-mkstandalone` embeds the temporary `embedded.cfg` created at line 30 with the current mtime. Fix: `touch -d @1794400000` that file before packaging, or set `SOURCE_DATE_EPOCH`.
-- `builder/public-image/make-usb-image.sh:62` the final `.sha256` changes whenever any item above changes. Fix is the items above, not the hash step.
+This is optional. With `FZ_EPOCH` unset, every command line and output stays as it was before. `FZ_EPOCH=<seconds>`
+must be digits only: `build-candidate.sh` refuses any other value and exports `FZ_EPOCH`, `SOURCE_DATE_EPOCH` and
+the build id to every stage; it writes `epoch <seconds>` into `record.txt` (on each stage, once).
+
+### Controlled now with FZ_EPOCH
+
+- **Root (`build-root.sh`)**:
+  - `pacman` runs with `--logfile /dev/null`, so `var/log/pacman.log` is not written or changed in the image.
+  - The image keyring is copied to `$BASE/gnupg` and used as `--gpgdir`. Signature checking is unchanged
+    (`SigLevel = Required DatabaseOptional`, `LocalFileSigLevel = Required`); nothing is weakened.
+  - `%INSTALLDATE%` in the local package database `desc` files copied up by this run (packages installed or
+    upgraded in this run) is set to the epoch.
+  - Files and folders that this run wrote and that are newer than the epoch get the epoch as their date. Older dates stay as the packages
+    set them, because Python and the font system compare them with their caches. `mksquashfs` gets the epoch as the time of the file system.
+- **Random and volatile files (what was already done and what changed)**:
+  - Keyring random seed (`etc/pacman.d/gnupg/random_seed`) and trustdb (`trustdb.gpg`): `build-root.sh` already
+    kept the image keyring in the input root, but used that root keyring directly as `--gpgdir`, so pacman could
+    change it. Changed: with `FZ_EPOCH` pacman uses the copy under `$BASE/gnupg`, leaving the image keyring
+    byte-for-byte as in the input root.
+  - `etc/machine-id`: `build-root.sh` did not touch it; the input root is already built with an empty one. Changed:
+    with `FZ_EPOCH` an existing `etc/machine-id` is truncated to 0 bytes (if absent it stays absent).
+  - `var/lib/systemd/random-seed`: `build-root.sh` did not touch it. Changed: with `FZ_EPOCH` it is removed, so
+    systemd creates it on first boot.
+- **Boot images (UKIs)**: `build-candidate.sh` exports `SOURCE_DATE_EPOCH` to every step, including the `objcopy`
+  calls. `build-gfx-variant-uki.py` passes `SOURCE_DATE_EPOCH` (and `FZ_EPOCH`) to the `stubblify`/`ukify`
+  environment and fixes the input file times. The newc archives written by `swap-initrd-modules.py` and
+  `build-gfx-variant-uki.py` use the fixed time for their entries and a sorted file/directory order.
+- **USB image (`make-usb-image.sh`)**: the disk GUID, each partition unique GUID and each FAT volume serial are
+  derived from SHA-256 of the build id plus a fixed label (`disk`, `partition:<name>`, `fat:<name>`). The same
+  build id therefore reproduces them and a different build id gives different values. `embedded.cfg` is touched to
+  the epoch and `grub-mkstandalone` gets `SOURCE_DATE_EPOCH`. Files are copied with
+  mtools, which takes creation and change times from the epoch; on a mounted FAT the creation time would always be the present time. Layout, sizes, types, labels and the `FZ_SLOT_B_MIB` second partition are unchanged.
+- **Packages (`FZ_EXPECT_PACKAGES`)**: the mirror is not pinned. Optionally set `FZ_EXPECT_PACKAGES=<file>` to a
+  recorded installed list; `build-candidate.sh` stage `root` compares it with `<build-dir>/<name>-installed.txt`
+  after the root build and stops with a diff on any difference. A missing expected file is refused before the build.
+
+### Not controlled
+
+- **The mirror and package versions**: `pacman -Sy` still refreshes the mirror's sync database and installs
+  whatever the live mirror has; without a matching `FZ_EXPECT_PACKAGES` list, package versions can differ between
+  builds.
+- **Tool versions and their output**: pacman and package scriptlets, `ldconfig` (`etc/ld.so.cache`), `depmod`,
+  `objcopy`, `stubblify`/`ukify`, `grub-mkstandalone`, `sfdisk`, `mkfs.vfat`/dosfstools and the exact
+  `mksquashfs` version (only the two required options are checked, not its version) are not pinned. `record.txt`
+  still records the builder `uname` and UTC time, and the contents list uses the build time; those are not part of
+  the root/boot-image/USB byte comparison. Package tools may also generate other files not listed above.
+- **No two-build comparison has been made yet** for the root and the boot images. The USB image step was run twice with small stand-in files
+  (2026-12-30, with one and with two system copies): the same bytes for the same build id, other bytes for another one.

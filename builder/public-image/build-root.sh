@@ -6,6 +6,19 @@
 set -euo pipefail
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 IDENTITY="$SCRIPT_DIR/release_identity.py"
+EPOCH_SET=0
+case "${FZ_EPOCH:-}" in
+  '') ;;
+  *[!0-9]*) echo "FZ_EPOCH must be digits only (seconds since 1970)"; exit 2 ;;
+  *) EPOCH_SET=1 ;;
+esac
+if [ "$EPOCH_SET" = 1 ]; then
+  sq_help=$(mksquashfs -help 2>&1 || true)
+  case "$sq_help" in
+    *'-mkfs-time'*) ;;
+    *) echo "mksquashfs lacks -mkfs-time (checked mksquashfs -help); upgrade squashfs-tools or unset FZ_EPOCH"; exit 2 ;;
+  esac
+fi
 OUTDIR=/mnt/d/FroodzOS-build
 LOWERSFS=${LOWERSFS:-$OUTDIR/airootfs-phase1.sfs}
 PINSHA=${PINSHA:-22dde19c5a9e0b2a6e00f30cce7d0866d08159e1127871793553cd0478d1aacf}
@@ -56,7 +69,15 @@ Server = http://mirror.archlinuxarm.org/$arch/$repo
 Server = https://de3.mirror.archlinuxarm.org/$arch/$repo
 EOF
 mkdir -p "$OUTDIR/pkgcache"
-PAC="sudo pacman --config $BASE/pacman.conf --root $BASE/merged --dbpath $BASE/merged/var/lib/pacman --gpgdir $BASE/merged/etc/pacman.d/gnupg --cachedir $OUTDIR/pkgcache"
+if [ "$EPOCH_SET" = 1 ]; then
+  # keep pacman's keyring writes (random seed, trustdb) outside the image; signature checks stay as configured above
+  sudo cp -a "$BASE/merged/etc/pacman.d/gnupg/." "$BASE/gnupg/"
+  sudo chown root:root "$BASE/gnupg"
+  sudo chmod 700 "$BASE/gnupg"
+  PAC="sudo pacman --config $BASE/pacman.conf --root $BASE/merged --dbpath $BASE/merged/var/lib/pacman --gpgdir $BASE/gnupg --cachedir $OUTDIR/pkgcache --logfile /dev/null"
+else
+  PAC="sudo pacman --config $BASE/pacman.conf --root $BASE/merged --dbpath $BASE/merged/var/lib/pacman --gpgdir $BASE/merged/etc/pacman.d/gnupg --cachedir $OUTDIR/pkgcache"
+fi
 if [ -n "${FZ_PLAN_ONLY:-}" ]; then
   # refresh the sync databases (the image's are older than the mirror) and show what a full upgrade plus the packages would do
   $PAC -Sy --noconfirm > /dev/null 2>&1 || true
@@ -95,6 +116,18 @@ if [ -n "${FZ_SLIM:-}" ]; then
   $PAC -S --needed --noconfirm --ignore linux-firmware vlc vlc-plugin-ffmpeg 2>&1 | tail -n 25
   for p in libreoffice-fresh elisa haruna mpv git; do $PAC -Q $p > /dev/null 2>&1 && { echo "SLIM FAILED: $p is still installed"; exit 6; }; done
   $PAC -Q vlc vlc-plugin-ffmpeg kate okular > /dev/null || { echo "SLIM FAILED: vlc, vlc-plugin-ffmpeg, kate or okular missing"; exit 6; }
+fi
+if [ "$EPOCH_SET" = 1 ]; then
+  # fixed install date for packages whose database entry was written in this run (copied up into the upper layer)
+  if sudo test -d "$BASE/tmp/upper/var/lib/pacman/local"; then
+    sudo find "$BASE/tmp/upper/var/lib/pacman/local" -name desc -type f 2>/dev/null | while IFS= read -r f; do
+      rel=${f#"$BASE/tmp/upper/"}
+      sudo sed -i "/^%INSTALLDATE%$/{n;s/.*/$FZ_EPOCH/}" "$BASE/merged/$rel"
+    done
+  fi
+  # volatile files: keep machine-id empty (if the input root has it) and ship no random seed
+  if sudo test -f "$BASE/merged/etc/machine-id"; then sudo truncate -s 0 "$BASE/merged/etc/machine-id"; fi
+  sudo rm -f "$BASE/merged/var/lib/systemd/random-seed"
 fi
 echo "install done $(date -u +%T)"
 OVL=${OVL:-/mnt/d/FroodzOS-ARM64/publication/20261110-revamp/repository/builder/public-image/rootfs-overlay}
@@ -274,8 +307,16 @@ sudo ldconfig -r "$BASE/merged" && sudo test -s "$BASE/merged/etc/ld.so.cache" &
 sudo ln -sf /dev/null "$BASE/merged/etc/systemd/system/ldconfig.service"
 # release the bind mounts before squashing
 for m in merged/dev merged/proc merged/sys; do sudo umount "$BASE/$m"; done
+if [ "$EPOCH_SET" = 1 ]; then
+  # Only what this run wrote and is newer than the fixed time gets the fixed time. Older dates stay: Python and font caches compare them.
+  sudo find "$BASE/tmp/upper" -newermt "@$FZ_EPOCH" ! -type c -printf './%P\0' | (cd "$BASE/merged" && sudo xargs -0 -r touch -c -h -d "@$FZ_EPOCH")
+fi
 echo "mksquashfs start $(date -u +%T)"
-sudo mksquashfs "$BASE/merged" "$OUTDIR/airootfs-${OUTNAME:-r4}.sfs" -comp xz -b ${SQ_BLOCK:-524288} -Xdict-size 100% -noappend -no-progress -processors 4 -mkfs-time 1794400000 > /dev/null
+if [ "$EPOCH_SET" = 1 ]; then
+  sudo env -u SOURCE_DATE_EPOCH mksquashfs "$BASE/merged" "$OUTDIR/airootfs-${OUTNAME:-r4}.sfs" -comp xz -b ${SQ_BLOCK:-524288} -Xdict-size 100% -noappend -no-progress -processors 4 -mkfs-time "$FZ_EPOCH" > /dev/null
+else
+  sudo mksquashfs "$BASE/merged" "$OUTDIR/airootfs-${OUTNAME:-r4}.sfs" -comp xz -b ${SQ_BLOCK:-524288} -Xdict-size 100% -noappend -no-progress -processors 4 -mkfs-time 1794400000 > /dev/null
+fi
 echo "mksquashfs done $(date -u +%T)"
 sudo chown "$(id -u):$(id -g)" "$OUTDIR/airootfs-${OUTNAME:-r4}.sfs"
 ls -l "$OUTDIR/airootfs-${OUTNAME:-r4}.sfs"

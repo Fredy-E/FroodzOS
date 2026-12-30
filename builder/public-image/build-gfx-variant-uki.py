@@ -11,7 +11,7 @@ so the .uname release string stays as it is (a rebuilt kernel with the same rele
 boot image with another kernel release.
 The cpio entry is rebuilt (header size field, padding) so no other entry moves.
 """
-import importlib.util, fcntl, lzma, subprocess, sys
+import importlib.util, fcntl, lzma, os, subprocess, sys
 from pathlib import Path
 
 D = Path('/mnt/d/FroodzOS-ARM64')
@@ -20,6 +20,36 @@ m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 src, envfile, out = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
 STUB, LOCK = m.STUB, m.LOCK
 NAME = 'etc/kestrel-graphics-env'
+MTIME_OFFSET = 6 + 8 * 5
+
+
+def fixed_epoch():
+    value = os.environ.get('FZ_EPOCH')
+    if not value:
+        value = os.environ.get('SOURCE_DATE_EPOCH', '')
+    if value == '':
+        return None
+    if not value.isdigit():
+        raise SystemExit('FZ_EPOCH/SOURCE_DATE_EPOCH must be digits only')
+    return int(value)
+
+
+def set_entry_mtime(blob, epoch):
+    out = bytearray(blob)
+    pos = 0
+    while bytes(out[pos:pos + 6]) == b'070701':
+        fields = [int(bytes(out[pos + 6 + 8 * k:pos + 14 + 8 * k]), 16) for k in range(13)]
+        filesize, namesize = fields[6], fields[11]
+        name = bytes(out[pos + 110:pos + 110 + namesize - 1]).decode('utf-8', 'replace')
+        out[pos + MTIME_OFFSET:pos + MTIME_OFFSET + 8] = ('%08X' % (epoch & 0xFFFFFFFF)).encode('ascii')
+        data0 = (pos + 110 + namesize + 3) & ~3
+        pos = (data0 + filesize + 3) & ~3
+        if name == 'TRAILER!!!':
+            break
+    return bytes(out)
+
+
+epoch = fixed_epoch()
 
 
 def entries(blob):
@@ -85,7 +115,7 @@ for extra in sys.argv[4:]:        # optional <cpio-entry>=<file>, any entry of t
         LINUX_OVERRIDE = Path(fn)
         continue
     repl.append((en, Path(fn)))
-for en, fp in repl:
+for en, fp in sorted(repl, key=lambda item: item[0]):
     cur, _ = entries(main)
     h = [e for e in cur if e[0] == en]
     assert len(h) == 1, 'entry not found: ' + en
@@ -97,6 +127,9 @@ for en, fp in repl:
     assert main[chk[2]:chk[2] + chk[3]] == new and len(ents2) == len(cur)
     print('--- %s: sha256 %s (%d B) -> %s (%d B)' % (en, hashlib.sha256(old_e).hexdigest()[:16], len(old_e), hashlib.sha256(new).hexdigest()[:16], len(new)))
 assert not (repl and INITRD_OVERRIDE), '@initrd replaces everything: give no single entries with it'
+if epoch is not None:
+    main = set_entry_mtime(main, epoch)
+    head = set_entry_mtime(head, epoch)
 new_xz = b'' if INITRD_OVERRIDE else lzma.compress(main, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC32, preset=9 | lzma.PRESET_EXTREME)
 work = Path('/mnt/d/FroodzOS-build/uki-gfx-work'); work.mkdir(parents=True, exist_ok=True)
 (work / 'initrd.new').write_bytes(INITRD_OVERRIDE.read_bytes() if INITRD_OVERRIDE else head + new_xz)
@@ -106,6 +139,9 @@ if LINUX_OVERRIDE is not None:
     (work / 'linux.input').write_bytes(LINUX_OVERRIDE.read_bytes())
 (work / 'tp.dtb').write_bytes(DTB_OVERRIDE.read_bytes() if DTB_OVERRIDE else secs['.dtbauto'])
 (work / 'build.conf').write_bytes(b'[UKI]\n')
+if epoch is not None:
+    for p in work.iterdir():
+        os.utime(p, (epoch, epoch))
 LOCK.parent.mkdir(parents=True, exist_ok=True); LOCK.touch(exist_ok=True)
 with LOCK.open('rb') as lock:
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -115,6 +151,9 @@ with LOCK.open('rb') as lock:
            '--hwids=', '--section=.hwids:@' + str(work / 'hwids.input'),
            '--uname=' + UNAME, '--no-sign-kernel', '--no-measure', '--no-policy-digest', '--output=' + str(out)]
     env = {'PATH': '/usr/bin:/bin', 'HOME': '/home/builder', 'LC_ALL': 'C.UTF-8', 'PYTHONDONTWRITEBYTECODE': '1', 'TMPDIR': str(work)}
+    if epoch is not None:
+        env['SOURCE_DATE_EPOCH'] = str(epoch)
+        env['FZ_EPOCH'] = str(epoch)
     r = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, 'stubblify failed: ' + r.stderr[-300:]
 ns, nm, nh = m.sections(out.read_bytes())
