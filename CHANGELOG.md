@@ -9,6 +9,10 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- 0.6, first part, off by default: two system copies on the stick and signed updates. `fz-update` checks an Ed25519 signature and every
+  file, writes only the copy that is not running, and the menu (`make-menu-release.py --slots`) tries it once; the old copy comes back
+  unless the desktop ran for a minute. The image has no update key yet, so it refuses every update. See
+  [docs/UPDATES-0.6.md](docs/UPDATES-0.6.md); `qemu-slots.py` tests it with two real partitions.
 - Three new extra tests for `fz-stick-test.ps1 -Extra`, none run on the laptop yet. `firewall`: a temporary private network inside the
   laptop tries to connect in and must be refused and counted, while connections out and ping still work; the rules are never changed.
   `keepguard`: a small image file with the label `FROODZ_PERSIST` must be refused as "another disk" while the real partition is accepted

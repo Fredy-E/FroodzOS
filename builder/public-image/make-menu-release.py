@@ -33,6 +33,39 @@ PREV_KERNEL = '7.3-rc3'
 PREV_SELFTEST_ID = 'fz_selftest_prev'
 
 
+SLOTS_HEADER = """\
+# Two system copies (0.6): fz_slot is the known-good copy, fz_try is tried once. Only a FroodzOS entry uses the try up;
+# Windows and the firmware menu leave it. It is cleared and saved BEFORE the start; when that cannot be saved the
+# known-good copy starts, so a broken copy is never tried twice. Without the values or without FROODZ_B: copy A.
+function fz_pick_slot {
+    set fz_boot_slot=a
+    set fz_uki_root=
+    set fz_archisolabel=KESTREL_A64
+    load_env fz_slot fz_try
+    if [ "$fz_slot" = b ]; then
+        set fz_boot_slot=b
+    fi
+    if [ -n "$fz_try" ]; then
+        set fz_trial="$fz_try"
+        set fz_try=
+        if save_env fz_try; then
+            set fz_boot_slot="$fz_trial"
+        fi
+    fi
+    if [ "$fz_boot_slot" = b ]; then
+        if search --no-floppy --label FROODZ_B --set=fz_b_root; then
+            set fz_uki_root="($fz_b_root)"
+            set fz_archisolabel=FROODZ_B
+        fi
+    fi
+}
+"""
+
+
+def slot_cmdline(cmdline):
+    return cmdline.replace('archisolabel=KESTREL_A64', 'archisolabel=$fz_archisolabel')
+
+
 def next_cmdline(cmdline):
     return cmdline.replace('module_blacklist=dispcc_x1e80100', 'module_blacklist=dispcc_x1e80100,msm') + ' regulator_ignore_unused'
 
@@ -99,53 +132,59 @@ if [ -z "$fz_platform_done" ]; then
 fi"""
 
 
-def entry(title, uki, cmdline, ident=None):
+def entry(title, uki, cmdline, ident=None, slots=False):
+    cmdline = slot_cmdline(cmdline) if slots else cmdline
+    uki_path = '$fz_uki_root/EFI/Linux/%s' % uki if slots else '/EFI/Linux/%s' % uki
     return '\n'.join([
         "menuentry '%s'%s {" % (title, ' --id %s' % ident if ident else ''),
         '    terminal_output console',
         '    set gfxpayload=keep',
-        '    linux /EFI/Linux/%s %s' % (uki, cmdline),
+    ] + (['    fz_pick_slot'] if slots else []) + [
+        '    linux %s %s' % (uki_path, cmdline),
         '    boot',
         '}',
     ])
 
 
-def menu(version, next_kernel=None):
+def menu(version, next_kernel=None, slots=False):
     codename = codename_for(version)
+    header = HEADER
+    if slots:
+        header = HEADER.replace('insmod all_video\n', SLOTS_HEADER + 'insmod all_video\n', 1)
     if next_kernel:
         comment = ('# FroodzOS %s menu: %s desktop on kernel %s; sound setup; keep files + sound; fallback touchpad; '
                    'recovery text console; 0.4 self-test; previous kernel %s; Windows (internal disk); firmware menu.'
                    % (version, codename, next_kernel, PREV_KERNEL))
         entries = [
-            entry('FroodzOS %s %s' % (version, codename), NEXT_UKI, next_cmdline(DESKTOP_CMDLINE)),
-            entry('FroodzOS - with sound setup', NEXT_UKI, next_cmdline(DESKTOP_CMDLINE + ' fz_sound=1')),
+            entry('FroodzOS %s %s' % (version, codename), NEXT_UKI, next_cmdline(DESKTOP_CMDLINE), slots=slots),
+            entry('FroodzOS - with sound setup', NEXT_UKI, next_cmdline(DESKTOP_CMDLINE + ' fz_sound=1'), slots=slots),
             entry('FroodzOS - keep files, with sound (needs FROODZ_PERSIST)', NEXT_UKI,
-                  next_cmdline(DESKTOP_CMDLINE + ' fz_sound=1 fz_persist=1')),
-            entry('FroodzOS - fallback touchpad driver (previous kernel %s)' % PREV_KERNEL, FALLBACK_UKI, DESKTOP_CMDLINE),
-            entry('recovery - text console, nothing saved', NEXT_UKI, next_cmdline(RECOVERY_CMDLINE), 'fz_recovery'),
-            entry('FroodzOS - 0.4 self-test (restarts once)', NEXT_UKI, next_cmdline(SELFTEST_CMDLINE), 'fz_selftest'),
-            entry('FroodzOS - previous kernel %s (use if the normal start fails)' % PREV_KERNEL, MAIN_UKI, DESKTOP_CMDLINE),
+                  next_cmdline(DESKTOP_CMDLINE + ' fz_sound=1 fz_persist=1'), slots=slots),
+            entry('FroodzOS - fallback touchpad driver (previous kernel %s)' % PREV_KERNEL, FALLBACK_UKI, DESKTOP_CMDLINE, slots=slots),
+            entry('recovery - text console, nothing saved', NEXT_UKI, next_cmdline(RECOVERY_CMDLINE), 'fz_recovery', slots=slots),
+            entry('FroodzOS - 0.4 self-test (restarts once)', NEXT_UKI, next_cmdline(SELFTEST_CMDLINE), 'fz_selftest', slots=slots),
+            entry('FroodzOS - previous kernel %s (use if the normal start fails)' % PREV_KERNEL, MAIN_UKI, DESKTOP_CMDLINE, slots=slots),
             entry('FroodzOS - previous kernel %s self-test (restarts once)' % PREV_KERNEL, MAIN_UKI,
-                  SELFTEST_CMDLINE + ' fz_entry=' + PREV_SELFTEST_ID, PREV_SELFTEST_ID),
+                  SELFTEST_CMDLINE + ' fz_entry=' + PREV_SELFTEST_ID, PREV_SELFTEST_ID, slots=slots),
             WINDOWS_ENTRY,
             "menuentry 'Firmware boot menu' {\n    exit\n}",
         ]
-        return '\n'.join([comment, HEADER, ''] + ['%s\n' % e for e in entries])
+        return '\n'.join([comment, header, ''] + ['%s\n' % e for e in entries])
     comment = ('# FroodzOS %s menu: %s desktop; sound setup; keep files + sound; fallback touchpad; '
                'recovery text console; 0.4 self-test; Windows (internal disk); firmware menu.'
                % (version, codename))
     entries = [
-        entry('FroodzOS %s %s' % (version, codename), MAIN_UKI, DESKTOP_CMDLINE),
-        entry('FroodzOS - with sound setup', MAIN_UKI, DESKTOP_CMDLINE + ' fz_sound=1'),
+        entry('FroodzOS %s %s' % (version, codename), MAIN_UKI, DESKTOP_CMDLINE, slots=slots),
+        entry('FroodzOS - with sound setup', MAIN_UKI, DESKTOP_CMDLINE + ' fz_sound=1', slots=slots),
         entry('FroodzOS - keep files, with sound (needs FROODZ_PERSIST)', MAIN_UKI,
-              DESKTOP_CMDLINE + ' fz_sound=1 fz_persist=1'),
-        entry('FroodzOS - fallback touchpad driver', FALLBACK_UKI, DESKTOP_CMDLINE),
-        entry('recovery - text console, nothing saved', MAIN_UKI, RECOVERY_CMDLINE, 'fz_recovery'),
-        entry('FroodzOS - 0.4 self-test (restarts once)', MAIN_UKI, SELFTEST_CMDLINE, 'fz_selftest'),
+              DESKTOP_CMDLINE + ' fz_sound=1 fz_persist=1', slots=slots),
+        entry('FroodzOS - fallback touchpad driver', FALLBACK_UKI, DESKTOP_CMDLINE, slots=slots),
+        entry('recovery - text console, nothing saved', MAIN_UKI, RECOVERY_CMDLINE, 'fz_recovery', slots=slots),
+        entry('FroodzOS - 0.4 self-test (restarts once)', MAIN_UKI, SELFTEST_CMDLINE, 'fz_selftest', slots=slots),
         WINDOWS_ENTRY,
         "menuentry 'Firmware boot menu' {\n    exit\n}",
     ]
-    return '\n'.join([comment, HEADER, ''] + ['%s\n' % e for e in entries])
+    return '\n'.join([comment, header, ''] + ['%s\n' % e for e in entries])
 
 
 def check_version(value):
@@ -163,12 +202,13 @@ def main():
     parser.add_argument('--version', required=True, help='release version, e.g. 0.1.0-alpha.2')
     parser.add_argument('--out', required=True, help='output grub.cfg path')
     parser.add_argument('--next-kernel', help='release of the default newer kernel, e.g. 7.3.10: makes it the default and adds the previous-kernel entries')
+    parser.add_argument('--slots', action='store_true', help='add the 0.6 two-slot update logic (fz_slot/fz_try) to every normal entry')
     args = parser.parse_args()
     problem = check_version(args.version) or (args.next_kernel is not None and check_version(args.next_kernel))
     if problem:
         parser.error(problem)
     try:
-        text = menu(args.version, args.next_kernel)
+        text = menu(args.version, args.next_kernel, slots=args.slots)
     except CodenameError as exc:
         parser.error(str(exc))
     out = pathlib.Path(args.out)

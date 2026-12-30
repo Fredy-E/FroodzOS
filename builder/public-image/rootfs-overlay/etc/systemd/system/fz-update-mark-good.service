@@ -1,0 +1,11 @@
+[Unit]
+Description=FroodzOS: mark a tried update slot good once the desktop has run for a minute
+# No After=graphical.target: that waits for multi-user.target, which starts this unit. The tool waits by itself.
+ConditionKernelCommandLine=!fz_recovery_autorun=1
+
+[Service]
+Type=exec
+ExecStart=/usr/local/sbin/fz-update mark-good --wait-desktop 900
+
+[Install]
+WantedBy=multi-user.target
