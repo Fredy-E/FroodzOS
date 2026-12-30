@@ -127,10 +127,38 @@ class EnduranceReportTests(unittest.TestCase):
                 self.assertEqual(goal["status"], "unknown")
                 self.assertEqual(goal["count"], 0)
                 self.assertEqual(goal["proof"], [])
-                self.assertEqual(goal["reason"], "no evidence format yet")
+                self.assertIn(goal["reason"], ("no evidence format yet", "no update history in the files"))
             code, text, _ = run(root)
             self.assertEqual(code, 0)
-            self.assertEqual(text.count("unknown: no evidence format yet"), 3)
+            self.assertEqual((text.count("unknown: no evidence format yet"), text.count("unknown: no update history")), (1, 2))
+    def goals_for(self, *items, extra=""):
+        """items: (action, result, boot, running slot, target slot, kernel)"""
+        with tempfile.TemporaryDirectory() as tmp:
+            keys = ("action", "result", "boot_id", "running_slot", "target_slot", "running_kernel")
+            text = "".join(json.dumps(dict(zip(keys, item), format=1, utc="20260101T0000%02dZ" % n)) + "\n" for n, item in enumerate(items))
+            folders = [Path(tmp) / "one", Path(tmp) / "two"]
+            for folder in folders:      # the same lines in two folders count once
+                (folder / "Logs").mkdir(parents=True)
+                (folder / "Logs" / "update-history.jsonl").write_text(text + extra, encoding="utf-8")
+            model = json_report(*folders)[1]
+            return [(goal_by_name(model, n)["status"], goal_by_name(model, n)["count"]) for n in ("two kernel updates", "one undone update")], model
+    def test_two_kernel_updates_and_an_undone_one(self):
+        first = [("apply", "ok", "1", "a", "b", "k1"), ("mark-good", "ok", "2", "b", "b", "k2")]
+        second = [("apply", "ok", "2", "b", "a", "k2"), ("mark-good", "ok", "3", "a", "a", "k3")]
+        undo = [("rollback", "ok", "3", "a", "b", "k3"), ("mark-good", "ok", "4", "b", "b", "k2")]
+        self.assertEqual([("not met", 1), ("not met", 0)], self.goals_for(*first)[0])
+        self.assertEqual([("met", 2), ("met", 1)], self.goals_for(*first, *second, *undo)[0])
+    def test_update_steps_that_prove_nothing(self):
+        apply = ("apply", "ok", "1", "a", "b", "k1")
+        for rest in ([], [("mark-good", "ok", "1", "b", "b", "k2")], [("mark-good", "failed", "2", "b", "b", "k2")],
+                     [("mark-good", "ok", "2", "b", "b", "k1")], [("rollback", "ok", "2", "b", "a", "k2")]):
+            self.assertEqual([("not met", 0), ("not met", 0)], self.goals_for(apply, *rest)[0], rest)
+        only_rollback = [("rollback", "ok", "1", "a", "b", "k1"), ("mark-good", "ok", "2", "b", "b", "k2")]
+        self.assertEqual([("not met", 0), ("not met", 0)], self.goals_for(*only_rollback)[0])
+    def test_new_copy_did_not_come_up_and_broken_lines(self):
+        got, model = self.goals_for(("apply", "ok", "1", "a", "b", "k1"), ("mark-good", "ok", "2", "a", "a", "k1"), extra="{broken\n[]\n")
+        self.assertEqual([("not met", 0), ("met", 1)], got)
+        self.assertEqual(2, model["broken_history_lines"])
     def test_load_goal_uses_recorded_report_value(self):
         with tempfile.TemporaryDirectory() as tmp:
             good = Path(tmp) / "good"

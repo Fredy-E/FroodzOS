@@ -28,6 +28,8 @@ before the load starts and replaced by the final one; an interrupt still writes 
 `--report-dir DIR` overrides the report destination. This gate does not change `fz-04-all`, whose
 load keeps the 100 C abort on purpose as the thermal-guard test.
 
+`--fan-compare` adds the firmware-vs-helper comparison under load (two phases plus a cool-down, per-phase minutes 2 to 15 with default 6; see [FAN.md](FAN.md)); not yet run on the laptop.
+
 ## Whole 0.5 run and the gate checker (`tools/fz-beta-gate.py`)
 
 One command runs every leg on the laptop: `sudo fz-04-all --gate05 --android --recovery`, or from

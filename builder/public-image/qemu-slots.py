@@ -44,6 +44,8 @@ SETUP = ('M=/run/archiso/bootmnt; [ -d $M/slot-test ] || { M=$(mktemp -d); sudo 
 GOOD = ('U=$(mktemp -d); mkdir -p $U/EFI/Linux $U/froodzos/aarch64; cp /tmp/st/good/* $U/; '
         'sudo -n mount --bind $M/EFI/Linux $U/EFI/Linux; sudo -n mount --bind $M/froodzos/aarch64 $U/froodzos/aarch64; ls $U')
 
+HISTORY = ['apply', 'apply', 'rollback', 'mark-good', 'apply']   # what s1 to s5 must leave in Logs/update-history.jsonl on copy A
+
 
 def steps(*commands):
     return ['echo ===S===', SETUP, WHERE] + list(commands) + ['sudo -n sync; echo ===SEND===']
@@ -167,10 +169,13 @@ def main():
             print(label, 'expected', slot or 'no login', 'got', slot_of(text), reasons[label], seconds[label], flush=True)
             if slot and slot_of(text) != slot:
                 break
+        done = subprocess.run(['mtype', '-i', str(disk) + '@@1M', '::/Logs/update-history.jsonl'], stdout=subprocess.PIPE)
+        history = [(row['action'], row['result']) for row in map(json.loads, done.stdout.decode('ascii').splitlines())]
     finally:
         disk.unlink(missing_ok=True)
     markers = evaluate(texts, reasons)
-    summary = {'tag': tag, 'passed': all(markers.values()), 'markers': markers, 'stop_reason': reasons, 'seconds': seconds,
+    markers['history_written'] = [action for action, _ in history] == HISTORY
+    summary = {'tag': tag, 'passed': all(markers.values()), 'markers': markers, 'history': history, 'stop_reason': reasons, 'seconds': seconds,
                'hardware_validated': False}
     result.write_text(json.dumps(summary, indent=2))
     print(json.dumps(summary, indent=2))

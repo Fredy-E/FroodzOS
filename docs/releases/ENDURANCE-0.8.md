@@ -34,6 +34,10 @@ the report: at least 45 minutes, a completed run, and `max_c` below 85 C.
 The highest temperature shown is the recorded report value, not a value
 calculated again from thermal samples.
 
+Updates are counted from `Logs/update-history.jsonl`, which `fz-update` writes. A kernel update counts when the new copy came up in a later
+start, was marked good, and runs another kernel than before. An undone update counts when the other copy came up after a rollback, or when a
+new copy did not come up and the old one did. Broken lines are skipped and their number is shown.
+
 ## How to run it
 
 ```
@@ -46,9 +50,7 @@ It exits 0 when the report is made and 2 for bad input.
 
 ## What cannot be counted yet
 
-Sleep cycles, two kernel updates and one undone update have no evidence
-format in the stored files yet. They always report
-`unknown: no evidence format yet` and are never reported as met.
+Sleep cycles have no evidence format yet; that goal always says `unknown`.
 
 A start that stopped before it could write a log is not in the files, so the tool cannot see it. Compare the number of boots in the
 report with the number of starts that were asked for.

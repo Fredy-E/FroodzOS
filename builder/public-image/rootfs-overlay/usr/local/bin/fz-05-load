@@ -12,8 +12,11 @@ entry.  A partial report is saved before the load starts and replaced by the fin
 power-off or a closed session during the load cannot lose the earlier results.
 """
 import argparse
+import glob
+import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -29,6 +32,16 @@ MIN_MINUTES = 1.0
 MAX_MINUTES = 60.0
 DEFAULT_ABORT_C = 95.0
 MAX_ABORT_C = 95.0
+FAN_COMPARE_DEFAULT_MINUTES = 6.0
+FAN_COMPARE_MIN_MINUTES = 2.0
+FAN_COMPARE_MAX_MINUTES = 15.0
+SAMPLE_STEP_S = 5.0
+COOL_DOWN_TARGET_C = 55.0
+COOL_DOWN_LIMIT_S = 360.0
+HELPER_STOP_GRACE_S = 20.0
+HELPER_START_PROBE_S = 0.5
+LOAD_FINISH_WAIT_S = 30.0
+LOAD_STOP_WAIT_S = 10.0
 
 
 def powercheck_tool():
@@ -80,16 +93,474 @@ def summary(value, minutes, load, results):
         BOOT_ENTRY, value, minutes, load_detail(results) or "no load result")
 
 
+def monotonic():
+    return time.monotonic()
+
+
+def pause(seconds):
+    if seconds > 0:
+        time.sleep(seconds)
+
+
+def sbin_tool(name, env_name):
+    return os.environ.get(env_name) or fz_diag.tool_path(
+        name, os.path.normpath(os.path.join(HERE, "..", "sbin")))
+
+
+def fan_tool():
+    return sbin_tool("fz-fan", "FZ_FAN_TOOL")
+
+
+def fan_helper_tool():
+    return sbin_tool("fz-fan-helper", "FZ_FAN_HELPER_TOOL")
+
+
+_POWERCHECK_MODULE = [None]
+
+
+def powercheck_module():
+    """The read-only helpers of fz-powercheck (thermal zones, CPU zones, cpufreq caps)."""
+    if _POWERCHECK_MODULE[0] is None:
+        import importlib.machinery
+        import importlib.util
+        path = os.path.join(HERE, "fz-powercheck")
+        loader = importlib.machinery.SourceFileLoader("fz_powercheck_for_load", path)
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[loader.name] = module
+        loader.exec_module(module)
+        _POWERCHECK_MODULE[0] = module
+    return _POWERCHECK_MODULE[0]
+
+
+def thermal_root():
+    return (os.environ.get("FZ_POWERCHECK_THERMAL")
+            or getattr(powercheck_module(), "THERMAL_ROOT", "/sys/class/thermal"))
+
+
+def cpufreq_root():
+    return (os.environ.get("FZ_POWERCHECK_CPUFREQ")
+            or getattr(powercheck_module(), "CPFREQ_ROOT", "/sys/devices/system/cpu/cpufreq"))
+
+
+def cpu_temp_c():
+    pc = powercheck_module()
+    zones = pc.thermal_zones(thermal_root())
+    cpu = pc.cpu_readings(zones)
+    if not cpu:
+        return None
+    hottest = max(cpu, key=lambda zone: zone["temp_mc"])
+    return round(hottest["temp_mc"] / 1000.0, 1)
+
+
+def cap_fraction():
+    pc = powercheck_module()
+    fractions = []
+    for entry in pc.cpufreq_cap_start(cpufreq_root()):
+        cpuinfo = entry.get("cpuinfo_max_khz")
+        current = entry.get("start_scaling_max_khz")
+        if cpuinfo and current:
+            fractions.append(float(current) / float(cpuinfo))
+    return round(max(fractions), 4) if fractions else None
+
+
+def fan_rpm():
+    rc, out = fz_diag.run([fan_tool(), "status", "--json"], timeout=15)
+    if rc != 0:
+        return None
+    try:
+        data = json.loads(out)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    rpm = data.get("rpm")
+    if isinstance(rpm, int) and not isinstance(rpm, bool) and rpm >= 0:
+        return rpm
+    return None
+
+
+def take_sample(started):
+    return {"elapsed_s": round(monotonic() - started, 3),
+            "temp_c": cpu_temp_c(),
+            "rpm": fan_rpm(),
+            "cap": cap_fraction()}
+
+
+def summarize_samples(samples):
+    temps = [s["temp_c"] for s in samples if s.get("temp_c") is not None]
+    rpms = [s["rpm"] for s in samples if s.get("rpm") is not None]
+    caps = [s["cap"] for s in samples if s.get("cap") is not None]
+    end = samples[-1]["elapsed_s"] if samples else 0.0
+    recent = [s for s in samples if s.get("elapsed_s", 0.0) >= end - 60.0]
+    recent_temps = [s["temp_c"] for s in recent if s.get("temp_c") is not None]
+    recent_rpms = [s["rpm"] for s in recent if s.get("rpm") is not None]
+    return {"max_temp_c": max(temps) if temps else None,
+            "mean_last60_temp_c": round(sum(recent_temps) / len(recent_temps), 2) if recent_temps else None,
+            "max_rpm": max(rpms) if rpms else None,
+            "mean_last60_rpm": round(sum(recent_rpms) / len(recent_rpms), 1) if recent_rpms else None,
+            "min_cap_fraction": min(caps) if caps else None,
+            "mean_cap_fraction": round(sum(caps) / len(caps), 4) if caps else None}
+
+
+def newest_report(directory):
+    paths = sorted(glob.glob(os.path.join(directory, "*.json")), key=os.path.getmtime)
+    if not paths:
+        return None
+    try:
+        with open(paths[-1], encoding="utf-8") as fh:
+            body = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def start_process(argv):
+    return subprocess.Popen(argv)
+
+
+def launch_load(minutes, abort_c, report_dir):
+    cmd = [powercheck_tool(), "--load", "--minutes", str(minutes), "--abort-c", str(abort_c),
+           "--report-dir", report_dir]
+    print("\n$ " + " ".join(cmd), flush=True)
+    return start_process(cmd)
+
+
+def launch_helper():
+    return start_process([fan_helper_tool()])
+
+
+def helper_exit_reason(helper):
+    rc = helper.poll()
+    if rc is None:
+        return None
+    if rc == 2:
+        return "helper refused (exit 2)"
+    return "helper exited early (exit %s)" % rc
+
+
+def probe_helper(helper):
+    for _ in range(max(1, int(HELPER_START_PROBE_S / 0.02))):
+        if helper.poll() is not None:
+            break
+        time.sleep(0.02)
+    return helper_exit_reason(helper)
+
+
+def stop_process(proc, grace):
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=grace)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+    except OSError:
+        pass
+
+
+def stop_helper(helper):
+    killed = False
+    problem = None
+    try:
+        if helper.poll() is None:
+            helper.terminate()
+            try:
+                helper.wait(timeout=HELPER_STOP_GRACE_S)
+            except subprocess.TimeoutExpired:
+                helper.kill()
+                killed = True
+                try:
+                    helper.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    problem = "helper still alive after SIGKILL"
+        else:
+            try:
+                helper.wait(timeout=1)
+            except Exception:  # noqa: BLE001 - already gone
+                pass
+    except BaseException as exc:  # noqa: BLE001 - cleanup must always reach release
+        if isinstance(exc, OSError) and helper.poll() is not None:
+            pass
+        else:
+            problem = "stopping helper failed: %s" % (str(exc) or exc.__class__.__name__)
+    return killed, problem
+
+
+def release_fan():
+    try:
+        rc, out = fz_diag.run([fan_tool(), "release"], timeout=30)
+        return rc, out
+    except BaseException as exc:  # noqa: BLE001 - release failure is a result, not an escape
+        return 1, str(exc) or exc.__class__.__name__
+
+
+def cool_down():
+    started = monotonic()
+    deadline = started + COOL_DOWN_LIMIT_S
+    temp = cpu_temp_c()
+    while True:
+        now = monotonic()
+        if temp is not None and temp <= COOL_DOWN_TARGET_C:
+            return {"target_c": COOL_DOWN_TARGET_C, "limit_s": COOL_DOWN_LIMIT_S,
+                    "seconds": round(now - started, 1), "final_temp_c": temp, "reached": True}
+        if now >= deadline:
+            return {"target_c": COOL_DOWN_TARGET_C, "limit_s": COOL_DOWN_LIMIT_S,
+                    "seconds": round(now - started, 1), "final_temp_c": temp, "reached": False}
+        pause(min(SAMPLE_STEP_S, max(0.0, deadline - now)))
+        temp = cpu_temp_c()
+
+
+def empty_phase(reason):
+    return {"summary": summarize_samples([]), "samples": [], "ok": False, "reason": reason, "load": None}
+
+
+def empty_compare_data(args, reason):
+    return {"minutes": float(args.minutes), "abort_c": float(args.abort_c),
+            "firmware": empty_phase(reason), "helper": empty_phase(reason),
+            "cool_down": None, "helper_started": False,
+            "release": {"ok": None, "exit": None, "killed": False},
+            "ok": False, "reason": reason}
+
+
+def run_load_phase(minutes, abort_c, load_dir, helper=None):
+    os.makedirs(load_dir, exist_ok=True)
+    samples = []
+    failure = None
+    caught = None
+    body = None
+    info = None
+    proc = None
+    full_time = False
+    load_done = False
+    duration = float(minutes) * 60.0
+    started = monotonic()
+    deadline = started + duration
+    try:
+        proc = launch_load(minutes, abort_c, load_dir)
+        while True:
+            sample = take_sample(started)
+            samples.append(sample)
+            temp = sample["temp_c"]
+            if temp is not None and temp >= abort_c:
+                failure = "abort at or above %.1f C" % abort_c
+                break
+            if helper is not None:
+                reason = helper_exit_reason(helper)
+                if reason:
+                    failure = reason
+                    break
+            now = monotonic()
+            if now >= deadline:
+                full_time = True
+                break
+            if not load_done and proc.poll() is not None:
+                body = newest_report(load_dir)
+                info = body.get("load") if isinstance(body, dict) else None
+                if isinstance(info, dict):
+                    load_done = True
+                    if info.get("stopped") != "completed":
+                        failure = "load stopped: %s" % info.get("stopped")
+                        break
+                elif now < deadline - 1.0:
+                    failure = "load exited early (exit %s) without a report" % proc.returncode
+                    break
+            pause(min(SAMPLE_STEP_S, max(0.0, deadline - now)))
+    except BaseException as exc:  # noqa: BLE001 - every error still stops the load and reports
+        if isinstance(exc, (KeyboardInterrupt, fz_diag.Interrupted)):
+            caught = exc
+            failure = failure or ("interrupted (%s)" % (str(exc) or "Ctrl-C"))
+        else:
+            failure = failure or ("error: %s" % exc)
+    finally:
+        if proc is not None:
+            stop_error = None
+            try:
+                if proc.poll() is None:
+                    if full_time and failure is None and caught is None:
+                        try:
+                            proc.wait(timeout=LOAD_FINISH_WAIT_S)
+                        except subprocess.TimeoutExpired:
+                            stop_error = "load did not finish within %g s" % LOAD_FINISH_WAIT_S
+                            stop_process(proc, LOAD_STOP_WAIT_S)
+                    else:
+                        stop_process(proc, LOAD_STOP_WAIT_S)
+                else:
+                    try:
+                        proc.wait(timeout=1)
+                    except Exception:  # noqa: BLE001 - already reaped
+                        pass
+            except BaseException as exc:  # noqa: BLE001 - cleanup must not skip the report
+                stop_error = stop_error or ("stopping load failed: %s" % (str(exc) or exc.__class__.__name__))
+            if stop_error and failure is None:
+                failure = stop_error
+        body = body or newest_report(load_dir)
+        info = body.get("load") if isinstance(body, dict) else info
+    summary = summarize_samples(samples)
+    if failure is None:
+        if not full_time:
+            failure = "phase did not run the full time"
+        elif not isinstance(info, dict):
+            failure = "no load report%s" % ("" if proc is None else " (exit %s)" % proc.returncode)
+        elif info.get("stopped") != "completed":
+            failure = "load stopped: %s" % info.get("stopped")
+        elif proc is not None and proc.returncode not in (0, None):
+            failure = "load exited %s" % proc.returncode
+        elif summary["max_temp_c"] is None:
+            failure = "no CPU temperature recorded"
+        elif info.get("max_c") is None:
+            failure = "no load maximum temperature recorded"
+        elif info.get("max_c") >= abort_c or summary["max_temp_c"] >= abort_c:
+            failure = "abort at or above %.1f C" % abort_c
+    result = {"summary": summary, "samples": samples, "ok": failure is None,
+              "reason": failure or "", "load": info}
+    return result, caught
+
+
+def _fmt_number(value, pattern):
+    return "?" if value is None else pattern % value
+
+
+def fan_compare_detail(a, b, failure=""):
+    def pair(first, second, pattern):
+        left = _fmt_number(first, pattern)
+        right = _fmt_number(second, pattern)
+        return "%s/%s" % (left, right)
+
+    temp_delta = (None if a.get("max_temp_c") is None or b.get("max_temp_c") is None
+                  else b["max_temp_c"] - a["max_temp_c"])
+    mean_delta = (None if a.get("mean_last60_temp_c") is None or b.get("mean_last60_temp_c") is None
+                  else b["mean_last60_temp_c"] - a["mean_last60_temp_c"])
+    core = ("firmware max/last60 %s C, %s RPM, cap min/mean %s; "
+            "helper %s C, %s RPM, cap %s; delta(max/last60) %s C"
+            % (pair(a.get("max_temp_c"), a.get("mean_last60_temp_c"), "%.1f"),
+               pair(a.get("max_rpm"), a.get("mean_last60_rpm"), "%.0f"),
+               pair(a.get("min_cap_fraction"), a.get("mean_cap_fraction"), "%.2f"),
+               pair(b.get("max_temp_c"), b.get("mean_last60_temp_c"), "%.1f"),
+               pair(b.get("max_rpm"), b.get("mean_last60_rpm"), "%.0f"),
+               pair(b.get("min_cap_fraction"), b.get("mean_cap_fraction"), "%.2f"),
+               pair(temp_delta, mean_delta, "%+.1f")))
+    if failure:
+        room = 199 - len(core) - len("; FAIL: ")
+        if room > 0:
+            core += "; FAIL: " + failure[:room]
+    return core[:199]
+
+
+def run_fan_compare(args, results, staging, data):
+    pending = None
+    failure = None
+    phase_a = empty_phase("not run")
+    phase_b = empty_phase("not run")
+    cool = None
+    helper = None
+    helper_started = False
+    helper_rc = None
+    killed = False
+    stop_problem = None
+    release_rc = None
+    release_out = ""
+    try:
+        phase_a, caught = run_load_phase(args.minutes, args.abort_c, os.path.join(staging, "load-a"))
+        if caught is not None:
+            pending = caught
+            failure = phase_a["reason"]
+        elif not phase_a["ok"]:
+            failure = phase_a["reason"] or "phase A failed"
+        if failure is None:
+            cool = cool_down()
+            try:
+                helper = launch_helper()
+            except OSError as exc:
+                failure = "helper could not start: %s" % exc
+                phase_b = empty_phase(failure)
+            else:
+                helper_started = True
+                refusal = probe_helper(helper)
+                if refusal:
+                    failure = refusal
+                    phase_b = empty_phase(refusal)
+                else:
+                    phase_b, caught = run_load_phase(args.minutes, args.abort_c,
+                                                     os.path.join(staging, "load-b"), helper=helper)
+                    if caught is not None:
+                        pending = caught
+                        failure = phase_b["reason"]
+                    elif not phase_b["ok"]:
+                        failure = phase_b["reason"] or "phase B failed"
+    except BaseException as exc:  # noqa: BLE001 - cleanup and report still happen
+        if isinstance(exc, (KeyboardInterrupt, fz_diag.Interrupted)):
+            pending = exc
+            failure = failure or ("interrupted (%s)" % (str(exc) or "Ctrl-C"))
+        else:
+            failure = failure or ("error: %s" % exc)
+    finally:
+        if helper_started and helper is not None:
+            killed, stop_problem = stop_helper(helper)
+            helper_rc = helper.returncode
+        if helper_started:
+            release_rc, release_out = release_fan()
+            if release_rc != 0:
+                print("!!! FAN COMPARE: fz-fan release FAILED (exit %s): %s"
+                      % (release_rc, (release_out or "")[:200]), file=sys.stderr, flush=True)
+                print("!!! FAN COMPARE: FAN CONTROL MAY NOT BE RETURNED TO FIRMWARE; "
+                      "run 'sudo fz-fan release' and check the fan", file=sys.stderr, flush=True)
+    if helper_started and not killed and helper_rc not in (None, 0) and failure is None:
+        failure = "helper exited %s after SIGTERM (give-back failed)" % helper_rc
+        print("!!! FAN COMPARE: helper exited %s without a clean give-back; "
+              "fz-fan release was run and control must be checked" % helper_rc, file=sys.stderr, flush=True)
+    if helper_started and release_rc != 0:
+        message = "fz-fan release failed (exit %s)" % release_rc
+        failure = (failure + "; " + message) if failure else message
+    if stop_problem:
+        failure = (failure + "; " + stop_problem) if failure else stop_problem
+    if killed:
+        message = "helper did not stop on SIGTERM; SIGKILLed, release sent"
+        failure = (failure + "; " + message) if failure else message
+    control_returned = bool(helper_started and release_rc == 0 and stop_problem is None)
+    ok = bool(phase_a["ok"] and phase_b["ok"] and control_returned and failure is None and pending is None)
+    detail = fan_compare_detail(phase_a["summary"], phase_b["summary"], failure or "")
+    data.clear()
+    data.update({"minutes": float(args.minutes), "abort_c": float(args.abort_c),
+                 "firmware": phase_a, "helper": phase_b, "cool_down": cool,
+                 "helper_started": helper_started,
+                 "release": {"ok": release_rc == 0 if helper_started else None,
+                             "exit": release_rc, "killed": killed},
+                 "ok": ok, "reason": failure or ""})
+    fz_diag.add(results, "fan-compare", "Fan comparison under load (firmware vs helper)",
+                fz_diag.PASS if ok else fz_diag.FAIL, detail, source=TOOL)
+    if pending is not None:
+        raise pending
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="FroodzOS 0.5 B5 long CPU load gate (45 min, abort 95 C).")
-    parser.add_argument("--minutes", type=float, default=DEFAULT_MINUTES,
-                        help="load duration in minutes, 1 to 60 (default 45)")
+    parser.add_argument("--minutes", type=float, default=None,
+                        help="load duration in minutes, 1 to 60 (default 45; with --fan-compare 2 to 15, default 6)")
+    parser.add_argument("--fan-compare", action="store_true",
+                        help="compare firmware fan control with fz-fan-helper under load")
     parser.add_argument("--abort-c", type=float, default=DEFAULT_ABORT_C,
                         help="load abort/fail temperature, at most 95 C (default 95)")
     parser.add_argument("--report-dir", default="", help="write the report here instead of the stick")
     args = parser.parse_args(argv)
-    if not MIN_MINUTES <= args.minutes <= MAX_MINUTES:
-        parser.error("--minutes must be between %g and %g" % (MIN_MINUTES, MAX_MINUTES))
+    if args.fan_compare:
+        if args.minutes is None:
+            args.minutes = FAN_COMPARE_DEFAULT_MINUTES
+        if not FAN_COMPARE_MIN_MINUTES <= args.minutes <= FAN_COMPARE_MAX_MINUTES:
+            parser.error("--minutes must be between %g and %g with --fan-compare"
+                         % (FAN_COMPARE_MIN_MINUTES, FAN_COMPARE_MAX_MINUTES))
+    else:
+        if args.minutes is None:
+            args.minutes = DEFAULT_MINUTES
+        if not MIN_MINUTES <= args.minutes <= MAX_MINUTES:
+            parser.error("--minutes must be between %g and %g" % (MIN_MINUTES, MAX_MINUTES))
     if args.abort_c <= 0:
         parser.error("--abort-c must be greater than zero")
     if args.abort_c > MAX_ABORT_C:
@@ -101,8 +572,13 @@ def main(argv=None):
     staging = tempfile.mkdtemp(prefix="fz-05-load-")
     written = []
     load = None
-    print("FroodzOS 0.5 B5 long CPU load gate: %g min, abort %.1f C\n"
-          % (args.minutes, args.abort_c), flush=True)
+    compare_data = {}
+    if args.fan_compare:
+        print("FroodzOS 0.5 B5 fan comparison load gate: %g min per phase, abort %.1f C\n"
+              % (args.minutes, args.abort_c), flush=True)
+    else:
+        print("FroodzOS 0.5 B5 long CPU load gate: %g min, abort %.1f C\n"
+              % (args.minutes, args.abort_c), flush=True)
     try:
         os.chmod(staging, 0o777)
         power_dir = os.path.join(staging, "power")
@@ -115,23 +591,43 @@ def main(argv=None):
                                     power_dir, 900, results, "fz-powercheck")
             problem = precheck_problem(results)
             if fz_diag.desktop_thermal_stop_active():
-                fz_diag.add(results, "load", "Long CPU load below %.1f C" % args.abort_c, fz_diag.FAIL,
-                            "not started: " + fz_diag.DESKTOP_STOP_TEXT, source=TOOL)
+                if args.fan_compare:
+                    reason = "not started: " + fz_diag.DESKTOP_STOP_TEXT
+                    compare_data.update(empty_compare_data(args, reason))
+                    fz_diag.add(results, "fan-compare", "Fan comparison under load (firmware vs helper)",
+                                fz_diag.FAIL, reason, source=TOOL)
+                else:
+                    fz_diag.add(results, "load", "Long CPU load below %.1f C" % args.abort_c, fz_diag.FAIL,
+                                "not started: " + fz_diag.DESKTOP_STOP_TEXT, source=TOOL)
             elif problem:
-                fz_diag.add(results, "load", "Long CPU load below %.1f C" % args.abort_c, fz_diag.FAIL,
-                            "not started: " + problem, source=TOOL)
+                if args.fan_compare:
+                    reason = "not started: " + problem
+                    compare_data.update(empty_compare_data(args, reason))
+                    fz_diag.add(results, "fan-compare", "Fan comparison under load (firmware vs helper)",
+                                fz_diag.FAIL, reason, source=TOOL)
+                else:
+                    fz_diag.add(results, "load", "Long CPU load below %.1f C" % args.abort_c, fz_diag.FAIL,
+                                "not started: " + problem, source=TOOL)
             else:
                 write_partial(results, args, started, stamp)
-                timeout = max(180, int(args.minutes * 60) + 180)
-                body = fz_diag.run_and_collect(
-                    powercheck_tool(), ["--load", "--minutes", str(args.minutes), "--abort-c", str(args.abort_c)],
-                    load_dir, timeout, results, "fz-powercheck-load", live=True)
-                if isinstance(body, dict) and isinstance(body.get("load"), dict):
-                    load = body["load"]
+                if args.fan_compare:
+                    run_fan_compare(args, results, staging, compare_data)
+                else:
+                    timeout = max(180, int(args.minutes * 60) + 180)
+                    body = fz_diag.run_and_collect(
+                        powercheck_tool(), ["--load", "--minutes", str(args.minutes), "--abort-c", str(args.abort_c)],
+                        load_dir, timeout, results, "fz-powercheck-load", live=True)
+                    if isinstance(body, dict) and isinstance(body.get("load"), dict):
+                        load = body["load"]
+        if args.fan_compare and not compare_data:
+            reason = next((row.get("detail", "") for row in results if row.get("id") == "fan-compare"), "")
+            compare_data.update(empty_compare_data(args, reason or "not run"))
         value, counts = fz_diag.verdict(results)
         extra = {"boot_entry": BOOT_ENTRY}
         if load is not None:
             extra["load"] = load
+        if compare_data:
+            extra["fan_compare"] = compare_data
         dirs = fz_diag.report_dirs(args.report_dir, create=not args.report_dir)
         written = fz_diag.write_reports(TOOL, results, dirs, started, extra=extra, stamp=stamp)
         if not written:
@@ -139,7 +635,14 @@ def main(argv=None):
         print("\n%s verdict: %s (%s)" % (BOOT_ENTRY, value, ", ".join("%s %d" % (k, n) for k, n in counts.items())))
         if written:
             print("Report: " + ", ".join(written))
-        print("SUMMARY " + summary(value, args.minutes, load, results))
+        if args.fan_compare and compare_data:
+            compare_line = "%s %s: %s" % (
+                BOOT_ENTRY, value,
+                fan_compare_detail(compare_data["firmware"]["summary"], compare_data["helper"]["summary"],
+                                   compare_data.get("reason", "")))
+            print("SUMMARY " + compare_line)
+        else:
+            print("SUMMARY " + summary(value, args.minutes, load, results))
         print("NEXT: shut down (systemctl poweroff); this gate is evidence only if the summary says PASS.")
         return 0 if value == "PASS" else 1
     finally:

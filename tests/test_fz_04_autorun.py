@@ -41,13 +41,13 @@ class Validate(unittest.TestCase):
     def test_a_good_request_is_cleaned(self):
         got, why = AUTO.validate(request())
         self.assertEqual((got, why), ({"id": "20261207T100000Z", "then": "windows", "load": False, "recovery": False,
-                                       "gate05": False, "android": False, "minutes": 10.0, "rearm": False,
-                                       "extra": []}, ""))
+                                       "gate05": False, "fan_compare": False, "android": False, "minutes": 10.0,
+                                       "rearm": False, "extra": []}, ""))
 
     def test_defaults_when_optional_keys_are_missing(self):
         got, _ = AUTO.validate(json.dumps({"version": 1, "id": "abc", "created_epoch": int(time.time())}))
         self.assertEqual(got, {"id": "abc", "then": "poweroff", "load": False, "recovery": False, "gate05": False,
-                               "android": False, "minutes": 10.0, "rearm": False, "extra": []})
+                               "fan_compare": False, "android": False, "minutes": 10.0, "rearm": False, "extra": []})
 
     def test_extra_is_an_optional_list_of_known_ids(self):
         got, why = AUTO.validate(request(extra=["fan", "audio"]))

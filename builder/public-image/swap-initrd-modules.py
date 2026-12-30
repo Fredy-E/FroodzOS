@@ -9,6 +9,7 @@ modules by path, plus everything they depend on in the new kernel. Every other e
 A module the new kernel does not have is reported; the MUST list stops the build, because the stick could not start without it.
 """
 import lzma
+import os
 import re
 import shutil
 import subprocess
@@ -77,21 +78,42 @@ def choose(wanted, deps, builtin):
     return sorted(have), sorted(missing)
 
 
-def archive(kept, files, dirs):
-    """A newc archive: the kept entries, then new directories and files, then the trailer."""
+MTIME_OFFSET = 6 + 8 * 5
+
+
+def fixed_epoch():
+    value = os.environ.get('FZ_EPOCH')
+    if not value:
+        value = os.environ.get('SOURCE_DATE_EPOCH', '')
+    if value == '':
+        return None
+    if not value.isdigit():
+        raise ValueError('FZ_EPOCH/SOURCE_DATE_EPOCH must be digits only')
+    return int(value)
+
+
+def with_mtime(raw, epoch):
+    if epoch is None:
+        return raw
+    stamp = ('%08X' % (epoch & 0xFFFFFFFF)).encode('ascii')
+    return raw[:MTIME_OFFSET] + stamp + raw[MTIME_OFFSET + 8:]
+
+
+def archive(kept, files, dirs, epoch=None):
+    """A newc archive: the kept entries, then sorted directories and files, then the trailer."""
     trailer = kept[-1]
     assert trailer.name == cpio.TRAILER
     ino = cpio._next_ino(kept)
     present = {e.name.rstrip('/') for e in kept}
-    out = [e.raw for e in kept[:-1]]
-    for name in dirs:
+    out = [with_mtime(e.raw, epoch) for e in kept[:-1]]
+    for name in sorted(dirs):
         if name not in present:
-            out.append(cpio._entry(name + '/', mode=cpio.DIR_MODE, ino=ino, nlink=2))
+            out.append(with_mtime(cpio._entry(name + '/', mode=cpio.DIR_MODE, ino=ino, nlink=2), epoch))
             ino += 1
-    for name, data in files:
-        out.append(cpio._entry(name, data, ino=ino))
+    for name, data in sorted(files, key=lambda item: item[0]):
+        out.append(with_mtime(cpio._entry(name, data, ino=ino), epoch))
         ino += 1
-    return b''.join(out) + trailer.raw
+    return b''.join(out) + with_mtime(trailer.raw, epoch)
 
 
 def parents(names):
@@ -103,6 +125,7 @@ def parents(names):
 
 
 def swap(blob, root, release):
+    epoch = fixed_epoch()
     root = Path(root)
     tree = root / MODULES / release
     deps = parse_dep((tree / 'modules.dep').read_text(encoding='utf-8'))
@@ -131,8 +154,8 @@ def swap(blob, root, release):
         early = [(prefix + rel, (stage / rel).read_bytes()) for rel in chosen]
         index = [(prefix + p.name, p.read_bytes()) for p in sorted(stage.glob('modules.*'))
                  if p.name.endswith('.bin') or p.name in ('modules.devname', 'modules.softdep')]
-    new_head = archive(without_modules(head), early, parents([n for n, _ in early]))
-    new_main = archive(without_modules(main), index, parents([n for n, _ in index]))
+    new_head = archive(without_modules(head), early, parents([n for n, _ in early]), epoch)
+    new_main = archive(without_modules(main), index, parents([n for n, _ in index]), epoch)
     packed = lzma.compress(new_main, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC32, preset=6)
     pad = b'\0' * (-len(new_head) % 512)
     return new_head + pad + packed, chosen, missing

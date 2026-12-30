@@ -2,8 +2,8 @@
 
 `fz-fan` is a standard-library Python tool for exactly one laptop: the Lenovo
 IdeaPad Slim 3 15Q8X10 (model 83N3, EC firmware 1.24.0). Fan reading has worked
-on the laptop (1,758 RPM at 35 C); setting it has only been tested against a
-simulated controller. **Not yet run on the laptop** for control.
+on the laptop (1,758 RPM at 35 C), and so has one bounded test that sets it.
+The helper, which controls it all the time, is **not yet run on the laptop**.
 
 ## Commands
 
@@ -122,10 +122,16 @@ Reported by those projects: PWM 75 was about 1,500 RPM and PWM 128 about
 2,400-2,800 RPM. The tool defaults to 128, the lowest value omarchy-slim3x
 verified on real hardware, and never goes above 160.
 
+## Comparison under load
+
+**Not yet run on the laptop.** `sudo fz-05-load --fan-compare --minutes 6` (each phase 2 to 15 minutes, stop at 95 C) runs the same
+all-core load twice: first with the firmware's fan control, then, after cooling down to 55 C or 6 minutes, with `fz-fan-helper` as a child.
+Every 5 s it records the hottest CPU zone, the fan RPM and the CPU speed cap. The check `fan-compare` is PASS when both phases ran in full
+and the firmware has control again; it does not say which side was cooler, the numbers beside it do. The helper always ends with SIGTERM and
+20 s of grace, and `fz-fan release` follows in every case. From Windows: One-Shot switches `-Gate05 -FanCompare`.
+
 ## Not yet proven on the laptop
 
-The helper, its curve, watchdog and fail-safes are unit-tested only against a
-simulated controller. Real control may differ: the EC may ignore some PWM
-values, spin up slowly, report RPM late, or react badly to a quick give-back.
-The first laptop check should be `fz-fan status`, then `fz-fan test --yes`
-with supervision while watching temperature and RPM.
+The bounded test passed on the laptop on 2026-12-30: 1,782 RPM rose to 2,802 RPM at PWM 128, then the firmware took over again. The helper,
+its curve, its watchdog and its fail-safes are unit-tested only against a simulated controller. The controller may ignore some PWM values,
+spin up slowly or report RPM late.

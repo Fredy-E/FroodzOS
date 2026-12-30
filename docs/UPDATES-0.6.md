@@ -67,6 +67,13 @@ The owner still has to choose: where the update private key lives (offline mediu
 - `apply` and `rollback` need `--yes`; without it they change nothing.
 - The target partition must be on the same disk as the running stick and have the exact label of the target slot (`FROODZ_B` for slot B, `KESTREL_A64` for slot A when running from B).  Internal disks (and any other disk) are refused even with the right label.  The `FROODZ_PERSIST` partition is never searched, mounted or written by this tool.
 
+## Update history
+
+`apply`, `rollback` and `mark-good` each add one line to `Logs/update-history.jsonl` on slot A, whichever copy runs: time, start number (boot id),
+action, result, running slot, target slot and running kernel, for `apply` also version and build ID. An ordinary start writes nothing. Refusals
+before the slots are opened (a bad signature, an older version) are not noted. If the line cannot be written, there is a warning and the result
+of the command stays the same. The file stops at 1 MiB. `tools/endurance-report.py` counts it for the 0.8 goals.
+
 ## What happens if power fails at step N
 
 Steps below are the write steps of `apply`; all happen after signature, manifest and source-hash checks pass.  The old slot is the default until the final `fz_try` write commits the trial.
