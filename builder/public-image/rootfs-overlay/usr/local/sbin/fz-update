@@ -23,8 +23,10 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -43,6 +45,8 @@ PERSIST_LABEL = "FROODZ_PERSIST"
 ALLOWED_TARGET_DIRS = ("EFI/Linux/", "froodzos/")
 SPACE_MARGIN = 16 * 1024 * 1024   # folders, slot record and FAT rounding
 SLOT_RECORD = "fz-slot.json"
+HISTORY = ("Logs", "update-history.jsonl")   # on slot A, like grubenv: one history whichever copy runs
+HISTORY_MAX = 1024 * 1024
 MAX_FILES = 64
 MAX_FILE_BYTES = 4 * 1024 * 1024 * 1024 - 1
 MAX_TOTAL_BYTES = 6 * 1024 * 1024 * 1024
@@ -811,6 +815,43 @@ def check_target(info, target):
     return record
 
 
+def record_history(mounts, action, result, target, manifest=None):
+    """One JSON line of evidence on slot A.  A failure here never changes the result of the command."""
+    try:
+        logs = os.path.join(mounts.path("a", rw=True), HISTORY[0])
+        path = os.path.join(logs, HISTORY[1])
+        entry = {"format": 1, "utc": fz_diag.utc_stamp(), "action": action, "result": result,
+                 "boot_id": os.environ.get("FZ_UPDATE_BOOT_ID") or fz_diag.boot_id(),
+                 "running_slot": mounts.info["active"], "target_slot": target,
+                 "running_kernel": os.environ.get("FZ_UPDATE_KERNEL") or platform.release()}
+        if manifest:
+            entry.update(version=manifest["version"], build_id=manifest["build_id"])
+        line = (json.dumps(entry, sort_keys=True) + "\n").encode("ascii")
+        if os.path.islink(logs) or os.path.islink(path):
+            raise OSError("a link is in the way")
+        os.makedirs(logs, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o644)
+        with os.fdopen(fd, "ab") as handle:
+            state = os.fstat(fd)
+            if not stat.S_ISREG(state.st_mode) or state.st_size + len(line) > HISTORY_MAX:
+                raise OSError("not a regular file, or it reached 1 MiB")
+            handle.write(line)
+            handle.flush()
+            os.fsync(fd)
+    except (OSError, UpdateError, ValueError, subprocess.SubprocessError) as exc:
+        sys.stderr.write("fz-update: warning: update history not written: %s\n" % exc)
+
+
+def start_is_news(slot_a):
+    """True when the last history line staged another copy: this start then shows which copy really came up."""
+    try:
+        with open(os.path.join(slot_a, *HISTORY), "rb") as handle:
+            last = json.loads(handle.read(HISTORY_MAX).splitlines()[-1])
+        return last["action"] in ("apply", "rollback") and last["result"] == "ok"
+    except (OSError, ValueError, IndexError, KeyError, TypeError):
+        return False
+
+
 def cmd_verify(args):
     manifest = verify_update(args.dir, allow_older=args.allow_older)
     print("fz-update: verified version %s (build %s): %d file(s)"
@@ -853,6 +894,10 @@ def cmd_apply(args):
         write_slot_record(target_dir, target, manifest)
         gpath = grubenv_path(mounts, rw=True)
         update_grubenv(gpath, lambda variables: variables.__setitem__("fz_try", target))
+        record_history(mounts, "apply", "ok", target, manifest)
+    except (UpdateError, OSError):
+        record_history(mounts, "apply", "failed", target, manifest)
+        raise
     finally:
         mounts.close()
     print("fz-update: applied version %s (build %s) to slot %s; next start tries slot %s"
@@ -871,10 +916,13 @@ def cmd_mark_good(args):
         known = effective_slot(variables)
         active = info["active"]
         if active == known:
+            if start_is_news(mounts.path("a")):
+                record_history(mounts, "mark-good", "ok", active)
             print("fz-update: slot %s is already the known-good slot" % active)
             return 0
         gpath = grubenv_path(mounts, rw=True)
         update_grubenv(gpath, lambda current: current.__setitem__("fz_slot", active))
+        record_history(mounts, "mark-good", "ok", active)
     finally:
         mounts.close()
     print("fz-update: slot %s marked good" % active)
@@ -894,6 +942,10 @@ def cmd_rollback(args):
             raise UpdateError("slot %s has no complete system to roll back to" % target)
         gpath = grubenv_path(mounts, rw=True)
         update_grubenv(gpath, lambda variables: variables.__setitem__("fz_try", target))
+        record_history(mounts, "rollback", "ok", target)
+    except (UpdateError, OSError):
+        record_history(mounts, "rollback", "failed", target)
+        raise
     finally:
         mounts.close()
     print("fz-update: rollback staged: next start tries slot %s" % target)
