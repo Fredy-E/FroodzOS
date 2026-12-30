@@ -24,6 +24,8 @@
                downloads anything and never initialises Android; if images or APKs are missing the run records SKIP
                and cannot be PASS.
                -Full is all of them in one word: -Load -Gate05 -Android -Recovery.
+               -NewKernel is kept for old sticks (fz_selftest_next); on a new stick it is the normal self-test.
+               -PreviousKernel selects fz_selftest_prev; both together are refused.
                -Extra runs small extra tests after boot 2 in the order given: fan (read-only fan status), bluetooth
                (adapter present and a scan of at most 10 s, no pairing) or audio (sound card and mixer controls,
                read-only; plays and records nothing). Values are fan, bluetooth and audio; each may be used once,
@@ -85,6 +87,7 @@ param(
     [switch]$SignIn,
     [switch]$NoRearm,
     [switch]$NewKernel,
+    [switch]$PreviousKernel,
     [string]$Entry,
     [ValidateRange(10, 600)]
     [int]$Delay = 30
@@ -94,13 +97,16 @@ $EntryName = 'FroodzOS test stick (one-shot)'
 $StickLabel = 'KESTREL_A64'
 $StickModel = 'Kingston DataTraveler 3.0'
 $EntryPath = '\EFI\BOOT\BOOTAA64.EFI'
-$SelftestId = if ($NewKernel) { 'fz_selftest_next' } else { 'fz_selftest' }   # -NewKernel: the same test on the newer test kernel
+$SelftestId = 'fz_selftest'   # normal self-test (7.3.10 on a new stick, 7.3-rc3 on an old stick)
+$OldNextSelftestId = 'fz_selftest_next'   # older sticks: the same test on the then-newer kernel
+$PrevSelftestId = 'fz_selftest_prev'   # new sticks: the same test on the previous kernel
 $GrubEnvSize = 1024
 $GrubEnvHeader = "# GRUB Environment Block`n"
 $MarkerName = 'KESTREL-LOG-TARGET'
 $MarkerText = 'KESTREL_A64_USB_CAPTURE_V1'
 $MinFreeBytes = 64MB
 $WindowsTestFiles = '7z2606-arm64.exe', '7z2606-x64.exe', 'SumatraPDF-3.6.1-arm64-install.exe'
+if ($NewKernel -and $PreviousKernel) { throw 'Refusing: -NewKernel and -PreviousKernel cannot be combined.' }
 if ($Full) { $Load = $true; $Gate05 = $true; $Android = $true; $Recovery = $true }
 $Gate05Minutes = $Minutes
 if ($Gate05 -and -not $PSBoundParameters.ContainsKey('Minutes')) { $Gate05Minutes = 45 }
@@ -246,10 +252,26 @@ function Clear-NextEntry {
     }
 }
 
-function Test-SelftestMenu {
-    param($Stick)
+function Test-MenuEntryId {
+    param($Stick, [string]$Id)
     $cfg = Join-Path $Stick.Root 'boot\grub\grub.cfg'
-    return ((Get-Content -LiteralPath $cfg -Raw) -match ('--id {0} ' -f $SelftestId))
+    return ((Get-Content -LiteralPath $cfg -Raw) -match ('--id {0} ' -f [regex]::Escape($Id)))
+}
+
+function Get-SelftestTarget {
+    # the self-test menu id that Run should select, or $null when an older menu has no self-test entry
+    param($Stick)
+    if ($PreviousKernel) {
+        if (-not (Test-MenuEntryId $Stick $PrevSelftestId)) { throw "The stick's menu has no previous-kernel self-test (--id $PrevSelftestId)." }
+        return $PrevSelftestId
+    }
+    if ($NewKernel) {
+        if (Test-MenuEntryId $Stick $OldNextSelftestId) { return $OldNextSelftestId }
+        if (Test-MenuEntryId $Stick $SelftestId) { return $SelftestId }
+        throw "The stick's menu has no self-test entry (--id $SelftestId)."
+    }
+    if (Test-MenuEntryId $Stick $SelftestId) { return $SelftestId }
+    return $null
 }
 
 function Set-NextEntry {
@@ -445,12 +467,11 @@ function Invoke-Run {
     Assert-RunComplete $Stick
     $entry = Get-OurEntry
     if (-not $entry) { throw 'No firmware entry yet: run  Setup -Yes  first (or OneShot -Yes).' }
+    $target = Get-SelftestTarget $Stick
     Repair-EntryTarget $Stick $entry
     Repair-Marker $Stick.Root
-    $selftest = Test-SelftestMenu $Stick
-    if ($NewKernel -and -not $selftest) { throw "The stick's menu has no newer-kernel self-test (--id fz_selftest_next)." }
-    if ($selftest) {
-        Set-NextEntry $Stick $SelftestId
+    if ($target) {
+        Set-NextEntry $Stick $target
     } else {
         Clear-NextEntry $Stick
     }
@@ -471,7 +492,7 @@ function Invoke-Run {
     if (Test-Path -LiteralPath $last) { Remove-Item -LiteralPath $last }     # the stick writes a new one when it starts
     Write-VolumeCache -DriveLetter $Stick.Letter -ErrorAction SilentlyContinue
     Set-OneTimeStart $entry $Stick
-    $bad = @(Get-ArmedProblems $Stick.Root $json $(if ($selftest) { $SelftestId }) $entry.Id (Invoke-Bcdedit @('/enum', '{fwbootmgr}')))
+    $bad = @(Get-ArmedProblems $Stick.Root $json $(if ($target) { $target }) $entry.Id (Invoke-Bcdedit @('/enum', '{fwbootmgr}')))
     if ($bad.Count) {
         Undo-Arm $Stick
         throw ("Not restarting, everything was taken back: " + ($bad -join '; '))

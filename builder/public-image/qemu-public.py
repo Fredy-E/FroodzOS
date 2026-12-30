@@ -390,7 +390,8 @@ ENTRY_CMD = (b'echo ===ENTRY===; cat /proc/cmdline; echo GETTY_$(systemctl is-ac
              b'echo SOUNDSKIP_$(grep -c "this is not an 83N3" /run/fz-sound-setup.log 2>/dev/null)_END; echo KREL_$(uname -r)_END; '
              b'pgrep -a agetty; echo ===ENTRYEND===\n')
 
-PROVEN_RELEASE = '7.3.0-rc3'
+PROVEN_RELEASE = '7.3.0-rc3'          # previous kernel: the shipped dspN2/tp UKIs
+DEFAULT_RELEASE_PREFIX = '7.3.10'     # default kernel: froodzos-next.efi
 ENTRY_MARKER_KEYS = ('entry_is_the_chosen_one', 'entry_kernel_ok', 'entry_command_line_seen', 'entry_console_ok', 'entry_persistence_ok',
                      'entry_failed_units_ok')
 
@@ -423,6 +424,35 @@ def chosen_entry_words(cfg, index):
     return ['BOOT_IMAGE=' + line.group(1)] + [w for w in line.group(2).split() if not w.startswith('$')] if line else []
 
 
+def entry_index_for(cfg, value):
+    """0-based menu index for a number or a name: main/cycle, prev/next (previous kernel), recovery."""
+    text = str(value)
+    if re.fullmatch(r'\d+', text):
+        return int(text)
+    blocks = re.split(r'(?m)^menuentry ', cfg)[1:]
+    if not blocks:
+        raise ValueError('the menu has no entries')
+    if text in ('main', 'cycle'):
+        return 0
+    if text == 'recovery':
+        for index, block in enumerate(blocks):
+            if re.search(r'--id fz_recovery\b', block.split('\n', 1)[0]):
+                return index
+        raise ValueError('the menu has no recovery entry (--id fz_recovery)')
+    if text in ('prev', 'next'):
+        for index, block in enumerate(blocks):
+            head = block.split('\n', 1)[0]
+            title = re.match(r"^'([^']*)'", head)
+            if title and 'previous kernel' in title.group(1) and 'self-test' not in title.group(1):
+                return index
+        for index, block in enumerate(blocks):
+            if re.search(r'(?m)^\s*linux\s+\S*/froodzos-next\.efi\s', block):
+                if '--id ' not in block.split('\n', 1)[0]:
+                    return index
+        raise ValueError('the menu has no previous-kernel entry')
+    raise ValueError('unknown menu entry name: %s (use a number, main, prev, next, recovery or cycle)' % text)
+
+
 def evaluate_entry_markers(entry_text, units_text, persist_disk, chosen):
     """Markers for a run of a chosen menu entry: the booted command line must be that entry's and decides what else must
     be true. Pure text parsing."""
@@ -445,8 +475,8 @@ def evaluate_entry_markers(entry_text, units_text, persist_disk, chosen):
     expected = listed and failed == {'fz-sound-setup.service'} and 'fz_sound=1' in words and state['SOUNDSKIP'] == '1'
     release = re.search(r'(?m)^KREL_(\S+)_END', entry_text)
     newer = any(w.startswith('BOOT_IMAGE=') and w.endswith('/froodzos-next.efi') for w in chosen)
-    # the newer test kernel must run on its own entries and on no other one
-    kernel_ok = release is not None and (release.group(1) != PROVEN_RELEASE) == newer
+    # the default entries (froodzos-next.efi) run 7.3.10; the previous-kernel entries run 7.3.0-rc3
+    kernel_ok = release is not None and (release.group(1).startswith(DEFAULT_RELEASE_PREFIX) if newer else release.group(1) == PROVEN_RELEASE)
     ours = lambda items: {w for w in items if w.startswith(('BOOT_IMAGE=', 'fz_', 'kestrel_'))}
     return {'entry_is_the_chosen_one': bool(chosen) and set(chosen) <= set(words) and ours(words) == ours(chosen),
             'entry_kernel_ok': kernel_ok, 'entry_command_line_seen': seen, 'entry_console_ok': console, 'entry_persistence_ok': persistence,
@@ -470,7 +500,13 @@ def main():
     img_sha = hashlib.file_digest(IMG.open('rb'), 'sha256').hexdigest()
     CHAFFEE = os.environ.get('FZ_CHAFFEE') == '1'
     PERSIST_DISK = CHAFFEE or os.environ.get('FZ_PERSIST_DISK') == '1'  # the disk alone: only the booted entry's own options use it
-    cfg = (C / 'output' / os.environ.get('FZ_CFG', 'grub.cfg.public')).read_text(encoding='utf-8')
+    raw_cfg = (C / 'output' / os.environ.get('FZ_CFG', 'grub.cfg.public')).read_text(encoding='utf-8')
+    entry_value = os.environ.get('FZ_ENTRY')
+    try:
+        entry_index = entry_index_for(raw_cfg, entry_value) if entry_value else None
+    except ValueError as exc:
+        sys.exit('FZ_ENTRY: %s' % exc)
+    cfg = raw_cfg
     serial_opts = ' console=ttyAMA0,115200'
     if REC:
         serial_opts += ' fz_record=full kestrel_graphics=0'
@@ -478,17 +514,17 @@ def main():
         serial_opts += ' fz_persist=1'
     if PERSIST_DISK:
         serial_opts += ' fz_persist_uuid=' + PERSIST_UUID
-    chosen = chosen_entry_words(cfg, int(os.environ['FZ_ENTRY'])) if os.environ.get('FZ_ENTRY') else []
+    chosen = chosen_entry_words(raw_cfg, entry_index) if entry_index is not None else []
     root_console = 'kestrel_graphics=0' in chosen  # the recovery entry: no question, live is locked, root on tty1 (here: on the serial line)
     if root_console:
         serial_opts += ' systemd.set_credential=agetty.autologin:root'
     if os.environ.get('FZ_EXTRA_CMDLINE'):
         serial_opts += ' ' + os.environ['FZ_EXTRA_CMDLINE']
     cfg = cfg.replace('set timeout=10', 'set timeout=1').replace(' kestrel_efilog=0', ' kestrel_efilog=0' + serial_opts)
-    if os.environ.get('FZ_ENTRY'):  # boot another menu entry than the first one (0-based)
+    if entry_index is not None:  # boot another menu entry than the first one (0-based or a name)
         if 'set default=0' not in cfg:
             sys.exit('FZ_ENTRY needs a menu with "set default=0"')
-        cfg = cfg.replace('set default=0', 'set default=%d' % int(os.environ['FZ_ENTRY']))
+        cfg = cfg.replace('set default=0', 'set default=%d' % entry_index)
     tcfg = B / 'grub.cfg.qemu'
     tcfg.write_text(cfg, encoding='utf-8', newline='\n')
     shutil.copyfile(IMG, TEST)
@@ -497,7 +533,7 @@ def main():
     NVME = os.environ.get('FZ_NVME') == '1'
     WD = os.environ.get('FZ_WAYDROID') == '1'
     WINE = os.environ.get('FZ_WINE') == '1'
-    ENTRY = bool(os.environ.get('FZ_ENTRY'))
+    ENTRY = entry_index is not None
     if PERSIST_DISK:
         pimg = B / 'qemu-persist-test.img'
         pimg.unlink(missing_ok=True)
@@ -538,7 +574,7 @@ def main():
     CMDS = [
             b'echo ===JOBS===; systemctl list-jobs --no-pager 2>&1 | head -20; systemctl is-system-running; echo ===JOBSEND===\n',
             b'echo ===ID===; grep -E "^(PRETTY_NAME|BUILD_ID|ID)=" /etc/os-release; uname -r; pacman -Q linux-froodzos-arm64; pacman -Q | wc -l\n',
-            *([ENTRY_CMD] if os.environ.get('FZ_ENTRY') else []),
+            *([ENTRY_CMD] if entry_index is not None else []),
             b'echo ===PRUNED===; ls /usr/lib/firmware/updates 2>&1 | head -2; sudo -n ls -A /etc/pacman.d/gnupg/private-keys-v1.d | wc -l; ls /usr/lib/firmware | wc -l; ls /usr/lib/firmware/ath12k 2>&1 | head -3\n',
             b'echo ===PHASE1===; pacman -Q firefox 2>&1 | head -1; ls /usr/share/pixmaps | grep -c archlinux; grep -E "^(NAME|VERSION_ID|BUILD_ID)=" /usr/lib/os-release; pacman -Q ark okular gwenview vlc kate 2>&1 | wc -l; command -v 7zz unrar bsdtar; echo ===PHASE1END===\n',
             b'echo ===R3===; ls /opt/helium/helium /usr/local/bin/helium; ls /opt/zen 2>&1 | head -1; ls /opt/helium | wc -l; pacman -Q libreoffice-fresh elisa haruna mpv zen 2>&1 | grep -c "was not found"; pacman -Q chromium 2>&1 | head -1; pacman -Q falkon 2>&1 | head -1; ls /usr/lib/vlc/plugins/codec/libavcodec_plugin.so /usr/local/bin/fz-mount-image /etc/sysctl.d/90-froodzos-userns.conf; command -v udisksctl; grep -c chromium /etc/xdg/mimeapps.list; systemctl is-enabled fz-smartlog; ls /run/fz-smartlog | head -4; echo WALLET_$(grep -c "^exec .*--password-store=basic" /usr/local/bin/helium)_$(grep -c "^Enabled=false" /etc/xdg/kwalletrc); echo ===R3END===\n',
@@ -610,6 +646,11 @@ def main():
         out += proc.stdout.read()
     text = out.decode(errors='replace'); clean = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', text).replace('\r', '')
     seg = lambda a, b: clean[clean.rfind(a):clean.rfind(b)] if a in clean else ''
+    booted = chosen_entry_words(raw_cfg, entry_index or 0)
+    id_seg = seg('===ID===', '===PRUNED===')
+    release_hits = re.findall(r'(?m)^(7\.3\.[0-9A-Za-z._-]+)\s*$', id_seg)
+    booted_release = release_hits[-1] if release_hits else ''
+    booted_new = any(w.startswith('BOOT_IMAGE=') and w.endswith('/froodzos-next.efi') for w in booted)
     markers = {
         'grub_started': 'GNU GRUB' in text or 'Booting' in text or 'EFI stub' in text,
         'multi_user': mu_at is not None,
@@ -624,6 +665,7 @@ def main():
         'r3_files': all(x in seg('===R3===', '===R3END===') for x in ('libavcodec_plugin.so', '/usr/local/bin/fz-mount-image', '90-froodzos-userns.conf', 'udisksctl')),
         'smartlog_running': 'enabled' in seg('===R3===', '===R3END===') and ('ready' in seg('===R3===', '===R3END===') or 'events.log' in seg('===R3===', '===R3END===')),
         'kernel_package_renamed': 'linux-froodzos-arm64 7.3.0rc3-1' in clean,
+        'kernel_release_default': (booted_release.startswith(DEFAULT_RELEASE_PREFIX) if booted_new else booted_release == PROVEN_RELEASE),
         'no_vendor_firmware_dir': bool(re.search(r'===PRUNED===\s*\n[^\n]*No such file', clean)),
         'no_private_keyring_key': bool(re.search(r'===PRUNED===[^\n]*\n[^\n]*No such file[^\n]*\n[^\n]*\n?\s*0\b', clean)) or '\n0\n' in seg('===PRUNED===', '===DBCHECK==='),
         'selftest_pass': 'fz-touchpad: SELFTEST PASS' in clean,
@@ -648,8 +690,7 @@ def main():
         markers.update(evaluate_chaffee_markers(seg('===CHAFFEE===', '===CHAFFEEEND===')))
     if ENTRY:
         markers.update(evaluate_entry_markers(seg('===ENTRY===', '===ENTRYEND==='), seg('===UNITS===', '===SELFTEST==='), PERSIST_DISK,
-                                              chosen_entry_words(cfg, int(os.environ['FZ_ENTRY']))))
-    booted = chosen_entry_words(cfg, int(os.environ.get('FZ_ENTRY') or 0))
+                                              chosen_entry_words(raw_cfg, entry_index)))
     security = login.markers(persistent=PERSIST_DISK and 'fz_persist=1' in booted)
     if not REC:
         found = evaluate_security_markers(seg('===SEC===', '===SECEND==='))
@@ -677,7 +718,7 @@ def main():
             passed = passed and powercut_markers_pass(powercut)
     else:
         healthy = startup_healthy(markers, seg('===JOBS===', '===JOBSEND==='))
-        passed = healthy and all(security.values()) and (not ENTRY or all(markers[k] for k in ENTRY_MARKER_KEYS)) and all(markers[k] for k in ('logged_in_and_ran', 'identity_public_build', 'kernel_package_renamed', 'selftest_pass', 'no_firefox', 'no_arch_logo', 'handlers_installed', 'r3_chromium_no_falkon', 'r3_files', 'r3_no_wallet', 'smartlog_running')) and not markers['panic'] and (not NVME or all(markers[k] for k in ('nvme_all_read_only', 'nvme_write_refused', 'nvme_hidden_from_udisks'))) and (not WD or all(markers[k] for k in ('waydroid_binder_loads', 'waydroid_tools_present', 'waydroid_init_needs_persist'))) and (not WINE or all(markers[k] for k in ('wine_installed', 'webapps_listed', 'wine_not_in_binfmt', 'wine_routes_arm64_native', 'x64_runs_via_fex', 'wine_runs_arm64_pe'))) and (not CHAFFEE or all(markers[k] for k in CHAFFEE_MARKER_KEYS))
+        passed = healthy and all(security.values()) and (not ENTRY or all(markers[k] for k in ENTRY_MARKER_KEYS)) and all(markers[k] for k in ('logged_in_and_ran', 'identity_public_build', 'kernel_package_renamed', 'kernel_release_default', 'selftest_pass', 'no_firefox', 'no_arch_logo', 'handlers_installed', 'r3_chromium_no_falkon', 'r3_files', 'r3_no_wallet', 'smartlog_running')) and not markers['panic'] and (not NVME or all(markers[k] for k in ('nvme_all_read_only', 'nvme_write_refused', 'nvme_hidden_from_udisks'))) and (not WD or all(markers[k] for k in ('waydroid_binder_loads', 'waydroid_tools_present', 'waydroid_init_needs_persist'))) and (not WINE or all(markers[k] for k in ('wine_installed', 'webapps_listed', 'wine_not_in_binfmt', 'wine_routes_arm64_native', 'x64_runs_via_fex', 'wine_runs_arm64_pe'))) and (not CHAFFEE or all(markers[k] for k in CHAFFEE_MARKER_KEYS))
     tail = clean[clean.rfind('===ID==='):] if '===ID===' in clean else clean[-3500:]
     summary = {'tag': tag, 'seconds': round(time.monotonic() - start, 1), 'stop_reason': reason, 'markers': markers, 'passed': passed,
                'image_sha256': img_sha, 'hardware_validated': False, 'recorder_mode': REC or None,

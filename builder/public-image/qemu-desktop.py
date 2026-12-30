@@ -11,7 +11,7 @@ set:  the password question appears on the screen, a random password is typed on
 skip: Enter is pressed at the question; the desktop must start with the account still locked.
 The image's own desktop service refuses to run here, and must: it wants the laptop's temperature sensors.  So the test hands systemd one
 extra unit, for this start only, that runs the same SDDM command with the same environment and reports the state on the serial line.
-FZ_ENTRY=<n> starts another menu entry (0-based).  FZ_TRY=<folder of the overlay's sbin>/fz-password tries a changed password program
+FZ_ENTRY=<n or main|prev|next|recovery|cycle> starts another menu entry (0-based or by name).  FZ_TRY=<folder of the overlay's sbin>/fz-password tries a changed password program
 without a new image: it is copied over the image's own for this start only, and the result says so.  Pictures: output/<tag>-{question,answered,desktop}.png.  The pictures have to be
 looked at: the script only checks that the programs run.  Emulator only: a firmware framebuffer and software rendering.
 """
@@ -66,6 +66,31 @@ def unit_option(trying=False):
         units['fz-emu-try.service'] = TRY_UNIT
     return ''.join(' systemd.set_credential_binary=systemd.extra-unit.%s:%s systemd.wants=%s'
                    % (name, base64.b64encode(text.encode()).decode(), name) for name, text in units.items())
+
+
+def entry_index(cfg, value):
+    """0-based menu index for a number or a name: main/cycle, prev/next (previous kernel), recovery."""
+    text = str(value)
+    if re.fullmatch(r'\d+', text):
+        return int(text)
+    blocks = re.split(r'(?m)^menuentry ', cfg)[1:]
+    if text in ('main', 'cycle'):
+        return 0
+    if text == 'recovery':
+        for index, block in enumerate(blocks):
+            if re.search(r'--id fz_recovery\b', block.split('\n', 1)[0]):
+                return index
+        raise SystemExit('FZ_ENTRY: the menu has no recovery entry (--id fz_recovery)')
+    if text in ('prev', 'next'):
+        for index, block in enumerate(blocks):
+            title = re.match(r"^'([^']*)'", block.split('\n', 1)[0])
+            if title and 'previous kernel' in title.group(1) and 'self-test' not in title.group(1):
+                return index
+        for index, block in enumerate(blocks):
+            if re.search(r'(?m)^\s*linux\s+\S*/froodzos-next\.efi\s', block) and '--id ' not in block.split('\n', 1)[0]:
+                return index
+        raise SystemExit('FZ_ENTRY: the menu has no previous-kernel entry')
+    raise SystemExit('FZ_ENTRY: unknown menu entry name: %s' % text)
 
 
 def test_menu(cfg, entry, trying=False):
@@ -137,7 +162,8 @@ def main():
         raise SystemExit('refusing to overwrite %s' % result)
     tried = os.environ.get('FZ_TRY')
     test, menu = B / 'qemu-desktop-test.img', B / 'grub.cfg.qemu-desktop'
-    menu.write_text(test_menu((out_dir / os.environ['FZ_CFG']).read_text(encoding='utf-8'), int(os.environ.get('FZ_ENTRY') or 0), bool(tried)),
+    raw_cfg = (out_dir / os.environ['FZ_CFG']).read_text(encoding='utf-8')
+    menu.write_text(test_menu(raw_cfg, entry_index(raw_cfg, os.environ.get('FZ_ENTRY') or 0), bool(tried)),
                     encoding='utf-8', newline='\n')
     shutil.copyfile(img, test)
     subprocess.run(['mcopy', '-i', str(test) + '@@1M', '-o', str(menu), '::/boot/grub/grub.cfg'], check=True)

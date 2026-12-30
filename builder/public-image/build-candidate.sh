@@ -13,12 +13,13 @@
 # Inputs (pinned below; the build stops when one differs):
 #   * root: the released-0.3 test root r46 (squashfs) plus the committed rootfs-overlay plus the extra packages of pkgs-0.4-extra.txt
 #     installed with FZ_ADD_ONLY=1 (no system upgrade, so the tested desktop and graphics stack stays as it is);
-#   * boot images: the shipped main and fallback-touchpad UKIs with ONLY the kernel (.linux: Image rebuilt with
+#   * boot images: the shipped main and fallback-touchpad UKIs (previous kernel 7.3-rc3) with ONLY the kernel (.linux: Image rebuilt with
 #     CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS=10000 on a copy of the pinned tree, see docs/releases/SAFETY-0.4.md) and the device tree
 #     (.dtbauto: the --mic-vdd-micb rule of fz-dtb-fixup.py) replaced; the initramfs, command line and every other section stay;
-#   * newer test kernel (0.5, separate menu entries only): the output of builder/build-kernel-next.sh, pinned through its next.env. Its boot
-#     image is the main one with kernel, device tree, initramfs modules and release text exchanged; the disk guard and hooks stay.
-#   * /etc/froodzos/kernel-backstop: the pin the device check compares with the running kernel's uname -v.
+#   * default kernel 7.3.10 (output of builder/build-kernel-next.sh, pinned through its next.env): its boot image is the main one with kernel,
+#     device tree, initramfs modules and release text exchanged; the disk guard and hooks stay. The previous kernel's two entries use the
+#     main UKI above and the fallback-touchpad entry keeps its pinned UKI.
+#   * /etc/froodzos/kernel-backstop and /etc/froodzos/kernel-backstop-<release>: the pins the device check compares with the running uname -v.
 # Output names: $FZ_BUILD_DIR/airootfs-$CAND_NAME.sfs, uki-$CAND_NAME/, FroodzOS-$VER-<codename>-$CAND_NAME.img (+ .sha256), and a record
 # file $FZ_BUILD_DIR/v04/cand-$CAND_NAME/record.txt.  Nothing existing is overwritten.
 set -uo pipefail
@@ -84,10 +85,11 @@ stage_check() {
   [ "$(sha "$UKI_TP_SRC")" = "$UKI_TP_SHA" ] || die "fallback boot image does not match its pin"
   [ "$(sha "$KERNEL_IMAGE")" = "$KERNEL_SHA" ] || die "rebuilt kernel Image does not match its pin"
   grep -a -c -F "$KERNEL_UNAME_V" "$KERNEL_IMAGE" > /dev/null || die "the kernel Image does not contain the pinned uname -v"
-  [ "$(sha "$NEXT_DIR/next.env")" = "$NEXT_ENV_SHA" ] || die "next.env of the newer kernel does not match its pin"
-  for f in Image-next slim3-next.dtb modules-next.tar; do
+  [ "$(sha "$NEXT_DIR/next.env")" = "$NEXT_ENV_SHA" ] || die "next.env of the default newer kernel does not match its pin"
+  for f in Image-next slim3-next.dtb modules-next.tar kernel-next.config; do
     [ "$(sha "$NEXT_DIR/$f")" = "$(next_value "$f")" ] || die "$f of the newer kernel does not match next.env"
   done
+  grep -a -c -F "$(next_value uname_version)" "$NEXT_DIR/Image-next" > /dev/null || die "the newer kernel Image does not contain the pinned uname -v"
   for t in depmod objcopy dtc fdtput grub-script-check mcopy mkfs.vfat unsquashfs sfdisk; do command -v "$t" > /dev/null || die "tool missing: $t"; done
   [ -e "$SFS" ] && die "$SFS exists"
   [ -e "$IMG" ] && die "$IMG exists"
@@ -98,7 +100,7 @@ stage_check() {
   rec "candidate $NAME version $VER build $CAND_BUILD_ID"
   rec "source commit $CAND_COMMIT (tree verified against SHA256SUMS)"
   rec "pins: r46 root $LOWER_SHA; main UKI $UKI_MAIN_SHA; tp UKI $UKI_TP_SHA; kernel Image $KERNEL_SHA; uname -v '$KERNEL_UNAME_V'"
-  rec "newer test kernel $(next_value release): next.env $NEXT_ENV_SHA; uname -v '$(next_value uname_version)'"
+  rec "default newer kernel $(next_value release): next.env $NEXT_ENV_SHA; uname -v '$(next_value uname_version)'"
   rec "builder: $(uname -srm); $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "CHECK_OK"
 }
@@ -116,7 +118,7 @@ stage_root() {
   } > "$pin"
   npin=$W/kernel-backstop-next
   {
-    echo "# FroodzOS newer test kernel, written by build-candidate.sh"
+    echo "# FroodzOS default newer kernel, written by build-candidate.sh"
     echo "uname_version=$(next_value uname_version)"
     echo "thermal_emergency_poweroff_delay_ms=10000"
     echo "kernel_image_sha256=$(next_value Image-next)"
@@ -155,7 +157,7 @@ uki_one() {  # <source uki> <output uki> <label>
   rec "boot image $label $(basename "$out") sha256 $(sha "$out") size $(stat -c %s "$out") (from $(sha "$src"))"
 }
 
-uki_next() {  # the main boot image with the newer kernel, its device tree and its modules
+uki_next() {  # the main boot image with the default newer kernel, its device tree and its modules
   rel=$(next_value release)
   mods=$W/next-modules
   mkdir -p "$mods" && tar -xf "$NEXT_DIR/modules-next.tar" -C "$mods" || die "cannot unpack the newer kernel's modules"
@@ -178,11 +180,15 @@ stage_uki() {
   uki_one "$UKI_MAIN_SRC" "$UKI1" main
   uki_one "$UKI_TP_SRC" "$UKI2" tp
   uki_next
-  # the kernel inside must be the pinned one
+  # the kernel inside each boot image must be the pinned one (both releases)
   for u in "$UKI1" "$UKI2"; do
     objcopy -O binary --only-section=.linux "$u" "$W/check-linux.bin" || die "cannot read .linux of $u"
-    [ "$(sha "$W/check-linux.bin")" = "$KERNEL_SHA" ] || die "$u does not carry the pinned kernel"
+    [ "$(sha "$W/check-linux.bin")" = "$KERNEL_SHA" ] || die "$u does not carry the pinned previous kernel"
   done
+  objcopy -O binary --only-section=.linux "$UKI3" "$W/check-linux-next.bin" || die "cannot read .linux of $UKI3"
+  [ "$(sha "$W/check-linux-next.bin")" = "$(next_value Image-next)" ] || die "$UKI3 does not carry the pinned newer kernel"
+  objcopy -O binary --only-section=.uname "$UKI3" "$W/check-uname-next.bin" || die "cannot read .uname of $UKI3"
+  [ "$(tr -d '\0\n' < "$W/check-uname-next.bin")" = "$(next_value release)" ] || die "$UKI3 does not carry the pinned newer kernel release"
   echo "UKI_OK"
 }
 

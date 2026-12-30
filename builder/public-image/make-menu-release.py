@@ -25,10 +25,12 @@ DESKTOP_CMDLINE = (
 )
 SELFTEST_CMDLINE = DESKTOP_CMDLINE.replace('cow_spacesize=2G', 'cow_spacesize=3G') + (
     ' fz_sound=1 fz_persist=1 fz_test_autorun=1')
-# Newer kernel (roadmap step H1), a separate test entry. Its device tree switches the display and graphics nodes on, but the desktop still
+# Default kernel 7.3.10 (roadmap step H1). Its device tree switches the display and graphics nodes on, but the desktop still
 # draws on the firmware's framebuffer: msm and the display clocks stay out, so those nodes keep waiting and the kernel keeps the firmware's
 # bandwidth and power settings; regulator_ignore_unused keeps the panel's supply on.
 NEXT_UKI = 'froodzos-next.efi'
+PREV_KERNEL = '7.3-rc3'
+PREV_SELFTEST_ID = 'fz_selftest_prev'
 
 
 def next_cmdline(cmdline):
@@ -110,6 +112,25 @@ def entry(title, uki, cmdline, ident=None):
 
 def menu(version, next_kernel=None):
     codename = codename_for(version)
+    if next_kernel:
+        comment = ('# FroodzOS %s menu: %s desktop on kernel %s; sound setup; keep files + sound; fallback touchpad; '
+                   'recovery text console; 0.4 self-test; previous kernel %s; Windows (internal disk); firmware menu.'
+                   % (version, codename, next_kernel, PREV_KERNEL))
+        entries = [
+            entry('FroodzOS %s %s' % (version, codename), NEXT_UKI, next_cmdline(DESKTOP_CMDLINE)),
+            entry('FroodzOS - with sound setup', NEXT_UKI, next_cmdline(DESKTOP_CMDLINE + ' fz_sound=1')),
+            entry('FroodzOS - keep files, with sound (needs FROODZ_PERSIST)', NEXT_UKI,
+                  next_cmdline(DESKTOP_CMDLINE + ' fz_sound=1 fz_persist=1')),
+            entry('FroodzOS - fallback touchpad driver (previous kernel %s)' % PREV_KERNEL, FALLBACK_UKI, DESKTOP_CMDLINE),
+            entry('recovery - text console, nothing saved', NEXT_UKI, next_cmdline(RECOVERY_CMDLINE), 'fz_recovery'),
+            entry('FroodzOS - 0.4 self-test (restarts once)', NEXT_UKI, next_cmdline(SELFTEST_CMDLINE), 'fz_selftest'),
+            entry('FroodzOS - previous kernel %s (use if the normal start fails)' % PREV_KERNEL, MAIN_UKI, DESKTOP_CMDLINE),
+            entry('FroodzOS - previous kernel %s self-test (restarts once)' % PREV_KERNEL, MAIN_UKI,
+                  SELFTEST_CMDLINE + ' fz_entry=' + PREV_SELFTEST_ID, PREV_SELFTEST_ID),
+            WINDOWS_ENTRY,
+            "menuentry 'Firmware boot menu' {\n    exit\n}",
+        ]
+        return '\n'.join([comment, HEADER, ''] + ['%s\n' % e for e in entries])
     comment = ('# FroodzOS %s menu: %s desktop; sound setup; keep files + sound; fallback touchpad; '
                'recovery text console; 0.4 self-test; Windows (internal disk); firmware menu.'
                % (version, codename))
@@ -124,12 +145,6 @@ def menu(version, next_kernel=None):
         WINDOWS_ENTRY,
         "menuentry 'Firmware boot menu' {\n    exit\n}",
     ]
-    if next_kernel:
-        entries[6:6] = [
-            entry('FroodzOS - newer kernel %s (test), with sound setup' % next_kernel, NEXT_UKI, next_cmdline(DESKTOP_CMDLINE + ' fz_sound=1')),
-            entry('FroodzOS - newer kernel %s self-test (restarts once)' % next_kernel, NEXT_UKI,
-                  next_cmdline(SELFTEST_CMDLINE + ' fz_entry=fz_selftest_next'), 'fz_selftest_next'),
-        ]
     return '\n'.join([comment, HEADER, ''] + ['%s\n' % e for e in entries])
 
 
@@ -147,7 +162,7 @@ def main():
     parser = argparse.ArgumentParser(description='Generate the FroodzOS downloadable-image GRUB menu.')
     parser.add_argument('--version', required=True, help='release version, e.g. 0.1.0-alpha.2')
     parser.add_argument('--out', required=True, help='output grub.cfg path')
-    parser.add_argument('--next-kernel', help='release of the newer test kernel, e.g. 7.3.10: adds its two test entries')
+    parser.add_argument('--next-kernel', help='release of the default newer kernel, e.g. 7.3.10: makes it the default and adds the previous-kernel entries')
     args = parser.parse_args()
     problem = check_version(args.version) or (args.next_kernel is not None and check_version(args.next_kernel))
     if problem:

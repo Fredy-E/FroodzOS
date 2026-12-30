@@ -25,11 +25,12 @@ Details of each part: [DIAGNOSTICS-0.4.md](DIAGNOSTICS-0.4.md#hands-off-from-win
 The release menu (`builder/public-image/make-menu-release.py`) now carries the entries the 0.4 self-test needs, so
 the exact release image can be tested from its own menu instead of a hand-made test menu:
 
-- `FroodzOS - 0.4 self-test (restarts once)` (id `fz_selftest`): the desktop kernel line with `cow_spacesize=3G`
+- `FroodzOS - 0.4 self-test (restarts once)` (id `fz_selftest`): the 7.3.10 desktop kernel line with `cow_spacesize=3G`
   and `fz_sound=1 fz_persist=1 fz_test_autorun=1`. Only a boot with `fz_test_autorun=1` lets `fz-04-autorun` act on
-  a request, so a normal start of the release image does not run the test.
-- `recovery - text console, nothing saved` (id `fz_recovery`): the same text-console recovery entry as before, now
-  carrying `fz_recovery_autorun=1` and still no `fz_persist=1`. The flag gates the opt-in automatic B3 leg; the entry
+  a request, so a normal start of the release image does not run the test. The previous-kernel self-test has id
+  `fz_selftest_prev` and adds `fz_entry=fz_selftest_prev`; the fallback-touchpad entry stays on 7.3-rc3 and its title says so.
+- `recovery - text console, nothing saved` (id `fz_recovery`): the 7.3.10 text-console recovery entry, carrying
+  `fz_recovery_autorun=1` and still no `fz_persist=1`. The flag gates the opt-in automatic B3 leg; the entry
   itself saves nothing.
 - `Windows (internal disk)` (id `fz_windows`): the same chain-load entry as the stick menu.
 
@@ -38,12 +39,15 @@ The top of the menu also reads the one-shot `next_entry` from `boot/grub/grubenv
 
 When the stick's menu has `--id fz_selftest`, `tools/fz-stick-test.ps1 Run`/`OneShot` writes
 `next_entry=fz_selftest` when it arms the test, so the first boot after the firmware's one-time start opens the
-self-test entry instead of entry 0. A menu without that id (older test menus) behaves as before: the value is only
-cleared. `Cancel` clears it in both cases, and `Status` shows the value and whether the entry exists.
+self-test entry instead of entry 0. `-NewKernel` is still accepted: on an old stick with `--id fz_selftest_next` it
+selects that entry, on a new stick it means the normal `fz_selftest`. `-PreviousKernel` selects `fz_selftest_prev`
+and is refused, as is `-NewKernel -PreviousKernel` together or a missing wanted entry, before anything is armed. A
+menu without a self-test id (older test menus) behaves as before for a plain run: the value is only cleared.
+`Cancel` clears it in both cases, and `Status` shows the value and whether the entry exists.
 
-Before the restart in the middle, the stick's `fz-04-all` sets `next_entry=fz_selftest` itself, so the second boot
-also opens the self-test entry instead of falling back to the menu default (entry 0, the plain desktop, without
-`fz_test_autorun=1`). Older test menus without that id are left alone.
+Before the restart in the middle, the stick's `fz-04-all` sets `next_entry` with
+`fz_diag.selftest_entry_id()`, so the second boot opens the same self-test entry and kernel as the first
+(`fz_selftest` for 7.3.10, `fz_selftest_prev` for the previous kernel). Older test menus without that id are left alone.
 
 ## The opt-in recovery leg (B3)
 

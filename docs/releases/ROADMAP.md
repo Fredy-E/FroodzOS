@@ -105,7 +105,7 @@ One change per boot. Every step gets its own boot-menu entry; the entry that wor
 
 | Step | Goal | Aim | Finish line | Stop when |
 |---|---|---|---|---|
-| H1 | Newer kernel: move from 7.3-rc3 to the current 7.3.x of the same source tree, with its corrected device tree and our own safety settings | 0.5 | Three clean starts; Wi-Fi, sound, USB, 20 heat sensors and the internal-disk guard pass | Two failed starts, or anything that worked is worse: keep the present kernel and compare |
+| H1 (**done 2026-12-30**, four clean starts) | Newer kernel: move from 7.3-rc3 to the current 7.3.x of the same source tree, with its corrected device tree and our own safety settings | 0.5 | Three clean starts; Wi-Fi, sound, USB, 20 heat sensors and the internal-disk guard pass | Two failed starts, or anything that worked is worse: keep the present kernel and compare |
 | H2 | Both speakers, microphones and the F4 microphone key | 0.5 | The laptop's own microphones pick up a tone from each speaker separately; F4 mutes | Still silent after two corrected device trees |
 | H3 | Fan control by a small helper program | 0.5 | Fan runs by 60 C, speed can be read, firmware control returns on stop; 10-minute full load at or below 85 C | Fan does not run by 60 C or the controller misbehaves |
 | H4 | Sleep and wake | 0.5 if it passes, else 0.6 | Five 60-second cycles and one 30-minute lid close, with a real download after each | Any hang, or Wi-Fi dead until restart: sleep stays off |
