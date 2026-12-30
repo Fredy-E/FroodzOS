@@ -9,6 +9,10 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- Second laptop run of kernel 7.3.10 (test image d4, two starts): **Wi-Fi works**, with a real download in each start; sound card, battery,
+  touchpad, camera, 43 heat sensors and the read-only internal disk pass again. **Bluetooth was still missing**: the card appeared a moment
+  before the serial port it needs, and the kernel looks for that port only once. The port's driver is now loaded first
+  (`modprobe.d/90-froodzos-bluetooth.conf`); not yet proven on the laptop.
 - Owner direction: first a universal release for ARM64 devices (now the aim of 1.0), then Apple and other ARM64 devices, then x64 and x86; and
   own systems that are measurably better than what exists. The roadmap has the stages ("Device reach"). A plan only.
 - First laptop run of the newer kernel 7.3.10 (test image d3, two starts, no failed check): desktop, sound card, battery, touchpad, camera,

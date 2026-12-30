@@ -72,6 +72,16 @@ class Config(unittest.TestCase):
             self.assertIn(line, config)
         self.assertIn("-m POWER_SEQUENCING_PCIE_M2", recipe)
 
+    def test_the_serial_port_is_ready_before_the_card_slot(self):
+        # both starts of 2026-12-30: the card came 0.04 and 0.4 s before the port and Bluetooth was skipped for good
+        name = "etc/modprobe.d/90-froodzos-bluetooth.conf"
+        rules = [x for x in (PUBLIC / "rootfs-overlay" / name).read_text(encoding="utf-8").split("\n") if x and not x.startswith("#")]
+        self.assertEqual(rules, ["softdep pwrseq_pcie_m2 pre: qcom_geni_serial"])
+        self.assertIn(" %s " % name, (PUBLIC / "build-root.sh").read_text(encoding="utf-8"))
+        config = (ROOT / "boards/lenovo-83n3/kernel-7.3.10.config").read_text(encoding="utf-8").split("\n")
+        for line in ("CONFIG_SERIAL_QCOM_GENI=m", "CONFIG_BT_HCIUART_QCA=y", "CONFIG_SERIAL_DEV_BUS=y"):
+            self.assertIn(line, config)
+
 
 class SecondHalf(unittest.TestCase):
     def test_default_and_foreign_values(self):
