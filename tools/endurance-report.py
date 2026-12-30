@@ -95,6 +95,37 @@ def _load_boots(folders):
                     if m: boot["kernel"] = m.group(1)
             if boot["kernel"] is None: boot["kernel"] = _status_kernel(boot_dir)
     return boots
+def _history(folders):
+    """Lines of Logs/update-history.jsonl (written by fz-update) by time; None without any such file."""
+    lines, broken, found = {}, set(), False
+    for folder in folders:
+        text = _text((folder / "Logs" if (folder / "Logs").is_dir() else folder) / "update-history.jsonl")
+        if text is None: continue
+        found = True
+        for line in filter(str.strip, text.splitlines()):
+            try: item = json.loads(line)
+            except ValueError: item = None
+            texts = ("utc", "boot_id", "action", "result", "running_slot", "target_slot", "running_kernel")
+            if isinstance(item, dict) and item.get("format") == 1 and all(isinstance(item.get(k), str) and item[k] for k in texts): lines[line] = item
+            else: broken.add(line)
+    return (sorted(lines.values(), key=lambda i: _utc_sort(i["utc"])) if found else None), len(broken)
+
+def _update_goals(history):
+    names = ("two kernel updates", "one undone update")
+    if history is None: return [_goal(n, "unknown", reason="no update history in the files") for n in names]
+    updates, undone, staged, applied = [], [], None, False
+    for item in history:
+        if item["result"] != "ok": continue
+        if item["action"] in ("apply", "rollback"):
+            applied = applied or item["action"] == "apply"
+            staged = item
+        elif item["action"] == "mark-good" and staged and item["boot_id"] != staged["boot_id"]:
+            came_up = item["running_slot"] == staged["target_slot"]
+            if staged["action"] == "apply" and came_up and item["running_kernel"] != staged["running_kernel"]: updates.append(item["boot_id"])
+            # undone on request and the other copy came up, or the new copy did not come up and the old one did
+            if applied and (came_up if staged["action"] == "rollback" else not came_up): undone.append(item["boot_id"])
+            staged = None
+    return [_goal(n, "met" if len(got) >= need else "not met", len(got), got) for n, got, need in zip(names, (updates, undone), (2, 1))]
 def _finalize(boot):
     times = [t for t in (body.get("utc") for _, body in boot["reports"]) if isinstance(t, str) and t.strip()]
     boot["utc"] = min(times, key=_utc_sort) if times else None
@@ -153,13 +184,12 @@ def _build_model(folders):
         if proof: load_goal = _goal(load_name, "met", len(proof), proof, reason)
         elif not evaluable: load_goal = _goal(load_name, "unknown", reason="load report has no recorded minutes/max_c")
         else: load_goal = _goal(load_name, "not met", 0, [], reason)
-    goals = [_goal("20 sleep cycles", "unknown", reason="no evidence format yet"), load_goal, clean_goal,
-             _goal("two kernel updates", "unknown", reason="no evidence format yet"),
-             _goal("one undone update", "unknown", reason="no evidence format yet")]
+    history, broken = _history(folders)
+    goals = [_goal("20 sleep cycles", "unknown", reason="no evidence format yet"), load_goal, clean_goal] + _update_goals(history)
     out_boots = [{"boot_id": b["boot_id"], "kernel": b["kernel"], "build": b["build"],
                   "reports": b["report_names"], "counts": b["counts"], "fault_lines": b["fault_lines"],
                   "clean": b["clean"], "status": b["status"], "reason": b["reason"]} for b in ordered]
-    return {"boots": out_boots, "goals": goals}
+    return {"boots": out_boots, "goals": goals, "broken_history_lines": broken}
 def _format_report(model):
     out = []
     for b in model["boots"]:
@@ -182,6 +212,7 @@ def _format_report(model):
         else:
             out.append("  %s: %s (count=%d, proof=%s%s)" % (g["goal"], g["status"], g["count"], proof,
                                                              "; " + g["reason"] if g["reason"] else ""))
+    if model["broken_history_lines"]: out.append("Skipped broken lines in the update history: %d" % model["broken_history_lines"])
     return "\n".join(out) + "\n"
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Report 0.8 endurance goals from stored evidence.")

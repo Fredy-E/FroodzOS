@@ -283,6 +283,79 @@ class MarkGoodAndRollback(unittest.TestCase):
 
 
 @unittest.skipUnless(OPENSSL, "openssl not installed; signature tests skipped")
+class UpdateHistory(unittest.TestCase):
+    """mark-good and rollback need no signing key; apply is covered in the signed tests and the emulator check."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="fz-update-history-")
+        self.addCleanup(self.tmp.cleanup)
+        self.fx = SlotFixture(self.tmp.name)
+        self.path = self.fx.slot_a / "Logs" / "update-history.jsonl"
+
+    def call(self, active, boot, *args):
+        self.fx.active = active
+        return run_tool(self.fx.env(FZ_UPDATE_BOOT_ID=boot, FZ_UPDATE_KERNEL="7.3.10-" + active), *args)
+
+    def lines(self):
+        return [json.loads(line) for line in self.path.read_text(encoding="ascii").splitlines()] if self.path.exists() else []
+
+    def test_one_history_on_slot_a_whichever_copy_runs(self):
+        self.fx.set_grubenv({"fz_slot": "a"})
+        self.assertEqual(0, self.call("b", "boot2", "mark-good").returncode)
+        self.assertEqual(0, self.call("b", "boot2", "rollback", "--yes").returncode)
+        self.assertEqual(0, self.call("a", "boot3", "mark-good").returncode)
+        self.assertEqual([("mark-good", "b", "b", "boot2"), ("rollback", "b", "a", "boot2"), ("mark-good", "a", "a", "boot3")],
+                         [(x["action"], x["running_slot"], x["target_slot"], x["boot_id"]) for x in self.lines()])
+        self.assertFalse((self.fx.slot_b / "Logs").exists())
+        self.assertEqual({"format", "utc", "action", "result", "boot_id", "running_slot", "target_slot", "running_kernel"},
+                         set(self.lines()[0]))
+
+    def test_an_ordinary_start_writes_nothing(self):
+        self.fx.set_grubenv({"fz_slot": "a"})
+        self.assertEqual(0, self.call("a", "boot1", "mark-good").returncode)
+        self.assertFalse(self.path.exists())
+
+    def test_the_start_after_a_staged_copy_is_noted_once_even_when_the_old_copy_came_up(self):
+        self.fx.set_grubenv({"fz_slot": "a"})
+        self.assertEqual(0, self.call("a", "boot1", "rollback", "--yes").returncode)
+        for boot in ("boot2", "boot3"):
+            self.assertEqual(0, self.call("a", boot, "mark-good").returncode)
+        self.assertEqual([("rollback", "b"), ("mark-good", "a")], [(x["action"], x["target_slot"]) for x in self.lines()])
+
+    def test_a_failed_rollback_is_noted_and_still_fails(self):
+        self.fx.set_grubenv({"fz_slot": "a"})
+        shutil.rmtree(self.fx.slot_b)
+        self.fx.slot_b.mkdir()
+        self.assertNotEqual(0, self.call("a", "boot1", "rollback", "--yes").returncode)
+        self.assertEqual(["failed"], [x["result"] for x in self.lines()])
+
+    def test_a_history_that_cannot_be_written_warns_and_changes_nothing_else(self):
+        for block in ("full", "folder", "file instead of Logs", "link"):
+            with self.subTest(block):
+                shutil.rmtree(self.fx.slot_a / "Logs", ignore_errors=True)
+                (self.fx.slot_a / "Logs").unlink(missing_ok=True)
+                outside = self.fx.root / "outside"
+                outside.write_bytes(b"keep")
+                if block == "file instead of Logs":
+                    (self.fx.slot_a / "Logs").write_bytes(b"x")
+                else:
+                    self.path.parent.mkdir()
+                if block == "full":
+                    self.path.write_bytes(b"y\n" * (512 * 1024))
+                elif block == "folder":
+                    self.path.mkdir()
+                elif block == "link":
+                    try:
+                        os.symlink(outside, self.path)
+                    except (OSError, NotImplementedError):
+                        continue
+                self.fx.set_grubenv({"fz_slot": "a"})
+                result = self.call("b", "boot2", "mark-good")
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual("b", self.fx.grubenv_vars()["fz_slot"])
+                self.assertEqual(1, result.stderr.count("history not written"))
+                self.assertEqual(b"keep", outside.read_bytes())
+
+
 class WaitForDesktop(unittest.TestCase):
     def setUp(self):
         loader = importlib.machinery.SourceFileLoader("fz_update_tool", str(SCRIPT))
@@ -353,6 +426,10 @@ class OpensslUpdateTests(unittest.TestCase):
             self.assertEqual("a", variables.get("fz_slot"))
             self.assertEqual("b", variables.get("fz_try"))
             self.assertEqual("fz_windows", variables.get("next_entry"))
+            history = (fixture.slot_a / "Logs/update-history.jsonl").read_text(encoding="ascii").splitlines()
+            self.assertEqual([("apply", "ok", "a", "b", "0.6.0", "build-2")],
+                             [tuple(json.loads(x)[k] for k in ("action", "result", "running_slot", "target_slot", "version", "build_id"))
+                              for x in history])
 
     def test_apply_replaces_the_unused_copy_and_touches_nothing_else_there(self):
         with tempfile.TemporaryDirectory(prefix="fz-update-replace-") as tmp:
