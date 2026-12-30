@@ -9,13 +9,18 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- New extra test `speakers` (`fz-test-queue`, `fz-stick-test.ps1 -Extra speakers`): plays a short quiet tone on the left and then on the
+  right speaker, records it with the laptop's own microphone and looks for each tone, so nobody has to listen. The recording stays in
+  memory and is always deleted. It cannot tell whether left and right are swapped. Tested with fake tools; not yet run on the laptop.
 - New `fz-test-queue` (`--list`, `--items a,b,c`, `--status`): one start of the test stick runs up to 8 small extra tests in a row
   (`fan`, `bluetooth`, `audio`), saves each result at once on the persistent partition and goes on when one fails, times out or was
   left running by an earlier boot. A request may carry the optional `extra` list (`fz-stick-test.ps1 -Extra`), which `fz-04-all`
-  runs after the second half and adds one summary row per item. Tested with fake tools; not yet run on the laptop.
+  runs after the second half and adds one summary row per item. Proven on the laptop with test image d6 on 2026-12-30: fan 1,758 RPM
+  at 35 C, Bluetooth scan, sound card.
 - Bluetooth scan in `fz-powercheck`: it always reported 0 devices, because it did not recognise the lines `bluetoothctl` really prints.
 - `fz-stick-test.ps1 -Restart -SignIn`: after the test Windows signs the last user in by itself and leaves the screen locked (Windows' own
-  restart sign-on). Off unless asked for; no password is stored or removed by the tool. Not yet proven with the stick start in between.
+  restart sign-on). Off unless asked for; no password is stored or removed by the tool. On the test laptop Windows refuses it: a laptop
+  managed by an organisation needs Secure Boot for this, and Secure Boot is off for the stick.
 - **Kernel 7.3.10 is now the default** for the normal, sound, keep-files, recovery and self-test entries, after four laptop starts without
   a failed check (test images d5 and d6). The previous kernel 7.3-rc3 stays in the menu as "previous kernel (use if the normal start
   fails)" with its own self-test, and the fallback touchpad entry keeps it. Every command line is listed in

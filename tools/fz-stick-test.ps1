@@ -27,9 +27,10 @@
                -NewKernel is kept for old sticks (fz_selftest_next); on a new stick it is the normal self-test.
                -PreviousKernel selects fz_selftest_prev; both together are refused.
                -Extra runs small extra tests after boot 2 in the order given: fan (read-only fan status), bluetooth
-               (adapter present and a scan of at most 10 s, no pairing) or audio (sound card and mixer controls,
-               read-only; plays and records nothing). Values are fan, bluetooth and audio; each may be used once,
-               and the request carries the field only when -Extra is used.
+               (adapter present and a scan of at most 10 s, no pairing), audio (sound card and mixer controls,
+               read-only; plays and records nothing) or speakers (plays a quiet left/right tone and records it with
+               the microphone; the recording stays in memory and is always deleted). Values are fan, bluetooth,
+               audio and speakers; each may be used once, and the request carries the field only when -Extra is used.
                Before anything is armed the stick must be complete (free space, charger, every file the requested
                parts need); the marker file that lets the stick keep logs is put back when it is missing. After
                arming, the request, the menu setting and the one-time start are read back. If anything is wrong the
@@ -77,7 +78,7 @@ param(
     [switch]$Gate05,
     [switch]$Android,
     [switch]$Full,
-    [ValidateSet('fan', 'bluetooth', 'audio')]
+    [ValidateSet('fan', 'bluetooth', 'audio', 'speakers')]
     [string[]]$Extra,
     [ValidateRange(1, 60)]
     [double]$Minutes = 10,
