@@ -864,13 +864,13 @@ class Firewall(QueueTest):
         calls, listeners, listener_calls, procs, stopped, host_connects = [], [], [], [], [], []
         counter = [5]
         addr_v4 = ("2: lo: <LOOPBACK,UP> inet 127.0.0.1/8 scope host lo\n"
-                   "3: fake0: <BROADCAST,UP> inet 192.168.9.20/24 brd 192.168.9.255 scope global fake0\n")
-        route_v4 = "default via 192.168.9.1 dev fake0\n192.168.9.0/24 dev fake0 proto kernel scope link src 192.168.9.20\n"
+                   "3: fake0: <BROADCAST,UP> inet 192.0.2.20/24 brd 192.0.2.255 scope global fake0\n")
+        route_v4 = "default via 192.0.2.1 dev fake0\n192.0.2.0/24 dev fake0 proto kernel scope link src 192.0.2.20\n"
         addr_v6 = "3: fake0: <BROADCAST,UP> inet6 fe80::1/64 scope link\n"
         route_v6 = "fe80::/64 dev fake0 proto kernel metric 256\n"
         if mode == "collision":
-            addr_v4 += "4: other: <BROADCAST,UP> inet 10.251.0.1/30 scope global other\n"
-            route_v4 += "10.251.0.0/30 dev other proto kernel scope link src 10.251.0.1\n"
+            addr_v4 += "4: other: <BROADCAST,UP> inet %s.1/30 scope global other\n" % MOD.FIREWALL_V4_BASES[0]
+            route_v4 += "{0}.0/30 dev other proto kernel scope link src {0}.1\n".format(MOD.FIREWALL_V4_BASES[0])
             addr_v6 += "4: other: <BROADCAST,UP> inet6 fd5c:66f2:71a0::1/64 scope global\n"
             route_v6 += "fd5c:66f2:71a0::/64 dev other proto kernel metric 256\n"
 
@@ -973,7 +973,7 @@ class Firewall(QueueTest):
         ip, nft, ping = self.tool_path["ip"], self.tool_path["nft"], self.tool_path["ping"]
         python, modprobe, nmcli = self.tool_path["python3"], self.tool_path["modprobe"], self.tool_path["nmcli"]
         ns, host, peer = MOD.FIREWALL_NS, MOD.FIREWALL_HOST_VETH, MOD.FIREWALL_NS_VETH
-        host4, ns4 = "10.251.4.1", "10.251.4.2"
+        host4, ns4 = (MOD.FIREWALL_V4_BASES[1] + end for end in (".1", ".2"))
         host6, ns6 = "fd5c:66f2:71a1::1", "fd5c:66f2:71a1::2"
         cleanup = [[ip, "netns", "del", ns], [ip, "link", "del", host], [ip, "link", "del", peer]]
         self.assertEqual(calls[:3], cleanup)
