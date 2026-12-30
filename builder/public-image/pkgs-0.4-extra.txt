@@ -10,5 +10,6 @@
 bluez        # Bluetooth daemon and bluetooth.service for the adapter/rfkill/service check
 bluez-utils  # bluetoothctl for the service state and the bounded scan count (never pairs)
 pdfarranger  # merge, split, reorder and rotate PDF pages offline (GPL-3.0-or-later, about 2 MB)
+poppler-qt6  # Okular's PDF part; must have the same version as the poppler that PDF Arranger and Xournal++ bring
 usbutils     # lsusb for the USB Bluetooth and camera controllers recorded with B1
 xournalpp    # sign and mark up PDFs offline (GPL-2.0-or-later, about 10 MB)

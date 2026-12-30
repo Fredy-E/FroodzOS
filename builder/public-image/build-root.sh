@@ -13,10 +13,10 @@ case "${FZ_EPOCH:-}" in
   *) EPOCH_SET=1 ;;
 esac
 if [ "$EPOCH_SET" = 1 ]; then
-  sq_help=$(mksquashfs -help 2>&1 || true)
+  sq_help=$(mksquashfs -help-all 2>&1 || true)
   case "$sq_help" in
     *'-mkfs-time'*) ;;
-    *) echo "mksquashfs lacks -mkfs-time (checked mksquashfs -help); upgrade squashfs-tools or unset FZ_EPOCH"; exit 2 ;;
+    *) echo "mksquashfs lacks -mkfs-time (checked mksquashfs -help-all); upgrade squashfs-tools or unset FZ_EPOCH"; exit 2 ;;
   esac
 fi
 OUTDIR=/mnt/d/FroodzOS-build
@@ -308,6 +308,7 @@ sudo ln -sf /dev/null "$BASE/merged/etc/systemd/system/ldconfig.service"
 # release the bind mounts before squashing
 for m in merged/dev merged/proc merged/sys; do sudo umount "$BASE/$m"; done
 if [ "$EPOCH_SET" = 1 ]; then
+  sudo rm -f "$BASE/merged/var/cache/ldconfig/aux-cache"   # ldconfig's own notes (inode numbers); it makes them again
   # Only what this run wrote and is newer than the fixed time gets the fixed time. Older dates stay: Python and font caches compare them.
   sudo find "$BASE/tmp/upper" -newermt "@$FZ_EPOCH" ! -type c -printf './%P\0' | (cd "$BASE/merged" && sudo xargs -0 -r touch -c -h -d "@$FZ_EPOCH")
 fi

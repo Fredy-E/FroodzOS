@@ -10,6 +10,7 @@
 # Usage: make-wine-base.sh ROOT_TREE      (needs sudo; ROOT_TREE has /opt/wine, bubblewrap and the user "live")
 set -euo pipefail
 ROOT=$(realpath "${1:?root file system tree}")
+HERE=$(dirname "$(realpath "$0")")
 IMAGE_HOSTNAME=${IMAGE_HOSTNAME:-archlinux}
 
 if [ "${FZ_BASE_NS:-}" != 1 ]; then
@@ -44,6 +45,9 @@ if [ "${FZ_BASE_NS:-}" != 1 ]; then
   fi
   sudo install -d -m 755 -o root -g root "$ROOT/opt/wine-base"
   sudo cp -a "$made/$key" "$ROOT/opt/wine-base/$key"
+  if [ -n "${FZ_EPOCH:-}" ]; then   # a repeatable build: no creation times and random ids in the registry
+    ( cd "$ROOT/opt/wine-base/$key" && sudo python3 -B "$HERE/fix-wine-registry.py" "$FZ_EPOCH" "${FZ_BUILD_ID:-$key}" system.reg user.reg userdef.reg )
+  fi
   sudo chown -Rh "$uid:$gid" "$ROOT/opt/wine-base/$key"
   sudo chmod 755 "$ROOT/opt/wine-base/$key"
   echo "WINE_BASE_OK key=$key files=$(sudo find "$ROOT/opt/wine-base/$key" -type f | wc -l)" \

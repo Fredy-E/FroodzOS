@@ -70,7 +70,7 @@ class StaticContract(unittest.TestCase):
         text = BUILD_ROOT.read_text(encoding="utf-8")
         for part in (
             "FZ_EPOCH must be digits only",
-            "mksquashfs -help",
+            "mksquashfs -help-all",
             '-newermt "@$FZ_EPOCH"',
             '-mkfs-time "$FZ_EPOCH" > /dev/null',
             "--gpgdir $BASE/gnupg",
@@ -114,6 +114,39 @@ class StaticContract(unittest.TestCase):
         text = DOC.read_text(encoding="utf-8")
         for part in ("FZ_EPOCH", "FZ_EXPECT_PACKAGES", "mirror", "No two-build comparison has been made yet", "Tool versions"):
             self.assertIn(part, text)
+
+
+class WineRegistry(unittest.TestCase):
+    TOOL = PUBLIC / "fix-wine-registry.py"
+    TEXT = ('WINE REGISTRY Version 2\n;; All keys relative to REGISTRY\\\\Machine\n\n#arch=win64\n\n'
+            '[Software\\\\A [x] 7] %d\n#time=1dd989a1cda7ebe\n"MachineGuid"="%s"\n"VideoID"="{%s}"\n'
+            '"Other"="1f2c51d2-a356-431c-a22e-be0145d6dbf7"\n"Text"="[a] 12"\n')
+
+    def run_tool(self, folder, number, guid, seed="build-a"):
+        path = Path(folder) / "system.reg"
+        path.write_bytes((self.TEXT % (number, guid, guid)).encode())
+        subprocess.run([sys.executable, "-B", str(self.TOOL), "1798650000", seed, str(path)], check=True)
+        return path.read_bytes().decode()
+
+    def test_two_set_ups_become_the_same_and_nothing_else_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            one = self.run_tool(tmp, 1798661556, "1f2c51d2-a356-431c-a22e-be0145d6dbf7")
+            two = self.run_tool(tmp, 1798661912, "46a29576-61f0-4a66-8b0d-f26bfa072a29")
+            other = self.run_tool(tmp, 1798661912, "46a29576-61f0-4a66-8b0d-f26bfa072a29", "build-b")
+        self.assertEqual(one, two)
+        self.assertNotEqual(one, other)
+        lines = one.splitlines()
+        self.assertEqual("[Software\\\\A [x] 7] 1798650000", lines[5])
+        self.assertEqual((1798650000 + 11644473600) * 10 ** 7, int(lines[6][6:], 16))
+        self.assertRegex(lines[7], r'^"MachineGuid"="[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}"$')
+        self.assertRegex(lines[8], r'^"VideoID"="\{[0-9a-f-]{36}\}"$')
+        self.assertEqual(['"Other"="1f2c51d2-a356-431c-a22e-be0145d6dbf7"', '"Text"="[a] 12"'], lines[9:])
+
+    def test_only_a_repeatable_build_calls_it(self):
+        text = (PUBLIC / "make-wine-base.sh").read_text(encoding="utf-8")
+        self.assertIn('if [ -n "${FZ_EPOCH:-}" ]; then', text)
+        self.assertIn('"$HERE/fix-wine-registry.py" "$FZ_EPOCH"', text)
+        self.assertIn("var/cache/ldconfig/aux-cache", BUILD_ROOT.read_text(encoding="utf-8"))
 
 
 class SwapArchives(unittest.TestCase):
@@ -282,7 +315,15 @@ class CandidateBehaviour(unittest.TestCase):
         result = subprocess.run([BASH, str(BUILD_ROOT)], env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(2, result.returncode, result.stdout + result.stderr)
         self.assertIn("lacks -mkfs-time", result.stdout + result.stderr)
-        self.assertIn("mksquashfs -help", result.stdout + result.stderr)
+        self.assertIn("mksquashfs -help-all", result.stdout + result.stderr)
+        # squashfs-tools 4.7 lists the option only in -help-all; the next step then stops for another reason (no input root here)
+        self.write_stub("mksquashfs", 'case "$1" in -help-all) echo "-mkfs-time <time>";; *) echo "Run -help-all";; esac\n')
+        self.write_stub("sudo", "exit 9\n")
+        self.write_stub("sha256sum", "exit 9\n")
+        result = subprocess.run([BASH, str(BUILD_ROOT)], env=dict(env, LOWERSFS=str(self.tmp / "none"), HOME=str(self.tmp)),
+                                capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(0, result.returncode)
+        self.assertNotIn("lacks -mkfs-time", result.stdout + result.stderr)
         result = subprocess.run([BASH, str(BUILD_ROOT)], env=dict(env, FZ_EPOCH="bad"),
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(2, result.returncode, result.stdout + result.stderr)

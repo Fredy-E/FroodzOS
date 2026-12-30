@@ -86,6 +86,8 @@ the build id to every stage; it writes `epoch <seconds>` into `record.txt` (on e
     with `FZ_EPOCH` an existing `etc/machine-id` is truncated to 0 bytes (if absent it stays absent).
   - `var/lib/systemd/random-seed`: `build-root.sh` did not touch it. Changed: with `FZ_EPOCH` it is removed, so
     systemd creates it on first boot.
+- **Prepared Windows settings (`opt/wine-base`)**: `fix-wine-registry.py` gives every registry key the epoch as its date and derives the
+  three random ids from the build id. `var/cache/ldconfig/aux-cache` is left out; ldconfig makes it again.
 - **Boot images (UKIs)**: `build-candidate.sh` exports `SOURCE_DATE_EPOCH` to every step, including the `objcopy`
   calls. `build-gfx-variant-uki.py` passes `SOURCE_DATE_EPOCH` (and `FZ_EPOCH`) to the `stubblify`/`ukify`
   environment and fixes the input file times. The newc archives written by `swap-initrd-modules.py` and
