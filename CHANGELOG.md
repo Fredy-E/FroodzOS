@@ -21,6 +21,11 @@ Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a Git
 - `fz-stick-test.ps1 -Restart -SignIn`: after the test Windows signs the last user in by itself and leaves the screen locked (Windows' own
   restart sign-on). Off unless asked for; no password is stored or removed by the tool. On the test laptop Windows refuses it: a laptop
   managed by an organisation needs Secure Boot for this, and Secure Boot is off for the stick.
+- **Kernel 7.3.10 is now the default** for the normal, sound, keep-files, recovery and self-test entries, after four laptop starts without
+  a failed check (test images d5 and d6). The previous kernel 7.3-rc3 stays in the menu as "previous kernel (use if the normal start
+  fails)" with its own self-test, and the fallback touchpad entry keeps it. Every command line is listed in
+  [docs/KERNEL-DEFAULT.md](docs/KERNEL-DEFAULT.md). `fz-stick-test.ps1 -PreviousKernel` tests the old one. The new menu itself has not
+  run on the laptop yet.
 - Second laptop run of kernel 7.3.10 (test image d4, two starts): **Wi-Fi works**, with a real download in each start; sound card, battery,
   touchpad, camera, 43 heat sensors and the read-only internal disk pass again. **Bluetooth was still missing**: the card appeared a moment
   before the serial port it needs, and the kernel looks for that port only once. The port's driver is now loaded first

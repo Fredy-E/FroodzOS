@@ -98,11 +98,41 @@ class EntryMarkers(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(MOD.evaluate_entry_markers(line + "\n", "", False, want)["entry_is_the_chosen_one"], ok)
 
-    def test_the_newer_kernel_runs_on_its_own_entries_only(self):
+    def test_each_kernel_runs_on_its_own_entries_only(self):
         for uki, release, ok in (("x.efi", "7.3.0-rc3", True), ("x.efi", "7.3.10-fz1", False),
-                                 ("froodzos-next.efi", "7.3.10-fz1", True), ("froodzos-next.efi", "7.3.0-rc3", False)):
+                                 ("froodzos-next.efi", "7.3.10-fz1", True), ("froodzos-next.efi", "7.3.0-rc3", False),
+                                 ("froodzos-maverick-dspN2.efi", "7.3.0-rc3", True),
+                                 ("froodzos-maverick-tp.efi", "7.3.0-rc3", True),
+                                 ("froodzos-maverick-dspN2.efi", "7.3.10-fz1", False)):
             with self.subTest(uki=uki, release=release):
                 self.assertEqual(self.passed(entry_block("quiet", uki=uki, release=release))["entry_kernel_ok"], ok)
+
+    def test_named_entries_select_the_same_kinds_of_menu_entries(self):
+        menu = """set default=0
+menuentry 'FroodzOS main' {
+    linux /EFI/Linux/froodzos-next.efi archisobasedir=froodzos
+}
+menuentry 'recovery' --id fz_recovery {
+    linux /EFI/Linux/froodzos-next.efi archisobasedir=froodzos
+}
+menuentry 'prev self-test' --id fz_selftest_prev {
+    linux /EFI/Linux/froodzos-maverick-dspN2.efi archisobasedir=froodzos
+}
+menuentry 'FroodzOS - previous kernel 7.3-rc3 (use if the normal start fails)' {
+    linux /EFI/Linux/froodzos-maverick-dspN2.efi archisobasedir=froodzos
+}
+menuentry 'Windows' --id fz_windows {
+    chainloader /x.efi
+}
+"""
+        self.assertEqual(MOD.entry_index_for(menu, "main"), 0)
+        self.assertEqual(MOD.entry_index_for(menu, "cycle"), 0)
+        self.assertEqual(MOD.entry_index_for(menu, "recovery"), 1)
+        for name in ("prev", "next"):
+            self.assertEqual(MOD.entry_index_for(menu, name), 3)
+        self.assertEqual(MOD.entry_index_for(menu, "2"), 2)
+        with self.assertRaisesRegex(ValueError, "unknown menu entry"):
+            MOD.entry_index_for(menu, "frobnicate")
 
     def test_recovery_entry_keeps_nothing(self):
         good = entry_block("kestrel_graphics=0", getty="active", graphics="inactive")

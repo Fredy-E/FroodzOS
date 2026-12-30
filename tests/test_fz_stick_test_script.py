@@ -136,6 +136,30 @@ class Safety(unittest.TestCase):
         self.assertIn("--id fz_recovery", run)
         self.assertLess(run.index("'--id fz_recovery'"), run.index("Set-OneTimeStart"))
 
+    def test_newer_kernel_flag_is_kept_and_previous_kernel_flag_is_added(self):
+        self.assertIn("[switch]$NewKernel", SCRIPT)
+        self.assertIn("[switch]$PreviousKernel", SCRIPT)
+        self.assertIn("if ($NewKernel -and $PreviousKernel) { throw", SCRIPT)
+        self.assertLess(SCRIPT.index("$NewKernel -and $PreviousKernel"), SCRIPT.index("function Invoke-Run"))
+        self.assertIn("$SelftestId = 'fz_selftest'", SCRIPT)
+        self.assertIn("$OldNextSelftestId = 'fz_selftest_next'", SCRIPT)
+        self.assertIn("$PrevSelftestId = 'fz_selftest_prev'", SCRIPT)
+        fn = SCRIPT[SCRIPT.index("function Get-SelftestTarget"):SCRIPT.index("function Set-NextEntry")]
+        self.assertIn("if ($PreviousKernel)", fn)
+        self.assertIn("if (-not (Test-MenuEntryId $Stick $PrevSelftestId)) { throw", fn)
+        self.assertIn("if ($NewKernel)", fn)
+        self.assertIn("if (Test-MenuEntryId $Stick $OldNextSelftestId) { return $OldNextSelftestId }", fn)
+        self.assertIn("if (Test-MenuEntryId $Stick $SelftestId) { return $SelftestId }", fn)
+        self.assertLess(fn.index("if ($PreviousKernel)"), fn.index("$PrevSelftestId"))
+        self.assertLess(fn.index("throw"), fn.index("return $PrevSelftestId"))
+        run = SCRIPT[SCRIPT.index("function Invoke-Run"):SCRIPT.index("if (-not (Test-Admin))")]
+        self.assertIn("$target = Get-SelftestTarget $Stick", run)
+        self.assertIn("if ($target) {", run)
+        self.assertIn("Set-NextEntry $Stick $target", run)
+        self.assertIn("Get-ArmedProblems $Stick.Root $json $(if ($target) { $target })", run)
+        self.assertLess(run.index("Get-SelftestTarget"), run.index("Set-NextEntry"))
+        self.assertLess(run.index("Get-SelftestTarget"), run.index("request.json"))
+
     def test_the_gate05_and_android_legs_are_opt_in_request_fields_off_by_default(self):
         self.assertIn("[switch]$Gate05", SCRIPT)
         self.assertIn("[switch]$Android", SCRIPT)
@@ -344,6 +368,43 @@ class StickChecks(unittest.TestCase):
         (self.root / "FroodzOS-autorun/request.json").unlink()
         (self.root / "boot/grub/grubenv").unlink()
         self.assertEqual(len(_run_functions(self.root, code % "{abc}")), 3)
+
+
+@unittest.skipUnless(PWSH, "needs pwsh")
+class SelfTestTarget(unittest.TestCase):
+    def resolve(self, ids, new=False, prev=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "boot/grub").mkdir(parents=True)
+            menu = "set default=0\n" + "".join("menuentry 'x' --id %s {\n    boot\n}\n" % ident for ident in ids)
+            (root / "boot/grub/grub.cfg").write_text(menu, encoding="utf-8")
+            funcs = SCRIPT[SCRIPT.index("function Test-MenuEntryId"):SCRIPT.index("function Set-NextEntry")]
+            consts = ("$SelftestId = 'fz_selftest'; $OldNextSelftestId = 'fz_selftest_next'; "
+                      "$PrevSelftestId = 'fz_selftest_prev'\n")
+            script = Path(tmp) / "t.ps1"
+            script.write_text(
+                "param($Root, [int]$New, [int]$Prev)\n$ErrorActionPreference = 'Stop'\n"
+                "$NewKernel = ($New -eq 1); $PreviousKernel = ($Prev -eq 1)\n" + consts + funcs +
+                "\n$Stick = [pscustomobject]@{ Root = $Root }\n"
+                "try { $r = Get-SelftestTarget $Stick; if ($null -eq $r) { 'NULL' } else { $r } } "
+                "catch { 'ERR ' + $_.Exception.Message }\n", encoding="utf-8")
+            out = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", str(script), str(root),
+                                  "1" if new else "0", "1" if prev else "0"],
+                                 capture_output=True, text=True, timeout=120)
+        return out.stdout.strip()
+
+    def test_new_stick_and_old_stick_selection(self):
+        new_stick = ("fz_selftest", "fz_selftest_prev")
+        old_stick = ("fz_selftest", "fz_selftest_next")
+        self.assertEqual("fz_selftest", self.resolve(new_stick))
+        self.assertEqual("fz_selftest", self.resolve(new_stick, new=True))
+        self.assertEqual("fz_selftest_prev", self.resolve(new_stick, prev=True))
+        self.assertEqual("fz_selftest_next", self.resolve(old_stick, new=True))
+        self.assertEqual("fz_selftest", self.resolve(old_stick))
+        self.assertIn("fz_selftest_prev", self.resolve(old_stick, prev=True))
+        self.assertIn("ERR", self.resolve(old_stick, prev=True))
+        self.assertIn("ERR", self.resolve(("fz_selftest_prev",), new=True))
+        self.assertEqual("NULL", self.resolve(("fz_selftest_next",)))
 
 
 class StaleEntry(unittest.TestCase):

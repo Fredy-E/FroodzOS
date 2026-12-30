@@ -36,31 +36,97 @@ def lines(text):
     return [line.strip() for line in text.split("\n") if line.strip().startswith("linux ")]
 
 
+def entries(text):
+    found = []
+    for block in text.split("\n\n"):
+        head = block.split("\n", 1)[0]
+        if head.startswith("menuentry "):
+            title = head.split("'", 2)[1]
+            ident = head.split("--id ", 1)[1].split()[0] if " --id " in head else None
+            found.append((title, ident, block))
+    return found
+
+
+def linux_line(block):
+    found = [x.strip() for x in block.split("\n") if x.strip().startswith("linux ")]
+    return found[0] if found else ''
+
+
+def settings(line):
+    """The command-line settings as a set, with blacklist entries split so a larger blacklist is a superset."""
+    words = line.split()[2:]
+    out = set()
+    for word in words:
+        if word.startswith("module_blacklist="):
+            out.update("blacklist:" + item for item in word.split("=", 1)[1].split(","))
+        else:
+            out.add(word)
+    return out
+
+
 class Menu(unittest.TestCase):
     def test_without_the_option_nothing_changes(self):
         self.assertEqual(MENU.menu("0.5.0-alpha.1"), MENU.menu("0.5.0-alpha.1", None))
         self.assertNotIn("froodzos-next.efi", MENU.menu("0.5.0-alpha.1"))
 
-    def test_the_proven_kernel_stays_the_default_and_its_entries_stay_the_same(self):
-        old, new = MENU.menu("0.5.0-alpha.1"), MENU.menu("0.5.0-alpha.1", "7.3.10")
-        self.assertIn("set default=0\n", new)
-        added = [line for line in lines(new) if line not in lines(old)]
-        self.assertEqual(len(added), 2)
-        self.assertEqual(lines(new)[:6], lines(old))
-        self.assertTrue(all("/froodzos-next.efi " in line for line in added))
+    def test_new_menu_order_ids_and_one_default(self):
+        text = MENU.menu("0.5.0-alpha.1", "7.3.10")
+        self.assertEqual([
+            "FroodzOS 0.5.0-alpha.1 Raptor",
+            "FroodzOS - with sound setup",
+            "FroodzOS - keep files, with sound (needs FROODZ_PERSIST)",
+            "FroodzOS - fallback touchpad driver (previous kernel 7.3-rc3)",
+            "recovery - text console, nothing saved",
+            "FroodzOS - 0.4 self-test (restarts once)",
+            "FroodzOS - previous kernel 7.3-rc3 (use if the normal start fails)",
+            "FroodzOS - previous kernel 7.3-rc3 self-test (restarts once)",
+            "Windows (internal disk)",
+            "Firmware boot menu",
+        ], [title for title, _, _ in entries(text)])
+        self.assertEqual([None, None, None, None, "fz_recovery", "fz_selftest", None, "fz_selftest_prev", "fz_windows", None],
+                         [ident for _, ident, _ in entries(text)])
+        self.assertEqual(text.count("set default=0"), 1)
+        self.assertEqual(text.count("--id fz_selftest_prev {"), 1)
+        self.assertEqual(text.count("--id fz_selftest_next"), 0)
+        self.assertEqual(text.count("fz_test_autorun=1"), 2)
 
-    def test_new_entries_keep_the_firmware_screen(self):
-        for line in lines(MENU.menu("0.5.0-alpha.1", "7.3.10"))[6:]:
-            self.assertIn(" module_blacklist=dispcc_x1e80100,msm ", line)
-            self.assertIn(" regulator_ignore_unused", line)
+    def test_kernel_per_entry_and_fallback_title(self):
+        shown = entries(MENU.menu("0.5.0-alpha.1", "7.3.10"))
+        uki = [linux_line(block).split()[1] for _, _, block in shown if linux_line(block)]
+        self.assertEqual(["/EFI/Linux/froodzos-next.efi"] * 3 + ["/EFI/Linux/froodzos-maverick-tp.efi"]
+                         + ["/EFI/Linux/froodzos-next.efi"] * 2 + ["/EFI/Linux/froodzos-maverick-dspN2.efi"] * 2, uki)
+        self.assertIn("previous kernel 7.3-rc3", shown[3][0])
+        self.assertIn("previous kernel", shown[6][0])
+        self.assertIn("normal start fails", shown[6][0])
+
+    def test_default_entries_keep_the_firmware_screen_and_all_old_settings(self):
+        old = entries(MENU.menu("0.5.0-alpha.1"))
+        new = entries(MENU.menu("0.5.0-alpha.1", "7.3.10"))
+        for index in (0, 1, 2, 4, 5):
+            old_line, new_line = linux_line(old[index][2]), linux_line(new[index][2])
+            with self.subTest(index=index):
+                self.assertIn(" module_blacklist=dispcc_x1e80100,msm ", new_line)
+                self.assertIn(" regulator_ignore_unused", new_line)
+                self.assertLessEqual(settings(old_line), settings(new_line))
+                self.assertEqual(settings(new_line) - settings(old_line), {"blacklist:msm", "regulator_ignore_unused"})
+        # fallback touchpad keeps its old kernel line and image
+        self.assertEqual(settings(linux_line(old[3][2])), settings(linux_line(new[3][2])))
+        # previous kernel normal start keeps the old desktop line; self-test adds only fz_entry
+        self.assertEqual(settings(linux_line(old[0][2])), settings(linux_line(new[6][2])))
+        self.assertEqual(settings(linux_line(old[5][2])) | {"fz_entry=fz_selftest_prev"},
+                         settings(linux_line(new[7][2])))
 
     def test_self_test_names_its_own_entry(self):
         text = MENU.menu("0.5.0-alpha.1", "7.3.10")
-        line = [x for x in lines(text) if "fz_entry=" in x]
-        self.assertEqual(len(line), 1)
-        self.assertEqual(DIAG.selftest_entry_id(line[0]), "fz_selftest_next")
-        self.assertEqual(text.count("--id fz_selftest_next {"), 1)
+        prev = [x for x in lines(text) if "fz_entry=" in x]
+        self.assertEqual(len(prev), 1)
+        self.assertIn("fz_entry=fz_selftest_prev", prev[0])
+        self.assertEqual(DIAG.selftest_entry_id(prev[0]), "fz_selftest_prev")
+        default = [x for x in lines(text) if "fz_test_autorun=1" in x and "fz_entry=" not in x][0]
+        self.assertEqual(DIAG.selftest_entry_id(default), "fz_selftest")
+        self.assertIn("/froodzos-next.efi ", default)
         self.assertEqual(text.count("--id fz_selftest {"), 1)
+        self.assertEqual(text.count("--id fz_selftest_prev {"), 1)
 
 
 class Config(unittest.TestCase):
@@ -85,18 +151,20 @@ class Config(unittest.TestCase):
 
 class SecondHalf(unittest.TestCase):
     def test_default_and_foreign_values(self):
-        for text in ("", "quiet", "fz_entry=other", "xfz_entry=fz_selftest_next"):
+        for text in ("", "quiet", "fz_entry=other", "xfz_entry=fz_selftest_prev"):
             self.assertEqual(DIAG.selftest_entry_id(text), "fz_selftest")
+        self.assertEqual(DIAG.selftest_entry_id("quiet fz_entry=fz_selftest_prev"), "fz_selftest_prev")
+        self.assertEqual(DIAG.selftest_entry_id("fz_entry=fz_selftest_next"), "fz_selftest_next")
 
-    def test_the_two_ids_are_not_mixed_up(self):
+    def test_the_ids_are_not_mixed_up(self):
         with tempfile.TemporaryDirectory() as tmp:
             grub = Path(tmp) / "boot/grub"
             grub.mkdir(parents=True)
-            (grub / "grub.cfg").write_text("menuentry 'x' --id fz_selftest_next {\n}\n", encoding="utf-8")
+            (grub / "grub.cfg").write_text("menuentry 'x' --id fz_selftest_prev {\n}\n", encoding="utf-8")
             with mock.patch.object(DIAG, "BOOTMNT", tmp):
                 with mock.patch.object(DIAG, "selftest_entry_id", return_value="fz_selftest"):
                     self.assertFalse(DIAG.selftest_entry_available())
-                with mock.patch.object(DIAG, "selftest_entry_id", return_value="fz_selftest_next"):
+                with mock.patch.object(DIAG, "selftest_entry_id", return_value="fz_selftest_prev"):
                     self.assertTrue(DIAG.selftest_entry_available())
 
 
@@ -170,6 +238,15 @@ class Recipes(unittest.TestCase):
         text = (ROOT / "builder/build-kernel-next.sh").read_text(encoding="utf-8")
         for part in ("SRC_SHA=", "TAR_SHA=", "sha256sum -c -", "THERMAL_EMERGENCY_POWEROFF_DELAY_MS 10000", "-d EC_QCOM_HAMOA"):
             self.assertIn(part, text)
+
+    def test_candidate_recipe_checks_both_kernels_without_relaxing(self):
+        text = (PUBLIC / "build-candidate.sh").read_text(encoding="utf-8")
+        for part in ("NEXT_ENV_SHA=", 'next_value "$f"', 'next_value Image-next', 'next_value uname_version',
+                     "check-linux-next.bin", "kernel-backstop-next", "thermal_emergency_poweroff_delay_ms=10000",
+                     "--mic-vdd-micb", "--sound-nodp", "modules-next.tar", 'newer kernel $(next_value release) installed'):
+            self.assertIn(part, text)
+        self.assertGreaterEqual(text.count("thermal_emergency_poweroff_delay_ms=10000"), 2)
+        self.assertIn('for f in Image-next slim3-next.dtb modules-next.tar kernel-next.config', text)
 
     def test_root_recipe_never_replaces_the_proven_modules(self):
         text = (PUBLIC / "build-root.sh").read_text(encoding="utf-8")
