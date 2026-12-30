@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-test-queue - run a few small extra tests in a row, save each result at once and go on.
+
+    sudo fz-test-queue --list                              show the known test ids
+    sudo fz-test-queue --items fan,audio --request-id ID   run them in that order
+    sudo fz-test-queue --status                            show the saved results
+
+The known tests are a fixed table in this file: fan (read-only fz-fan status --json), bluetooth (adapter
+present in /sys/class/bluetooth, then a scan of at most 10 s with bluetoothctl; never pairs) and audio
+(sound card and mixer controls present, read-only; plays nothing and records nothing).  No command text,
+path or argument ever comes from the request.  An unknown or repeated id is refused before anything runs.
+
+Each item has its own time limit in ITEM_TABLE; on timeout the whole process group is killed.  Before an
+item starts, its state "running" with the boot id is written atomically with fsync to
+accept/fz-test-queue.json on the persistent partition; afterwards PASS, FAIL, SKIP or TIMEOUT with a
+one-line reason and duration.  A failed or timed-out item never stops the next one.  An item left "running"
+by an earlier boot id for the same request id is recorded as HUNG and not run again; finished items are not
+run twice for the same request id.
+"""
+import argparse
+import glob
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "lib", "fz-diag")))
+import fz_diag  # noqa: E402
+
+TOOL = "fz-test-queue"
+STATE_VERSION = 1
+SBIN = os.path.normpath(os.path.join(HERE, "..", "sbin"))
+BLUETOOTH_ROOT = "/sys/class/bluetooth"
+ASOUND_CARDS = "/proc/asound/cards"
+BLUETOOTH_SCAN_S = 10
+BLUETOOTH_ARGS = ("--timeout", str(BLUETOOTH_SCAN_S), "scan", "on")
+REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
+DONE_STATUSES = ("PASS", "FAIL", "SKIP", "TIMEOUT", "HUNG")
+RUNNING = "running"
+
+
+def is_root():
+    if not hasattr(os, "geteuid"):
+        return True
+    return os.geteuid() == 0
+
+
+def state_path():
+    return os.path.join(fz_diag.PERSIST, "accept", "fz-test-queue.json")
+
+
+def save_state(state):
+    path = state_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, indent=1, sort_keys=True)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+        dir_fd = os.open(os.path.dirname(path), flags)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
+
+
+def load_state():
+    try:
+        with open(state_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("version") != STATE_VERSION:
+        return None
+    return data
+
+
+def state_items(state):
+    """The saved item rows of a state as an ordered dict id -> row."""
+    rows = {}
+    items = state.get("items") if isinstance(state, dict) else None
+    if isinstance(items, dict):
+        for item_id, row in items.items():
+            if isinstance(row, dict):
+                rows[str(item_id)] = dict(row)
+    elif isinstance(items, list):
+        for row in items:
+            if isinstance(row, dict) and isinstance(row.get("id"), str):
+                rows[row["id"]] = dict(row)
+    return rows
+
+
+def state_items_list(rows):
+    return list(rows.values())
+
+
+def one_line(text, limit=200):
+    return " ".join(str(text or "").split())[:limit]
+
+
+def run_command(argv, timeout):
+    """Run a fixed command in its own process group; (rc, output, timed_out) with the group killed on timeout."""
+    kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "text": True, "errors": "replace"}
+    if os.name == "posix":
+        kwargs["start_new_session"] = True
+    try:
+        proc = subprocess.Popen(list(argv), **kwargs)
+    except OSError as exc:
+        return 127, str(exc), False
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        return proc.returncode, (out or "").strip(), False
+    except subprocess.TimeoutExpired:
+        if os.name == "posix" and hasattr(os, "killpg"):
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+        else:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.communicate(timeout=5)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
+        return 124, "timed out after %g s" % timeout, True
+
+
+def resolve_tool(name, env_name, fallback_dir=None):
+    override = os.environ.get(env_name)
+    if override:
+        return override if os.path.isfile(override) else None
+    found = shutil.which(name)
+    if found:
+        return found
+    if fallback_dir:
+        candidate = os.path.join(fallback_dir, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def fan_command():
+    tool = resolve_tool("fz-fan", "FZ_TEST_QUEUE_FAN_TOOL", SBIN)
+    return [tool, "status", "--json"] if tool else None
+
+
+def bluetooth_root():
+    return os.environ.get("FZ_TEST_QUEUE_BLUETOOTH") or BLUETOOTH_ROOT
+
+
+def asound_cards_path():
+    return os.environ.get("FZ_TEST_QUEUE_ASOUND") or ASOUND_CARDS
+
+
+def bluetooth_scan_command():
+    tool = resolve_tool("bluetoothctl", "FZ_TEST_QUEUE_BLUETOOTHCTL")
+    return [tool] + list(BLUETOOTH_ARGS) if tool else None
+
+
+def audio_controls_command(card):
+    tool = resolve_tool("amixer", "FZ_TEST_QUEUE_AMIXER")
+    return [tool, "-c", card, "controls"] if tool else None
+
+
+def item_fan(timeout):
+    cmd = fan_command()
+    if not cmd:
+        return "SKIP", "fz-fan is not installed"
+    rc, out, timed_out = run_command(cmd, timeout)
+    if timed_out:
+        return "TIMEOUT", "timed out after %g s" % timeout
+    if rc != 0:
+        return "FAIL", "fz-fan status exited %s%s" % (rc, ": " + one_line(out) if out else "")
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return "FAIL", "fz-fan status --json did not return JSON"
+    if not isinstance(data, dict) or data.get("ok") is False:
+        reason = data.get("error") if isinstance(data, dict) and data.get("error") else "fz-fan status reported not ok"
+        return "FAIL", one_line(reason)
+    parts = []
+    if "rpm" in data:
+        parts.append("%s RPM" % data["rpm"])
+    if "temp_c" in data:
+        parts.append("%s C" % data["temp_c"])
+    return "PASS", one_line("fan status ok" + (": " + ", ".join(parts) if parts else ""))
+
+
+def item_bluetooth(timeout):
+    root = bluetooth_root()
+    adapters = [os.path.basename(path) for path in sorted(glob.glob(os.path.join(root, "hci*")))
+                if os.path.isdir(path)]
+    if not adapters:
+        return "FAIL", "no Bluetooth adapter in %s" % root
+    cmd = bluetooth_scan_command()
+    if not cmd:
+        return "SKIP", "bluetoothctl is not installed"
+    rc, out, timed_out = run_command(cmd, timeout)
+    if timed_out:
+        return "TIMEOUT", "timed out after %g s" % timeout
+    if rc != 0:
+        return "FAIL", "bluetoothctl scan exited %s%s" % (rc, ": " + one_line(out) if out else "")
+    # real lines look like "[NEW] Device <address> name", with colour codes; [DEL] and [CHG] name the same devices
+    seen = set(re.findall(r"\bDevice ((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})\b", out))
+    return "PASS", "adapter %s; scan finished, %d device(s) seen, no pairing" % (", ".join(adapters), len(seen))
+
+
+def audio_card_numbers():
+    path = asound_cards_path()
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return []
+    if "no soundcards" in text:
+        return []
+    return re.findall(r"(?m)^\s*(\d+)\s+\[", text)
+
+
+def item_audio(timeout):
+    numbers = audio_card_numbers()
+    if not numbers:
+        return "FAIL", "no sound card in %s" % asound_cards_path()
+    card = numbers[0]
+    cmd = audio_controls_command(card)
+    if not cmd:
+        return "SKIP", "amixer is not installed"
+    rc, out, timed_out = run_command(cmd, timeout)
+    if timed_out:
+        return "TIMEOUT", "timed out after %g s" % timeout
+    if rc == 127:
+        return "SKIP", "amixer is not installed"
+    if rc != 0:
+        return "FAIL", "amixer controls exited %s%s" % (rc, ": " + one_line(out) if out else "")
+    lines = [line for line in out.splitlines() if line.strip()]
+    if not lines:
+        return "FAIL", "sound card %s has no mixer controls" % card
+    return "PASS", "sound card %s and %d control(s) present (read-only)" % (card, len(lines))
+
+
+ITEM_TABLE = {
+    "fan": {"title": "Fan status (fz-fan status --json)", "timeout": 15.0, "run": item_fan},
+    "bluetooth": {"title": "Bluetooth adapter and bounded scan", "timeout": 20.0, "run": item_bluetooth},
+    "audio": {"title": "Sound card and controls (read-only)", "timeout": 10.0, "run": item_audio},
+}
+
+
+def parse_items(text):
+    if text is None or text == "":
+        return None, "no test ids given"
+    parts = text.split(",")
+    if any(not part for part in parts):
+        return None, "empty test id in the list"
+    seen = set()
+    for item in parts:
+        if item not in ITEM_TABLE:
+            return None, "unknown test id %r (known: %s)" % (item, ", ".join(ITEM_TABLE))
+        if item in seen:
+            return None, "repeated test id %r" % item
+        seen.add(item)
+    return parts, ""
+
+
+def new_state(request_id):
+    return {"version": STATE_VERSION, "request_id": request_id, "items": []}
+
+
+def print_result(row):
+    status = row.get("status", "?")
+    reason = row.get("reason") or ""
+    seconds = row.get("seconds")
+    timing = " (%s s)" % seconds if seconds is not None else ""
+    line = "%s: %s%s" % (row.get("id"), status, timing)
+    if reason:
+        line += " - " + reason
+    print(line, flush=True)
+
+
+def run_items(item_ids, request_id):
+    state = load_state()
+    if state and state.get("request_id") != request_id:
+        state = None
+    if state is None:
+        state = new_state(request_id)
+    rows = state_items(state)
+    boot = fz_diag.boot_id()
+    failed = False
+    for item_id in item_ids:
+        existing = rows.get(item_id)
+        status = existing.get("status") if existing else None
+        if status in DONE_STATUSES:
+            print_result(existing)
+            if status in ("FAIL", "TIMEOUT", "HUNG"):
+                failed = True
+            continue
+        if status == RUNNING and existing.get("boot_id") != boot:
+            existing["status"] = "HUNG"
+            existing["reason"] = "was still running on an earlier boot (%s)" % (existing.get("boot_id") or "unknown")
+            existing["seconds"] = existing.get("seconds", 0.0)
+            rows[item_id] = existing
+            state["items"] = state_items_list(rows)
+            save_state(state)
+            print_result(existing)
+            failed = True
+            continue
+        entry = {"id": item_id, "title": ITEM_TABLE[item_id]["title"], "status": RUNNING, "boot_id": boot,
+                 "started_epoch": time.time()}
+        rows[item_id] = entry
+        state["items"] = state_items_list(rows)
+        save_state(state)
+        started = time.monotonic()
+        timeout = float(ITEM_TABLE[item_id]["timeout"])
+        try:
+            new_status, reason = ITEM_TABLE[item_id]["run"](timeout)
+        except Exception as exc:  # noqa: BLE001 - one broken item must not stop the next
+            new_status, reason = "FAIL", "item error: %s" % exc
+        elapsed = round(time.monotonic() - started, 3)
+        entry.update({"status": new_status if new_status in DONE_STATUSES else "FAIL",
+                      "reason": one_line(reason), "seconds": elapsed})
+        rows[item_id] = entry
+        state["items"] = state_items_list(rows)
+        save_state(state)
+        print_result(entry)
+        if entry["status"] in ("FAIL", "TIMEOUT", "HUNG"):
+            failed = True
+    return 1 if failed else 0
+
+
+def show_list():
+    for item_id in ITEM_TABLE:
+        print(item_id)
+    return 0
+
+
+def show_status():
+    state = load_state()
+    if not state:
+        print("fz-test-queue: no saved results.")
+        return 0
+    print("fz-test-queue: request %s" % state.get("request_id", ""))
+    for row in state_items(state).values():
+        print_result(row)
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Run a few small extra tests in a row and save each result.")
+    parser.add_argument("--list", action="store_true", help="show the known test ids")
+    parser.add_argument("--items", metavar="a,b,c", help="run these known test ids in this order")
+    parser.add_argument("--request-id", default="", help="request id that keys the saved results")
+    parser.add_argument("--status", action="store_true", help="show the saved results")
+    args = parser.parse_args(argv)
+    actions = sum(bool(value) for value in (args.list, args.items is not None, args.status))
+    if actions != 1:
+        parser.error("choose one of --list, --items or --status")
+    if args.list:
+        return show_list()
+    if args.status:
+        return show_status()
+    item_ids, why = parse_items(args.items)
+    if item_ids is None:
+        print("fz-test-queue: refused: %s" % why, file=sys.stderr)
+        return 2
+    if not is_root():
+        print("fz-test-queue: refused: run as root", file=sys.stderr)
+        return 2
+    request_id = args.request_id or ("manual-" + fz_diag.utc_stamp())
+    if not REQUEST_ID_RE.match(request_id):
+        print("fz-test-queue: refused: unsafe request id", file=sys.stderr)
+        return 2
+    try:
+        return run_items(item_ids, request_id)
+    except OSError as exc:
+        print("fz-test-queue: cannot save the state: %s" % exc, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -453,7 +453,8 @@ def bluetooth_scan():
     rc, out = fz_diag.run(["timeout", "15", "bluetoothctl", "--timeout", "5", "scan", "on"], 30)
     if rc == 124:
         return add("bluetooth-scan", title, INFO, "did not finish within 15 s; no count")
-    count = len(set(re.findall(r"^Device ([0-9A-Fa-f:]{17})", out, re.M)))
+    # real lines look like "[NEW] Device <address> name", with colour codes
+    count = len(set(re.findall(r"\bDevice ((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})\b", out)))
     return add("bluetooth-scan", title, INFO, "%d device(s) seen in up to 5 s (exit %s)" % (count, rc))
 
 

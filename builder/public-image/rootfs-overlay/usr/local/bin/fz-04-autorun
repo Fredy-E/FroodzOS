@@ -15,7 +15,11 @@ power off, restart into Windows (through the stick's menu), or stay on.
 
 The request is a small JSON file:
     {"version": 1, "id": "20261207T100000Z", "created_epoch": 1796637600, "load": false, "recovery": false,
-     "gate05": false, "android": false, "minutes": 10, "then": "windows", "rearm": true}
+     "gate05": false, "android": false, "minutes": 10, "then": "windows", "rearm": true,
+     "extra": ["fan", "bluetooth"]}
+
+"extra" (optional, default []) is a list of at most 8 known extra test ids (fan, bluetooth, audio) that
+fz-04-all runs in order after the second half through fz-test-queue.  Anything else is refused.
 
 "rearm" (optional, default false) lets fz-04-all set the firmware's one-time start once more before its restart in the
 middle of the test (--rearm-bootnext); the tool on Windows sets it because its one-time start is used up by the first
@@ -45,12 +49,14 @@ import fz_diag  # noqa: E402
 TOOL = "fz-04-autorun"
 REQUEST_VERSION = 1
 ALLOWED_KEYS = frozenset(("version", "id", "created_epoch", "load", "recovery", "gate05", "android",
-                          "minutes", "then", "rearm"))
+                          "minutes", "then", "rearm", "extra"))
 MAX_REQUEST_AGE_S = 12 * 3600    # by the clock
 THEN_CHOICES = ("poweroff", "windows", "stay")
 ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 MIN_MINUTES, MAX_MINUTES = 1.0, 60.0
 GATE05_DEFAULT_MINUTES, DEFAULT_MINUTES = 45.0, 10.0
+KNOWN_EXTRA = ("fan", "bluetooth", "audio")
+MAX_EXTRA = 8
 
 
 def autorun_dir():
@@ -102,6 +108,16 @@ def validate(raw, now=None):
     android = data.get("android", False)
     if not isinstance(android, bool):
         return None, "android must be true or false"
+    extra = data.get("extra", [])
+    if not isinstance(extra, list):
+        return None, "extra must be a list of test ids"
+    if len(extra) > MAX_EXTRA:
+        return None, "extra must have at most %d test ids" % MAX_EXTRA
+    bad = [item for item in extra if not isinstance(item, str) or item not in KNOWN_EXTRA]
+    if bad:
+        return None, "unknown extra test id %r (known: %s)" % (bad[0], ", ".join(KNOWN_EXTRA))
+    if len(set(extra)) != len(extra):
+        return None, "extra repeats a test id"
     minutes = data.get("minutes", GATE05_DEFAULT_MINUTES if gate05 else DEFAULT_MINUTES)
     if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or not MIN_MINUTES <= minutes <= MAX_MINUTES:
         return None, "minutes must be a number from %g to %g" % (MIN_MINUTES, MAX_MINUTES)
@@ -118,7 +134,7 @@ def validate(raw, now=None):
     if now - created > MAX_REQUEST_AGE_S:
         return None, "the request is more than %d hours old; it is stale" % (MAX_REQUEST_AGE_S // 3600)
     return {"id": ident, "then": then, "load": load, "recovery": recovery, "gate05": gate05, "android": android,
-            "minutes": float(minutes), "rearm": rearm}, ""
+            "minutes": float(minutes), "rearm": rearm, "extra": list(extra)}, ""
 
 
 def archive(request_id, outcome):
@@ -199,6 +215,8 @@ def check():
         extra += ", 0.5 load gate (fz-05-load, %g min)" % request["minutes"]
     if request["android"]:
         extra += ", Android app lifecycle check"
+    if request["extra"]:
+        extra += ", extra tests: %s" % ", ".join(request["extra"])
     print("fz-04-autorun: a request is pending: id %s, %sload%s, then %s%s."
           % (request["id"], "" if request["load"] else "no ", " (%g min)" % request["minutes"] if request["load"] else "",
              request["then"], extra))
@@ -237,6 +255,8 @@ def run():
         argv.append("--recovery")
     if request["rearm"]:
         argv.append("--rearm-bootnext")
+    if request["extra"]:
+        argv += ["--extra", ",".join(request["extra"]), "--request-id", request["id"]]
     print("fz-04-autorun: request %s accepted; starting %s" % (request["id"], " ".join(argv)), flush=True)
     return subprocess.call(argv)
 

@@ -752,7 +752,7 @@ class DeviceChecks(unittest.TestCase):
         self.make_adapter()
         self.make_rfkill()
         device = ":".join(["0A"] * 6)  # built here so no MAC-shaped literal sits in the source
-        calls, run = self.fake_bluetooth_run(scan_output="Device %s Camera\n" % device)
+        calls, run = self.fake_bluetooth_run(scan_output="[\x1b[0;92mNEW\x1b[0m] Device %s Camera\n" % device)
         with mock.patch.object(MOD, "bluez_installed", return_value=True), \
                 mock.patch.object(MOD, "which", return_value="/usr/bin/bluetoothctl"), \
                 mock.patch.object(MOD.fz_diag, "run", side_effect=run):

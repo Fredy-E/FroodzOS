@@ -151,6 +151,28 @@ class Safety(unittest.TestCase):
         self.assertIn("if ($Full) { $Load = $true; $Gate05 = $true; $Android = $true; $Recovery = $true }", SCRIPT)
         self.assertLess(SCRIPT.index("if ($Full)"), SCRIPT.index("if ($Gate05 -and -not"))
 
+    def test_extra_is_a_validated_string_array_written_only_when_used(self):
+        self.assertIn("[ValidateSet('fan', 'bluetooth', 'audio')]", SCRIPT)
+        self.assertIn("[string[]]$Extra", SCRIPT)
+        run = SCRIPT[SCRIPT.index("function Invoke-Run"):SCRIPT.index("if (-not (Test-Admin))")]
+        self.assertIn("if ($Extra) {", run)
+        self.assertIn("$request['extra'] = @($Extra)", run)
+        self.assertLess(run.index("if ($Extra) {"), run.index("$json = ($request | ConvertTo-Json"))
+        self.assertIn("-Extra", SCRIPT[SCRIPT.index(".DESCRIPTION"):SCRIPT.index("#>")])
+
+    @unittest.skipUnless(shutil.which("powershell"), "needs Windows PowerShell")
+    def test_extra_is_written_as_a_json_array_in_windows_powershell(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "t.ps1"
+            script.write_text(
+                "$request = [ordered]@{ version = 1 }\n"
+                "$Extra = @('fan')\n"
+                "if ($Extra) { $request['extra'] = @($Extra) }\n"
+                "$request | ConvertTo-Json -Compress\n", encoding="utf-8")
+            out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                  "-File", str(script)], capture_output=True, text=True, timeout=60, check=True)
+        self.assertEqual(out.stdout.strip().replace(" ", ""), '{"version":1,"extra":["fan"]}')
+
     def test_run_checks_first_arms_then_reads_back_and_only_then_restarts(self):
         run = SCRIPT[SCRIPT.index("function Invoke-Run"):SCRIPT.index("if (-not (Test-Admin))")]
         order = [run.index(x) for x in ("Assert-RunComplete", "Repair-Marker", "Set-NextEntry", "request.json",

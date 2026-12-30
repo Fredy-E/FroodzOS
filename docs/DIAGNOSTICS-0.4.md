@@ -174,11 +174,30 @@ state and powers off after 30 s (only when the summary was saved to the stick).
   cannot be set, there is no extra restart: the summary records the recovery check as not run
   and the run still ends as asked. A malformed or older-than-6-hours request is refused and set
   aside, so a hang or power-off cannot loop it.
+- `--extra fan,bluetooth,audio` (or the request field `"extra"`) runs the small extra tests through
+  `fz-test-queue` after boot 2 and its optional legs, before a recovery hand-over and before the ending.
+  The list is kept in the persistent state across the restart and validated when read back; one summary
+  row per item is added. A `FAIL`, `TIMEOUT` or `HUNG` item makes the overall verdict not `PASS`; `SKIP`
+  does not. An empty list changes nothing in output or behaviour.
 - A pending state older than 6 hours is forgotten when a new test starts (a request from Windows also replaces a younger unfinished
   one), and is ignored by the resume step, as is one found in the
   boot that wrote it; only one `fz-04-all` can run at a time (lock `/run/fz-04-all.lock`, a second start is refused); a second half
   that started and did not finish is not repeated (`--status` says so; run `sudo fz-04-boot2` by hand,
   then `sudo fz-04-all --cancel`). Without a mounted persistent partition the command refuses to start.
+
+## Extra tests in a row (`fz-test-queue`)
+
+`fz-test-queue --list` shows the known test ids, a fixed table in the tool: `fan` (`fz-fan status --json`,
+read-only), `bluetooth` (adapter present in `/sys/class/bluetooth`, then a scan of at most 10 s with
+`bluetoothctl`; never pairs) and `audio` (sound card in `/proc/asound/cards` and `amixer -c N controls`,
+read-only; plays nothing and records nothing). `sudo fz-test-queue --items fan,bluetooth,audio --request-id ID`
+runs them in the order given; an unknown or repeated id is refused before anything runs, and no command
+text, path or argument comes from the request. Each item has its own time limit in the table; on timeout
+the whole process group is killed. Before an item starts its state `running` with the boot id is written
+atomically with fsync to `accept/fz-test-queue.json` on the persistent partition; afterwards `PASS`, `FAIL`,
+`SKIP` or `TIMEOUT` with a one-line reason and duration. A failed or timed-out item never stops the next
+one. An item left `running` by an earlier boot id for the same request id is recorded as `HUNG` and not
+run again; finished items are not run twice for the same request id. `--status` shows the saved results.
 
 ## Hands-off from Windows and back (`fz-04-autorun`, `tools/fz-stick-test.ps1`)
 
@@ -207,7 +226,7 @@ create itself. `tools/fz-stick-test.ps1` (elevated PowerShell) does, and only fo
 |---|---|
 | `Status` | shows the stick, the menu support, the firmware entry, a pending request; changes nothing |
 | `Setup -Yes` | creates ONE firmware entry `FroodzOS test stick (one-shot)` for `\EFI\BOOT\BOOTAA64.EFI` on the stick (`bcdedit /copy {bootmgr}`); it is not added to the normal boot order |
-| `Run -Yes [-Load] [-Recovery] [-Minutes N] [-Then windows, poweroff or stay] [-Restart]` | sets the stick's one-shot menu entry (`next_entry=fz_selftest` when the menu has that entry, otherwise it clears it), writes `FroodzOS-autorun\request.json` on the stick and sets a one-shot start (`bootsequence`) of that entry; with `-Restart` restarts after `-Delay` seconds (`shutdown /a` cancels); `-SignIn` makes that a restart after which Windows signs the last user in and locks the screen (its own restart sign-on; not yet proven with the stick start in between). `-Recovery` (default off) adds the B3 leg described above |
+| `Run -Yes [-Load] [-Recovery] [-Minutes N] [-Then windows, poweroff or stay] [-Restart] [-Extra fan,bluetooth,audio]` | sets the stick's one-shot menu entry (`next_entry=fz_selftest` when the menu has that entry, otherwise it clears it), writes `FroodzOS-autorun\request.json` on the stick and sets a one-shot start (`bootsequence`) of that entry; with `-Restart` restarts after `-Delay` seconds (`shutdown /a` cancels); `-SignIn` makes that a restart after which Windows signs the last user in and locks the screen (its own restart sign-on; not yet proven with the stick start in between). `-Recovery` (default off) adds the B3 leg described above; `-Extra` (default off) adds the extra tests described above and writes the field `extra` only when used |
 | `OneShot -Yes [same options as Run]` | `Setup` (only when the entry is missing) and `Run` in one go; the stick is checked first, so nothing is created for a stick that is not ready. `tools/one-shot-bootnext.cmd` (copied to `FroodzOS-autorun\One-Shot BootNext.cmd` on the stick) asks for Administrator rights, shows what it will do, waits for a key press and runs `OneShot -Yes -Then windows -Restart -Delay 60` |
 | `Cancel` | withdraws the request and the one-shot start |
 | `Report` | prints the latest `fz-04-all-*.txt` summary from the stick |
@@ -220,7 +239,7 @@ returns to Windows.
 **On the stick.** The two test entries carry `fz_test_autorun=1`. With that flag, `fz_persist=1` and a request
 file, `fz-04-autorun.service` runs `fz-04-autorun`: it checks the request (version 1, id of letters, digits,
 `._-`, at most 12 hours old by a required `created_epoch`, 1 to 60 minutes, ending `windows`, `poweroff` or `stay`,
-optional `rearm`; any other field refuses the request), moves it to
+optional `rearm`, optional `extra` list of at most 8 known extra test ids; any other field refuses the request), moves it to
 `FroodzOS-autorun/done/` **before** starting anything (so it can never run twice), and starts
 `fz-04-all --auto --then <ending> [--load --minutes N]`. `--auto` waits for the desktop session and the
 app restore plus 120 s, then runs the first half. `sudo fz-04-autorun --check` shows what is pending.
@@ -263,7 +282,7 @@ See [ONE-SHOT-BOOTNEXT.md](ONE-SHOT-BOOTNEXT.md).
 ## Tests
 
 `tests/test_fz_powercheck.py`, `tests/test_fz_boot_wrappers.py`, `tests/test_fz_04_all.py`, `tests/test_fz_04_autorun.py`,
-`tests/test_fz_04_recovery_leg.py` and `tests/test_fz_diag.py`
+`tests/test_fz_04_recovery_leg.py`, `tests/test_fz_test_queue.py` and `tests/test_fz_diag.py`
 use fake sysfs trees and stub the child commands. They cover source-qualified lookups, the
 20-zone load guard, mid-run zone loss, the 100 C clamp, real PMIC zone names, disk expectation,
 sane battery values, signal-safe reports, the persistence mount check and INCOMPLETE verdicts.

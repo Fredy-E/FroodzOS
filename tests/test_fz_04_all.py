@@ -1012,6 +1012,158 @@ class Notices(Base):
         self.assertEqual(calls, [("notice",), ("sleep", ALL.SETTLE_AFTER_DESKTOP_S)])
 
 
+@unittest.skipIf(sys.platform == "win32", "uses POSIX paths and fake children")
+class ExtraTests(Base):
+    """The optional extra tests (fz-test-queue) that run after the second half."""
+
+    def setUp(self):
+        super().setUp()
+        self.queue_records = []
+        self.queue_rc = 0
+        self.queue_calls = []
+
+    def fake_run_tool(self, tool, tool_args, timeout):
+        if "fz-test-queue" in str(tool):
+            tool_args = list(tool_args)
+            self.queue_calls.append(tool_args)
+            request_id = tool_args[tool_args.index("--request-id") + 1] if "--request-id" in tool_args else ""
+            state = {"version": 1, "request_id": request_id, "items": self.queue_records}
+            path = self.persist / "accept" / "fz-test-queue.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(state))
+            self.runs.append(("queue", tool_args))
+            return self.queue_rc, "queue output\n"
+        return super().fake_run_tool(tool, tool_args, timeout)
+
+    def record(self, item, status, reason="ok", seconds=0.5):
+        return {"id": item, "title": "Extra %s" % item, "status": status, "reason": reason, "seconds": seconds}
+
+    def begin(self, **kw):
+        self.call(ALL.start, no_reboot=True, **kw)
+        self.runs.clear()
+        self.systemctl.clear()
+        self.boot_ids.append("boot-%d" % (len(self.boot_ids) + 1))
+
+    def test_extra_state_carries_the_list_and_request_id_and_runs_after_boot2(self):
+        self.call(ALL.start, no_reboot=True, extra="fan,audio", request_id="rid-1")
+        state = self.state()
+        self.assertEqual((state["extra"], state["request_id"]), (["fan", "audio"], "rid-1"))
+        self.runs.clear()
+        self.boot_ids.append("boot-two")
+        self.queue_records = [self.record("fan", "PASS", "fan ok"), self.record("audio", "SKIP", "no amixer")]
+        rc, _out, _ = self.call(ALL.resume)
+        self.assertEqual(rc, 0)
+        self.assertEqual([name for name, _ in self.runs], ["b2", "queue"])
+        self.assertEqual(self.queue_calls, [["--items", "fan,audio", "--request-id", "rid-1"]])
+        rows = {row["id"]: row for row in self.summary()["results"]}
+        self.assertEqual(rows["extra-fan"]["status"], "pass")
+        self.assertIn("fan ok", rows["extra-fan"]["detail"])
+        self.assertIn("0.5 s", rows["extra-fan"]["detail"])
+        self.assertEqual(rows["extra-audio"]["status"], "skip")
+        self.assertEqual(self.summary()["verdict"], "PASS")
+
+    def test_extra_runs_after_a_failed_second_half(self):
+        self.begin(extra="fan")
+        self.texts["b2"] = "\nB2 verdict: FAIL (pass 30, fail 2)\nReport: /bm/Logs/b2/x.json\n"
+        self.queue_records = [self.record("fan", "PASS")]
+        rc, _, _ = self.call(ALL.resume)
+        self.assertEqual(rc, 1)
+        self.assertEqual([name for name, _ in self.runs], ["b2", "queue"])
+        rows = {row["id"]: row for row in self.summary()["results"]}
+        self.assertEqual(rows["boot2"]["status"], "fail")
+        self.assertEqual(rows["extra-fan"]["status"], "pass")
+
+    def test_extra_runs_after_the_load_and_before_the_ending(self):
+        self.begin(extra="fan", load=True)
+        self.queue_records = [self.record("fan", "PASS")]
+        rc, _, _ = self.call(ALL.resume)
+        self.assertEqual(rc, 0)
+        self.assertEqual([name for name, _ in self.runs], ["b2", "load", "queue"])
+        self.assertEqual(self.systemctl, [["--no-block", "poweroff"]])
+
+    def test_extra_fail_timeout_and_hung_fail_the_verdict_but_skip_does_not(self):
+        for status in ("FAIL", "TIMEOUT", "HUNG"):
+            with self.subTest(status=status):
+                self.begin(extra="fan", request_id="rid-" + status.lower())
+                self.queue_records = [self.record("fan", status, "%s reason" % status)]
+                rc, _, _ = self.call(ALL.resume)
+                self.assertEqual(rc, 1)
+                self.assertEqual(self.summary()["verdict"], "FAIL")
+                rows = {row["id"]: row for row in self.summary()["results"]}
+                self.assertEqual(rows["extra-fan"]["status"], "fail")
+                self.assertIn("%s reason" % status, rows["extra-fan"]["detail"])
+        self.begin(extra="fan", request_id="rid-skip")
+        self.queue_records = [self.record("fan", "SKIP", "no adapter")]
+        rc, _, _ = self.call(ALL.resume)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.summary()["verdict"], "PASS")
+        rows = {row["id"]: row for row in self.summary()["results"]}
+        self.assertEqual(rows["extra-fan"]["status"], "skip")
+
+    def test_extra_runs_before_the_recovery_handover_and_passes_its_rows_on(self):
+        seen = {}
+
+        def handover(state, results, extra, started, stamp, then, sleep):
+            seen["ids"] = [row["id"] for row in results if row["id"].startswith("extra-")]
+            seen["records"] = extra.get("extra_tests")
+            return 0
+        with mock.patch.object(ALL, "hand_over_to_recovery", handover):
+            self.begin(extra="fan", recovery=True)
+            self.queue_records = [self.record("fan", "PASS")]
+            self.call(ALL.resume)
+        self.assertEqual(seen["ids"], ["extra-fan"])
+        self.assertEqual(seen["records"][0]["status"], "PASS")
+
+    def test_invalid_extra_state_is_validated_when_read_back(self):
+        self.call(ALL.start, no_reboot=True, extra="fan", request_id="rid")
+        state = self.state()
+        state["extra"] = ["evil"]
+        ALL.save_state(state)
+        self.runs.clear()
+        self.systemctl.clear()
+        self.boot_ids.append("boot-two")
+        rc, _, _ = self.call(ALL.resume)
+        self.assertEqual(rc, 1)
+        self.assertEqual([name for name, _ in self.runs], ["b2"])
+        rows = {row["id"]: row for row in self.summary()["results"]}
+        self.assertEqual(rows["extra"]["status"], "fail")
+        self.assertIn("unknown extra test id", rows["extra"]["detail"])
+
+    def test_an_old_state_without_extra_behaves_as_before(self):
+        self.call(ALL.start, no_reboot=True)
+        state = self.state()
+        self.assertNotIn("extra", state)
+        self.assertNotIn("request_id", state)
+        self.runs.clear()
+        self.boot_ids.append("boot-two")
+        rc, _, _ = self.call(ALL.resume)
+        self.assertEqual(rc, 0)
+        self.assertEqual([name for name, _ in self.runs], ["b2"])
+        self.assertEqual(self.queue_calls, [])
+        ids = [row["id"] for row in self.summary()["results"]]
+        self.assertFalse(any(item.startswith("extra-") for item in ids))
+
+    def test_empty_extra_changes_nothing_and_an_unknown_one_is_refused(self):
+        rc, _, _ = self.call(ALL.start, no_reboot=True, extra="")
+        self.assertEqual(rc, 0)
+        self.assertNotIn("extra", self.state())
+        self.runs.clear()
+        rc, _, err = self.call(ALL.start, no_reboot=True, extra="evil")
+        self.assertEqual(rc, 2)
+        self.assertIn("unknown extra test id", err)
+        self.assertEqual(self.runs, [])
+
+    def test_the_command_line_accepts_extra_and_request_id(self):
+        seen = {}
+
+        def fake_start(namespace, sleep=None):
+            seen["args"] = namespace
+            return 0
+        with mock.patch.object(ALL, "start", fake_start):
+            ALL.main(["--extra", "fan,audio", "--request-id", "rid"])
+        self.assertEqual((seen["args"].extra, seen["args"].request_id), ("fan,audio", "rid"))
+
+
 class ParseAndWiring(unittest.TestCase):
     def test_parse_stage_takes_the_wrappers_own_last_line(self):
         info = ALL.parse_stage(B1_TEXT)

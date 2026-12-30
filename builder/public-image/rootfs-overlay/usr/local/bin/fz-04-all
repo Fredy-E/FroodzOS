@@ -99,7 +99,10 @@ RECOVERY_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 RUN_STAMP_RE = re.compile(r"^\d{8}T\d{6}Z$")
 RECOVERY_KEYS = frozenset(("version", "id", "created_epoch", "then", "rearm", "load_requested", "gate05",
                            "stamp", "started_epoch", "boot1", "boot2", "load", "android_before", "android_after",
-                           "dirs"))
+                           "extra_tests", "dirs"))
+EXTRA_TEST_IDS = ("fan", "bluetooth", "audio")
+MAX_EXTRA_TESTS = 8
+REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 
 
 def resolve_then(requested):
@@ -137,6 +140,10 @@ def waydroid_tool():
 def password_tool():
     sbin = os.path.normpath(os.path.join(HERE, "..", "sbin"))
     return os.environ.get("FZ_PASSWORD_TOOL") or fz_diag.tool_path("fz-password", sbin)
+
+
+def test_queue_tool():
+    return os.environ.get("FZ_TEST_QUEUE_TOOL") or fz_diag.tool_path("fz-test-queue", HERE)
 
 
 def open_test_window():
@@ -266,6 +273,129 @@ def add_android_legs(results, before, after):
             android_result(results, cid, title, info)
 
 
+def validate_extra_list(value):
+    """(list, why): a list of known extra test ids, unique, at most 8."""
+    if not isinstance(value, list):
+        return None, "extra must be a list of test ids"
+    if len(value) > MAX_EXTRA_TESTS:
+        return None, "extra must have at most %d test ids" % MAX_EXTRA_TESTS
+    bad = [item for item in value if not isinstance(item, str) or item not in EXTRA_TEST_IDS]
+    if bad:
+        return None, "unknown extra test id %r (known: %s)" % (bad[0], ", ".join(EXTRA_TEST_IDS))
+    if len(set(value)) != len(value):
+        return None, "extra repeats a test id"
+    return list(value), ""
+
+
+def parse_extra_arg(value):
+    if value is None:
+        return [], ""
+    if isinstance(value, str):
+        if not value:
+            return [], ""
+        parts = value.split(",")
+        if any(not part for part in parts):
+            return None, "empty test id in --extra"
+        return validate_extra_list(parts)
+    return validate_extra_list(value)
+
+
+def clean_extra_records(value):
+    """Only the strings and numbers an extra test record carries, never arbitrary nested data from the stick."""
+    if not isinstance(value, list):
+        return []
+    out = []
+    for record in value[:MAX_EXTRA_TESTS]:
+        if not isinstance(record, dict):
+            continue
+        item = record.get("id")
+        status = record.get("status")
+        if item not in EXTRA_TEST_IDS or status not in ("PASS", "FAIL", "SKIP", "TIMEOUT", "HUNG"):
+            continue
+        clean = {"id": item, "status": status}
+        for key in ("title", "reason"):
+            if isinstance(record.get(key), str):
+                clean[key] = record[key]
+        seconds = record.get("seconds")
+        if isinstance(seconds, (int, float)) and not isinstance(seconds, bool):
+            clean["seconds"] = float(seconds)
+        out.append(clean)
+    return out
+
+
+def add_extra_results(results, records):
+    """One summary row per extra test: FAIL, TIMEOUT and HUNG fail the run; SKIP does not."""
+    status_map = {"PASS": fz_diag.PASS, "FAIL": fz_diag.FAIL, "TIMEOUT": fz_diag.FAIL,
+                  "HUNG": fz_diag.FAIL, "SKIP": fz_diag.SKIP}
+    titles = {"fan": "Fan status (fz-fan status --json)",
+              "bluetooth": "Bluetooth adapter and bounded scan",
+              "audio": "Sound card and controls (read-only)"}
+    for record in records:
+        item = record.get("id")
+        if item not in EXTRA_TEST_IDS:
+            continue
+        status = status_map.get(record.get("status"), fz_diag.FAIL)
+        reason = " ".join(str(record.get("reason") or "no result recorded").split())
+        seconds = record.get("seconds")
+        if isinstance(seconds, (int, float)) and not isinstance(seconds, bool):
+            reason += "; %.1f s" % seconds
+        title = record.get("title") or titles[item]
+        fz_diag.add(results, "extra-" + item, title, status, reason, source=TOOL)
+
+
+def queue_state_path():
+    return os.path.join(fz_diag.PERSIST, "accept", "fz-test-queue.json")
+
+
+def load_queue_state(request_id):
+    try:
+        with open(queue_state_path(), encoding="utf-8") as fh:
+            state = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(state, dict) or state.get("version") != 1 or state.get("request_id") != request_id:
+        return {}
+    items = state.get("items")
+    rows = {}
+    if isinstance(items, list):
+        for row in items:
+            if isinstance(row, dict) and isinstance(row.get("id"), str):
+                rows[row["id"]] = row
+    elif isinstance(items, dict):
+        for item_id, row in items.items():
+            if isinstance(row, dict):
+                rows[str(item_id)] = row
+    return rows
+
+
+def run_extra_tests(extra, request_id, results):
+    """Run the extra tests through fz-test-queue, add one summary row per item and return the records."""
+    tool = test_queue_tool()
+    argv = ["--items", ",".join(extra), "--request-id", request_id]
+    rc, text = run_tool(tool, argv, 30 + 30 * len(extra))
+    rows = load_queue_state(request_id)
+    records = []
+    for item in extra:
+        row = rows.get(item) or {}
+        status = row.get("status")
+        if status in ("PASS", "FAIL", "SKIP", "TIMEOUT", "HUNG"):
+            seconds = row.get("seconds")
+            if not isinstance(seconds, (int, float)) or isinstance(seconds, bool):
+                seconds = 0.0
+            records.append({"id": item,
+                            "title": row.get("title") if isinstance(row.get("title"), str) else "",
+                            "status": status,
+                            "reason": row.get("reason") if isinstance(row.get("reason"), str) else "",
+                            "seconds": float(seconds)})
+        else:
+            tail = " | ".join(str(text or "").splitlines()[-2:])[:200]
+            records.append({"id": item, "title": "", "status": "FAIL",
+                            "reason": "no result recorded (fz-test-queue exit %s%s)"
+                                      % (rc, ": " + tail if tail else ""), "seconds": 0.0})
+    add_extra_results(results, records)
+    return records
+
+
 def recovery_request_path():
     return os.path.join(fz_diag.BOOTMNT, "FroodzOS-autorun", "recovery.json")
 
@@ -384,7 +514,8 @@ def validate_recovery(raw, now=None):
             "stamp": stamp, "created_epoch": float(created), "started_epoch": float(started),
             "boot1": clean_stage(data.get("boot1")), "boot2": clean_stage(data.get("boot2")),
             "load": clean_stage(data.get("load")), "android_before": clean_android(data.get("android_before")),
-            "android_after": clean_android(data.get("android_after")), "dirs": list(dirs)}, ""
+            "android_after": clean_android(data.get("android_after")),
+            "extra_tests": clean_extra_records(data.get("extra_tests")), "dirs": list(dirs)}, ""
 
 
 def state_path():
@@ -727,6 +858,17 @@ def start(args, sleep=time.sleep):
 
 
 def _start(args, sleep):
+    extra_tests, extra_why = parse_extra_arg(getattr(args, "extra", ""))
+    if extra_tests is None:
+        print("fz-04-all: refused: %s" % extra_why, file=sys.stderr)
+        return 2
+    request_id = (getattr(args, "request_id", "") or "").strip()
+    if extra_tests:
+        if not request_id:
+            request_id = fz_diag.utc_stamp()
+        if not REQUEST_ID_RE.match(request_id):
+            print("fz-04-all: refused: unsafe request id", file=sys.stderr)
+            return 2
     old = load_state()
     if old and old.get("stage") == "recovery-pending":
         # the recovery boot cannot reach this file (nothing is mounted there to save); the leg itself lives on the stick
@@ -761,6 +903,8 @@ def _start(args, sleep):
         plan += ", Android app check on both boots"
     if args.recovery:
         plan += ", recovery check on the text console"
+    if extra_tests:
+        plan += ", extra tests (%s)" % ", ".join(extra_tests)
     ending = {"poweroff": "power off", "windows": "restart into Windows", "stay": "stay on"}[then]
     print("FroodzOS 0.4 one-boot test: %s, then %s.\nKeep the charger plugged in%s.\n"
           % (plan, ending, " and stay with the laptop for the last part" if load else ""), flush=True)
@@ -805,6 +949,9 @@ def _start(args, sleep):
     if android:
         state["android"] = True
         state["android_before"] = android_before
+    if extra_tests:
+        state["extra"] = extra_tests
+        state["request_id"] = request_id
     save_state(state)
     again = "powers off" if args.cold else "restarts"
     if args.no_reboot:
@@ -979,6 +1126,15 @@ def _resume(args, sleep=time.sleep):
         print("fz-04-all: still the boot that started the test; the second half waits for the next boot.", flush=True)
         return 0
     make_stick_writable()
+    extra_tests, extra_problem = [], ""
+    if "extra" in state:
+        listed, extra_problem = validate_extra_list(state.get("extra"))
+        if listed is not None:
+            extra_tests = listed
+        if not extra_problem and extra_tests:
+            if not isinstance(state.get("request_id"), str) or not REQUEST_ID_RE.match(state.get("request_id")):
+                extra_problem = "missing or unsafe request id"
+    queue_request_id = state.get("request_id") if extra_tests and not extra_problem else ""
     state["stage"] = "boot2-running"
     save_state(state)
     started = time.time()
@@ -1035,6 +1191,11 @@ def _resume(args, sleep=time.sleep):
         else:
             fz_diag.add(results, "load", "Opt-in CPU load", fz_diag.SKIP,
                         "not requested (run sudo fz-04-all --load for it)", source=TOOL)
+        if extra_problem:
+            fz_diag.add(results, "extra", "Extra tests (fz-test-queue)", fz_diag.FAIL,
+                        "not run: " + extra_problem, source=TOOL)
+        elif extra_tests:
+            extra["extra_tests"] = run_extra_tests(extra_tests, queue_request_id, results)
     then = state.get("then") or ("poweroff" if state.get("poweroff", True) else "stay")
     extra.update({"boot1": state.get("boot1"), "boot2": boot2, "load": boot3, "then": then})
     if state.get("android"):
@@ -1086,6 +1247,8 @@ def hand_over_to_recovery(state, results, extra, started, stamp, then, sleep):
     if extra.get("android_before") or extra.get("android_after"):
         request["android_before"] = clean_android(extra.get("android_before"))
         request["android_after"] = clean_android(extra.get("android_after"))
+    if extra.get("extra_tests"):
+        request["extra_tests"] = clean_extra_records(extra.get("extra_tests"))
     try:
         state["stage"] = "recovery-pending"
         save_state(state)                      # the leg is recorded before any restart
@@ -1183,6 +1346,8 @@ def _recovery_leg(request, sleep):
     else:
         fz_diag.add(results, "load", "Opt-in CPU load", fz_diag.SKIP,
                     "not requested (run sudo fz-04-all --load for it)", source=TOOL)
+    if request.get("extra_tests"):
+        add_extra_results(results, request["extra_tests"])
     steps = run_steps(request["load_requested"], DEFAULT_MINUTES, bool(request.get("android_before")), True)
     progress(steps, "recovery")
     start_screen_bar(active_screen())
@@ -1314,6 +1479,9 @@ def main(argv=None):
     parser.add_argument("--recovery", action="store_true",
                         help="after the second half, restart once into the text-console recovery entry and run "
                         "fz-04-recovery by itself (B3); the recovery entry still saves nothing")
+    parser.add_argument("--extra", default="",
+                        help="comma-separated extra tests to run after the second half (fan, bluetooth, audio)")
+    parser.add_argument("--request-id", default="", help=argparse.SUPPRESS)
     parser.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)  # started by fz-04-autorun
     parser.add_argument("--delay", type=int, default=20, help="seconds before the restart (default 20)")
     parser.add_argument("--status", action="store_true", help="show a pending test")

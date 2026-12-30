@@ -41,12 +41,25 @@ class Validate(unittest.TestCase):
     def test_a_good_request_is_cleaned(self):
         got, why = AUTO.validate(request())
         self.assertEqual((got, why), ({"id": "20261207T100000Z", "then": "windows", "load": False, "recovery": False,
-                                       "gate05": False, "android": False, "minutes": 10.0, "rearm": False}, ""))
+                                       "gate05": False, "android": False, "minutes": 10.0, "rearm": False,
+                                       "extra": []}, ""))
 
     def test_defaults_when_optional_keys_are_missing(self):
         got, _ = AUTO.validate(json.dumps({"version": 1, "id": "abc", "created_epoch": int(time.time())}))
         self.assertEqual(got, {"id": "abc", "then": "poweroff", "load": False, "recovery": False, "gate05": False,
-                               "android": False, "minutes": 10.0, "rearm": False})
+                               "android": False, "minutes": 10.0, "rearm": False, "extra": []})
+
+    def test_extra_is_an_optional_list_of_known_ids(self):
+        got, why = AUTO.validate(request(extra=["fan", "audio"]))
+        self.assertEqual((got["extra"], why), (["fan", "audio"], ""))
+        got, _ = AUTO.validate(json.dumps({"version": 1, "id": "abc", "created_epoch": int(time.time())}))
+        self.assertEqual(got["extra"], [])
+        for extra, fragment in (("fan", "list"), ([1], "unknown"), (["gpu"], "unknown"),
+                                (["fan", "fan"], "repeats"), (["fan"] * 9, "at most 8")):
+            with self.subTest(extra=extra):
+                got, why = AUTO.validate(request(extra=extra))
+                self.assertIsNone(got)
+                self.assertIn(fragment, why)
 
     def test_gate05_defaults_the_load_to_45_minutes_and_keeps_the_bounds(self):
         got, _ = AUTO.validate(json.dumps({"version": 1, "id": "abc", "created_epoch": int(time.time()),
@@ -206,6 +219,25 @@ class Run(unittest.TestCase):
         _, out, _ = self.run_main(["--check"])
         self.assertNotIn("one-time start", out)
         self.assertNotIn("recovery check", out)
+
+    def test_extra_is_passed_on_with_the_request_id_only_when_present(self):
+        self.put(request(id="run7", extra=["fan", "audio"]))
+        self.run_main()
+        self.assertEqual(self.calls, [["/usr/local/bin/fz-04-all", "--auto", "--then", "windows",
+                                       "--extra", "fan,audio", "--request-id", "run7"]])
+        self.calls.clear()
+        self.put(request(extra=[]))
+        self.run_main()
+        self.assertEqual(self.calls, [["/usr/local/bin/fz-04-all", "--auto", "--then", "windows"]])
+
+    def test_check_names_extra_tests_only_when_present(self):
+        self.put(request(extra=["fan", "bluetooth"]))
+        _, out, _ = self.run_main(["--check"])
+        self.assertIn("extra tests", out)
+        self.assertIn("fan, bluetooth", out)
+        self.put(request())
+        _, out, _ = self.run_main(["--check"])
+        self.assertNotIn("extra tests", out)
 
     def test_the_request_is_set_aside_before_anything_starts(self):
         self.put(request(id="run1"))
