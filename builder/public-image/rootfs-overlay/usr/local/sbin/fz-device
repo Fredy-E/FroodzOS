@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-device: identify this machine and list the features allowed on it.
+
+Commands:
+  id            print the device id
+  show [--json] print id, name, features and the matched rule
+  has FEATURE   exit 0 when the selected device allows FEATURE, else 1
+  check         validate every device folder
+
+Only safe DMI files (sys_vendor, product_name, product_version), the
+device-tree compatible list and the fz_device= boot option are read.
+Serial numbers, UUIDs and MAC addresses are never read or printed.
+"""
+import json
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_DEVICES = os.path.normpath(os.path.join(HERE, "..", "share", "froodzos", "devices"))
+DMI_DIR = os.environ.get("FZ_DEVICE_DMI_DIR", "/sys/class/dmi/id")
+DT_DIR = os.environ.get("FZ_DEVICE_DT_DIR", "/proc/device-tree")
+DEVICES_DIR = os.environ.get("FZ_DEVICE_DIR", DEFAULT_DEVICES)
+CMDLINE = os.environ.get("FZ_DEVICE_CMDLINE", "/proc/cmdline")
+
+DMI_KEYS = {
+    "dmi_vendor": "sys_vendor",
+    "dmi_product": "product_name",
+    "dmi_machine_type": "product_version",
+}
+MATCH_KEYS = set(DMI_KEYS) | {"dt_compatible"}
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+ALLOWED_OVERRIDES = ("virt", "unknown")
+
+
+def read_text(path):
+    try:
+        with open(path, "rb") as stream:
+            return stream.read().decode("utf-8", "replace").strip()
+    except OSError:
+        return None
+
+
+def read_compatible():
+    try:
+        with open(os.path.join(DT_DIR, "compatible"), "rb") as stream:
+            raw = stream.read()
+    except OSError:
+        return []
+    return [part.decode("utf-8", "replace").strip()
+            for part in raw.split(b"\0") if part.strip()]
+
+
+def read_observations():
+    values = {}
+    for key, name in DMI_KEYS.items():
+        value = read_text(os.path.join(DMI_DIR, name))
+        if value:
+            values[key] = value
+    values["dt_compatible"] = read_compatible()
+    return values
+
+
+def describe_rule(rule):
+    parts = []
+    for key in sorted(rule):
+        value = rule[key]
+        if isinstance(value, list):
+            parts.append("%s=%s" % (key, "|".join(value)))
+        else:
+            parts.append("%s=%s" % (key, value))
+    return ", ".join(parts)
+
+
+def rule_matches(rule, observed):
+    for key, want in rule.items():
+        if key == "dt_compatible":
+            allowed = want if isinstance(want, list) else [want]
+            have = observed.get("dt_compatible", [])
+            if not any(item in have for item in allowed):
+                return False
+        else:
+            have = observed.get(key)
+            if have is None or have.strip().lower() != str(want).strip().lower():
+                return False
+    return True
+
+
+def validate_device(data, folder):
+    problems = []
+    if not isinstance(data, dict):
+        return ["device.json is not a JSON object"]
+    ident = data.get("id")
+    if not isinstance(ident, str) or not NAME_RE.match(ident):
+        problems.append("id must be a lower-case name")
+    elif ident != folder:
+        problems.append("id %r does not match folder %r" % (ident, folder))
+    name = data.get("name")
+    if not isinstance(name, str) or not name.strip():
+        problems.append("name must be a non-empty string")
+    match = data.get("match")
+    if not isinstance(match, list):
+        problems.append("match must be a list")
+        match = []
+    for index, rule in enumerate(match, 1):
+        if not isinstance(rule, dict) or not rule:
+            problems.append("match rule %d must be a non-empty object" % index)
+            continue
+        for key, value in rule.items():
+            if key not in MATCH_KEYS:
+                problems.append("match rule %d has unknown key %r" % (index, key))
+            elif isinstance(value, str):
+                if not value.strip():
+                    problems.append("match rule %d key %s is empty" % (index, key))
+            elif isinstance(value, list):
+                if not value or not all(isinstance(item, str) and item.strip() for item in value):
+                    problems.append("match rule %d key %s list is empty or invalid" % (index, key))
+            else:
+                problems.append("match rule %d key %s must be text or a list" % (index, key))
+    features = data.get("features")
+    if not isinstance(features, list):
+        problems.append("features must be a list")
+        features = []
+    seen = set()
+    for feature in features:
+        if not isinstance(feature, str) or not NAME_RE.match(feature):
+            problems.append("feature %r is not a lower-case name" % (feature,))
+        elif feature in seen:
+            problems.append("feature %r is listed twice" % feature)
+        seen.add(feature)
+    if ident == "unknown":
+        if match:
+            problems.append("unknown must have no match rules")
+        if features:
+            problems.append("unknown must have no features")
+    elif not match:
+        problems.append("a known device needs at least one match rule")
+    return problems
+
+
+def load_devices():
+    devices = {}
+    errors = []
+    if not os.path.isdir(DEVICES_DIR):
+        return devices, ["devices folder missing: %s" % DEVICES_DIR]
+    try:
+        names = sorted(os.listdir(DEVICES_DIR))
+    except OSError as exc:
+        return devices, ["cannot list devices folder %s: %s" % (DEVICES_DIR, exc)]
+    for folder in names:
+        path = os.path.join(DEVICES_DIR, folder)
+        if not os.path.isdir(path) or folder.startswith("."):
+            continue
+        file_path = os.path.join(path, "device.json")
+        try:
+            with open(file_path, "r", encoding="utf-8") as stream:
+                data = json.load(stream)
+        except (OSError, ValueError) as exc:
+            errors.append("%s/device.json is damaged: %s" % (folder, exc))
+            continue
+        problems = validate_device(data, folder)
+        if problems:
+            errors.extend("%s/device.json is damaged: %s" % (folder, item) for item in problems)
+            continue
+        if data["id"] in devices:
+            errors.append("duplicate device id %r" % data["id"])
+            continue
+        devices[data["id"]] = data
+    if "unknown" not in devices:
+        errors.append("the unknown device folder is missing or damaged")
+    return devices, errors
+
+
+def unknown_device(reason):
+    return {
+        "id": "unknown",
+        "name": "Unknown machine",
+        "match": [],
+        "features": [],
+        "matched": False,
+        "rule": None,
+        "reason": reason,
+        "override": None,
+    }
+
+
+def boot_override():
+    value = read_text(CMDLINE)
+    if not value:
+        return None
+    chosen = None
+    for word in value.split():
+        if word.startswith("fz_device="):
+            chosen = word.split("=", 1)[1]
+    return chosen
+
+
+def select_device():
+    devices, errors = load_devices()
+    if errors:
+        return unknown_device("device file problem: " + "; ".join(errors))
+    observed = read_observations()
+    matches = []
+    for ident in sorted(devices):
+        device = devices[ident]
+        if ident == "unknown":
+            continue
+        for index, rule in enumerate(device["match"], 1):
+            if rule_matches(rule, observed):
+                matches.append((device, index, rule))
+                break
+    override = boot_override()
+    if override is not None:
+        if override not in ALLOWED_OVERRIDES:
+            return unknown_device("boot option fz_device=%s refused: only virt or unknown may be chosen" % override)
+        if override == "unknown":
+            result = unknown_device("boot option fz_device=unknown")
+            result["override"] = "unknown"
+            return result
+        device = devices.get("virt")
+        if device is None:
+            return unknown_device("boot option fz_device=virt, but the virt device folder is missing")
+        return {
+            "id": device["id"],
+            "name": device["name"],
+            "features": list(device["features"]),
+            "matched": False,
+            "rule": None,
+            "reason": "boot option fz_device=virt",
+            "override": "virt",
+        }
+    if len(matches) > 1:
+        names = ", ".join(item[0]["id"] for item in matches)
+        return unknown_device("more than one device matched: " + names)
+    if not matches:
+        return unknown_device("no device rule matched this machine")
+    device, index, rule = matches[0]
+    return {
+        "id": device["id"],
+        "name": device["name"],
+        "features": list(device["features"]),
+        "matched": True,
+        "rule": index,
+        "rule_text": describe_rule(rule),
+        "reason": None,
+        "override": None,
+    }
+
+
+def cmd_show(as_json):
+    result = select_device()
+    if as_json:
+        public = {
+            "id": result["id"],
+            "name": result["name"],
+            "features": result["features"],
+            "matched": result["matched"],
+            "rule": result["rule"],
+            "rule_text": result.get("rule_text"),
+            "reason": result["reason"],
+            "override": result["override"],
+        }
+        print(json.dumps(public, sort_keys=True))
+        return 0
+    print("id: %s" % result["id"])
+    print("name: %s" % result["name"])
+    print("features: %s" % (", ".join(result["features"]) or "none"))
+    if result["override"]:
+        print("match: boot option fz_device=%s" % result["override"])
+    elif result["matched"]:
+        print("match: rule %d (%s)" % (result["rule"], result.get("rule_text", "")))
+    else:
+        print("match: none (%s)" % result["reason"])
+    return 0
+
+
+def cmd_check():
+    devices, errors = load_devices()
+    if errors:
+        for error in errors:
+            print("fz-device: error: %s" % error, file=sys.stderr)
+        return 1
+    for ident in sorted(devices):
+        print("ok: %s" % ident)
+    return 0
+
+
+def main(argv):
+    if not argv:
+        print("usage: fz-device id | show [--json] | has FEATURE | check", file=sys.stderr)
+        return 2
+    command = argv[0]
+    if command == "id" and len(argv) == 1:
+        print(select_device()["id"])
+        return 0
+    if command == "show" and len(argv) in (1, 2):
+        if len(argv) == 2 and argv[1] != "--json":
+            print("usage: fz-device show [--json]", file=sys.stderr)
+            return 2
+        return cmd_show(len(argv) == 2)
+    if command == "has" and len(argv) == 2:
+        return 0 if argv[1] in select_device()["features"] else 1
+    if command == "check" and len(argv) == 1:
+        return cmd_check()
+    print("usage: fz-device id | show [--json] | has FEATURE | check", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

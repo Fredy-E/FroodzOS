@@ -23,6 +23,7 @@ have fz-app "record and restore apps on a FROODZ_PERSIST partition (status, list
 have fz-backlight-max "set the panel backlight at boot (used by its service)"
 have fz-bootmnt-ro "shutdown helper: sync and remount the boot stick read-only"
 have fz-debug "enable or disable bounded kernel debug profiles (wifi, audio, usbc, gpu, nvme, all)"
+have fz-device "show this machine's device id, name and allowed features (id, show [--json], has FEATURE, check)"
 have fz-fan "read the fan speed (status), or one short fan test that ends by itself (test --yes, release); 83N3 only, needs sudo"
 have fz-fan-helper "experimental fan helper for the 83N3: off by default, fz_fan=1 or by hand; --status, --dry-run (see docs/FAN.md)"
 have fz-firewall "show, check or reload the firewall: status, check, reload (needs sudo)"
