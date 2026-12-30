@@ -12,7 +12,10 @@ Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a Git
 - 0.6, first part, off by default: two system copies on the stick and signed updates. `fz-update` checks an Ed25519 signature and every
   file, writes only the copy that is not running, and the menu (`make-menu-release.py --slots`) tries it once; the old copy comes back
   unless the desktop ran for a minute. The image has no update key yet, so it refuses every update. See
-  [docs/UPDATES-0.6.md](docs/UPDATES-0.6.md); `qemu-slots.py` tests it with two real partitions.
+  [docs/UPDATES-0.6.md](docs/UPDATES-0.6.md); in the emulator (seven starts,
+  two real partitions) the changed update was refused, an unmarked copy was not tried twice and a broken one fell back. Not on the laptop.
+- 0.6, stage R1 begun: `fz-device` recognises this laptop, a virtual machine or an unknown computer. The brightness and touchpad services
+  now run only on the laptop; heat protection runs everywhere on purpose. See [docs/DEVICES-0.6.md](docs/DEVICES-0.6.md).
 - Three new extra tests for `fz-stick-test.ps1 -Extra`, none run on the laptop yet. `firewall`: a temporary private network inside the
   laptop tries to connect in and must be refused and counted, while connections out and ping still work; the rules are never changed.
   `keepguard`: a small image file with the label `FROODZ_PERSIST` must be refused as "another disk" while the real partition is accepted
