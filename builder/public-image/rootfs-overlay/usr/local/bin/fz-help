@@ -39,6 +39,7 @@ have fz-password "own-password feature for the live user, parked until 0.9: noth
 have fz-getty-autologin "choose the text-console login: normal login in desktop sessions, root console in recovery"
 have fz-persist "mount FROODZ_PERSIST and bind the kept folders at boot when fz_persist=1 (used by its service); --check-device DEV asks the same decision without mounting"
 have fz-powercheck "read-only power, thermal, disk, Bluetooth, key, camera and video checks; optional CPU load with an abort limit"
+have fz-private "encrypted folder for private files on the stick: status, create --size-mib N, open, close; a lost passphrase loses the files"
 have fz-record-journald "write the record-everything journald policy when the boot has fz_record=full"
 have fz-record-on "check or print whether the boot has fz_record=full (--print, --excess, --help)"
 have fz-screen "save what the display shows as a PNG, also when the desktop's screenshot program saves nothing (sudo)"
