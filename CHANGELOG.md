@@ -9,6 +9,8 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- 0.7: `fz-install`, first part (`docs/INSTALLER-0.7.md`): installs FroodzOS on another external USB disk with two system copies. Internal disks
+  and the stick it runs from are refused. Not proven on a real disk; nothing starts it by itself.
 - Device reach R2: `fz-device-report`, a read-only report for owners of other ARM64 computers (`docs/DEVICE-REPORTS.md`). It leaves out
   serial numbers, addresses and names, and it is not a promise of support.
 - 0.6: the start menu recognises a virtual machine and leaves out the four laptop options there. In every other case, also when the machine is
