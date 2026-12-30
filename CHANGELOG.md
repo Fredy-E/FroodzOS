@@ -9,6 +9,11 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- Speakers: on 2026-12-30 (d7, kernel 7.3.10) the desktop could not open them, because waking the amplifiers' bus after silence failed. The
+  bus now stays awake once sound is set up. Not proven on the laptop yet; the failure is rare. The speaker test names this case instead of
+  only running out of time.
+- New `sudo fz-screen FILE.png` saves what the display shows by asking the display driver. `spectacle` saved nothing in the emulator (cause
+  not known); the file-opening test then uses `fz-screen`.
 - 0.6, first part, off by default: two system copies on the stick and signed updates. `fz-update` checks an Ed25519 signature and every
   file, writes only the copy that is not running, and the menu (`make-menu-release.py --slots`) tries it once; the old copy comes back
   unless the desktop ran for a minute. The image has no update key yet, so it refuses every update. See

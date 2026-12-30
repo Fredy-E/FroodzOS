@@ -39,6 +39,7 @@ have fz-persist "mount FROODZ_PERSIST and bind the kept folders at boot when fz_
 have fz-powercheck "read-only power, thermal, disk, Bluetooth, key, camera and video checks; optional CPU load with an abort limit"
 have fz-record-journald "write the record-everything journald policy when the boot has fz_record=full"
 have fz-record-on "check or print whether the boot has fz_record=full (--print, --excess, --help)"
+have fz-screen "save what the display shows as a PNG, also when the desktop's screenshot program saves nothing (sudo)"
 have fz-smartlog "boot recorder: run, once, report, snapshot, status or prune SmartLog data"
 have fz-smartlog-write "append JSON lines from stdin to a SmartLog stream (internal plug-in)"
 have fz-sound-setup "stage the laptop's own Windows audio firmware in RAM and restart the ADSP (83N3 only)"

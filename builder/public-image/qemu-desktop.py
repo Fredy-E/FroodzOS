@@ -69,6 +69,7 @@ def desktop_unit(open_only=''):
     if not re.fullmatch(r'[a-z]+(,[a-z]+)*', open_only):
         raise SystemExit('FZ_OPEN_ONLY: sample ids separated by commas')
     run = ('install -m755 /run/archiso/bootmnt/fz-open-try /usr/local/bin/fz-open-test; '
+           'install -m755 /run/archiso/bootmnt/fz-screen-try /usr/local/sbin/fz-screen; '
            '/usr/local/bin/fz-open-test --json --seconds %d --wait 150 --only %s >/run/fz-open-test.json 2>&1; '
            'echo OPENRC_$$?_END >/dev/ttyAMA0; cat /run/fz-open-test.json >/dev/ttyAMA0; echo DESKEND' % (OPEN_SECONDS, open_only))
     return DESKTOP_UNIT.replace("_END DESKEND >/dev/ttyAMA0'", "_END >/dev/ttyAMA0; %s >/dev/ttyAMA0'" % run)
@@ -187,6 +188,8 @@ def main():
         subprocess.run(['mcopy', '-i', str(test) + '@@1M', '-o', tried, '::/fz-try'], check=True)
     if open_try:
         subprocess.run(['mcopy', '-i', str(test) + '@@1M', '-o', open_try, '::/fz-open-try'], check=True)
+        screen = str(Path(open_try).resolve().parents[1] / 'sbin/fz-screen')   # the file-opening test takes its pictures with it
+        subprocess.run(['mcopy', '-i', str(test) + '@@1M', '-o', screen, '::/fz-screen-try'], check=True)
     sock = '/tmp/fz-desktop-%d.sock' % os.getpid()
     proc = subprocess.Popen(
         ['qemu-system-aarch64', '-M', 'virt,gic-version=3', '-cpu', 'cortex-a53', '-accel', 'tcg', '-m', '3072',

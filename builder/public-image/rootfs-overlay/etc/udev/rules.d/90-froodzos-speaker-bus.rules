@@ -1,0 +1,5 @@
+# Lenovo 83N3 only: keep the speaker amplifiers' SoundWire bus awake once the sound driver has started.
+# The driver lets the bus sleep after 3 seconds of silence.  On 2026-12-30 waking it failed on kernel 7.3.10 ("SWR bus clsh detected", automatic
+# enumeration failed, then error -61 on every try): an amplifier never came back and the desktop could not open the speakers until the next start.
+# A bus that never sleeps does not have to be woken.  Cost: a little more power while sound is set up; not measured.
+ACTION=="add|bind|change", SUBSYSTEM=="platform", KERNEL=="6b10000.soundwire", DRIVER=="qcom-soundwire", ATTR{[dmi/id]product_name}=="83N3", ATTR{power/control}="on"
