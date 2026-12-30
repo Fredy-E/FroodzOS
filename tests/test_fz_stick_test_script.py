@@ -161,9 +161,16 @@ class Safety(unittest.TestCase):
         self.assertIn('The 0.5 load gate (fz-05-load) is included', run)
 
     def test_the_restart_is_opt_in_and_cancellable(self):
-        self.assertRegex(SCRIPT, r"if \(\$Restart\) \{\s*\n\s*& shutdown\.exe /r /t \$Delay")
+        block = SCRIPT[SCRIPT.index("function Invoke-Restart"):SCRIPT.index("function Assert-StickReady")]
+        self.assertLess(block.index("if ($Restart) {"), block.index("& shutdown.exe $how /t $Delay"))
         self.assertIn("shutdown /a", SCRIPT)
-        self.assertEqual(len(re.findall(r"shutdown\.exe /r", SCRIPT)), 1)
+        self.assertEqual(len(re.findall(r"& shutdown\.exe", SCRIPT)), 1)
+
+    def test_signing_in_again_is_opt_in_and_leaves_passwords_alone(self):
+        # Windows' own restart sign-on (/g) ends at a locked screen; the tool must never touch the stored-password way
+        self.assertIn("$how = if ($SignIn) { '/g' } else { '/r' }", SCRIPT)
+        self.assertNotRegex(SCRIPT, r"(?i)AutoAdminLogon|DefaultPassword|Winlogon")
+        self.assertNotIn("-SignIn", LAUNCHER)
 
     def test_only_the_stick_files_are_written(self):
         written = re.findall(r"WriteAllText\(\(Join-Path \$dir '([^']+)'\)|\$Stick\.Root '([^']+)'", SCRIPT)
