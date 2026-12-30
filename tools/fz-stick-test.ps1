@@ -24,6 +24,10 @@
                downloads anything and never initialises Android; if images or APKs are missing the run records SKIP
                and cannot be PASS.
                -Full is all of them in one word: -Load -Gate05 -Android -Recovery.
+               -Extra runs small extra tests after boot 2 in the order given: fan (read-only fan status), bluetooth
+               (adapter present and a scan of at most 10 s, no pairing) or audio (sound card and mixer controls,
+               read-only; plays and records nothing). Values are fan, bluetooth and audio; each may be used once,
+               and the request carries the field only when -Extra is used.
                Before anything is armed the stick must be complete (free space, charger, every file the requested
                parts need); the marker file that lets the stick keep logs is put back when it is missing. After
                arming, the request, the menu setting and the one-time start are read back. If anything is wrong the
@@ -54,7 +58,7 @@
 
   Needs an elevated PowerShell (bcdedit). Run from the repository folder, for example:
       .\tools\fz-stick-test.ps1 Status
-      .\tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Full] or [-Load] [-Recovery] [-Gate05] [-Android]   (Setup if needed + Run, in one go)
+      .\tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Full] or [-Load] [-Recovery] [-Gate05] [-Android] [-Extra fan,audio]   (Setup if needed + Run, in one go)
       .\tools\fz-stick-test.ps1 Setup -Yes
       .\tools\fz-stick-test.ps1 Run -Yes -Then windows -Restart
       .\tools\fz-stick-test.ps1 Start -Entry 2 -Yes -Restart   (one start of menu entry 2; no automatic test)
@@ -71,6 +75,8 @@ param(
     [switch]$Gate05,
     [switch]$Android,
     [switch]$Full,
+    [ValidateSet('fan', 'bluetooth', 'audio')]
+    [string[]]$Extra,
     [ValidateRange(1, 60)]
     [double]$Minutes = 10,
     [ValidateSet('windows', 'poweroff', 'stay')]
@@ -455,6 +461,10 @@ function Invoke-Run {
     $request = [ordered]@{ version = 1; id = $stamp; created_epoch = $epoch; load = $loadRequested; recovery = [bool]$Recovery; minutes = $Gate05Minutes; then = $Then; rearm = (-not $NoRearm) }
     if ($Gate05) { $request['gate05'] = $true }
     if ($Android) { $request['android'] = $true }
+    if ($Extra) {
+        if (@($Extra | Select-Object -Unique).Count -ne @($Extra).Count) { throw 'Refusing: -Extra repeats a test id.' }
+        $request['extra'] = @($Extra)
+    }
     $json = ($request | ConvertTo-Json -Compress)
     [IO.File]::WriteAllText((Join-Path $dir 'request.json'), $json, (New-Object Text.UTF8Encoding($false)))
     $last = Join-Path $dir 'last-result.txt'

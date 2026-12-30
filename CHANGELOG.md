@@ -9,12 +9,18 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- New `fz-test-queue` (`--list`, `--items a,b,c`, `--status`): one start of the test stick runs up to 8 small extra tests in a row
+  (`fan`, `bluetooth`, `audio`), saves each result at once on the persistent partition and goes on when one fails, times out or was
+  left running by an earlier boot. A request may carry the optional `extra` list (`fz-stick-test.ps1 -Extra`), which `fz-04-all`
+  runs after the second half and adds one summary row per item. Tested with fake tools; not yet run on the laptop.
+- Bluetooth scan in `fz-powercheck`: it always reported 0 devices, because it did not recognise the lines `bluetoothctl` really prints.
 - `fz-stick-test.ps1 -Restart -SignIn`: after the test Windows signs the last user in by itself and leaves the screen locked (Windows' own
   restart sign-on). Off unless asked for; no password is stored or removed by the tool. Not yet proven with the stick start in between.
 - Second laptop run of kernel 7.3.10 (test image d4, two starts): **Wi-Fi works**, with a real download in each start; sound card, battery,
   touchpad, camera, 43 heat sensors and the read-only internal disk pass again. **Bluetooth was still missing**: the card appeared a moment
   before the serial port it needs, and the kernel looks for that port only once. The port's driver is now loaded first
-  (`modprobe.d/90-froodzos-bluetooth.conf`); not yet proven on the laptop.
+  (`modprobe.d/90-froodzos-bluetooth.conf`). Proven on the laptop with test image d5 on 2026-12-30: two starts, the
+  controller was present in both, 54 and 33 checks passed, none failed.
 - Owner direction: first a universal release for ARM64 devices (now the aim of 1.0), then Apple and other ARM64 devices, then x64 and x86; and
   own systems that are measurably better than what exists. The roadmap has the stages ("Device reach"). A plan only.
 - First laptop run of the newer kernel 7.3.10 (test image d3, two starts, no failed check): desktop, sound card, battery, touchpad, camera,
