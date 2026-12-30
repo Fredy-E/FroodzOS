@@ -191,6 +191,17 @@ class DeviceMatching(unittest.TestCase):
         self.assertIn("virt/device.json", check.stderr)
         self.assertEqual(self.ws.run("check").returncode, 0)
 
+    def test_damaged_laptop_file_drops_every_feature_so_battery_and_bluetooth_are_not_gated(self):
+        self.ws.laptop()
+        temp = self.ws.root / "devices"
+        shutil.copytree(DEVICES, temp)
+        (temp / "lenovo-83n3/device.json").write_text("{not json", encoding="ascii")
+        shown = json.loads(self.ws.run("show", "--json", devices=temp).stdout)
+        self.assertEqual(shown["id"], "unknown")
+        self.assertIn("damaged", shown["reason"])
+        for feature in LAPTOP:
+            self.assertEqual(self.ws.run("has", feature, devices=temp).returncode, 1)
+
     def test_override_rules(self):
         self.ws.laptop()
         self.ws.cmdline.write_text("quiet fz_device=virt\n", encoding="ascii")
