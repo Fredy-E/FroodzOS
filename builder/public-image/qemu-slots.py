@@ -6,7 +6,7 @@ One writable USB disk holds the image (copy A) and an empty partition FROODZ_B o
 fz-update of this checkout is used, and the updates are signed with a throw-away key made for this run.  Seven starts:
   s1 A   a changed manifest is refused, then the good update goes to B
   s2 B   tried once; nobody marks it good                         -> must be B
-  s3 A   the unmarked copy is not tried again; rollback to B      -> must be A
+  s3 A   the unmarked copy is not tried again; the update goes to B a second time, then rollback -> must be A
   s4 B   marked good                                              -> must be B
   s5 B   B is the default now; a signed but broken update goes to A
   s6 -   the broken copy is tried once and must not reach a login
@@ -29,7 +29,7 @@ sys.path.insert(0, str(HERE))
 C = Path('/mnt/d/FroodzOS-ARM64/maverick-dev-candidate-20261110/output')
 B = Path('/mnt/d/FroodzOS-build')
 SECTOR = 512
-B_MIB = 3200
+B_MIB = 1800   # room for one system copy, not for two: the second update must replace the first
 ROOTFS = 'froodzos/aarch64/airootfs.sfs'
 KERNEL = 'EFI/Linux/froodzos-next.efi'
 TOOL = HERE / 'rootfs-overlay/usr/local/sbin/fz-update'
@@ -54,7 +54,7 @@ STARTS = (
                       'echo CHANGED=$?_END; cp /tmp/m $U/manifest.json',
                       'sudo -n fz-update apply $U --yes; echo APPLY=$?_END', 'sudo -n fz-update status')),
     ('s2', 'b', steps()),
-    ('s3', 'a', steps('sudo -n fz-update rollback --yes; echo ROLLBACK=$?_END')),
+    ('s3', 'a', steps(GOOD, 'sudo -n fz-update apply $U --yes; echo REAPPLY=$?_END', 'sudo -n fz-update rollback --yes; echo ROLLBACK=$?_END')),
     ('s4', 'b', steps('sudo -n fz-update mark-good; echo GOOD=$?_END')),
     ('s5', 'b', steps('sudo -n fz-update apply /tmp/st/broken --yes; echo BROKEN=$?_END')),
     ('s6', None, steps()),
@@ -77,6 +77,7 @@ def evaluate(texts, reasons):
         'changed_manifest_refused': code('s1', 'CHANGED') == '1' and 'signature verification failed' in texts.get('s1', ''),
         'good_update_applied': code('s1', 'APPLY') == '0',
         'try_used_up_by_the_menu': 'one-shot slot (fz_try): none' in texts.get('s2', ''),
+        'second_update_replaced_the_first': code('s3', 'REAPPLY') == '0',
         'rollback_staged': code('s3', 'ROLLBACK') == '0',
         'marked_good': code('s4', 'GOOD') == '0' and 'slot b marked good' in texts.get('s4', ''),
         'broken_update_applied': code('s5', 'BROKEN') == '0',

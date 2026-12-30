@@ -18,9 +18,9 @@ FALLBACK_UKI = 'froodzos-maverick-tp.efi'
 DESKTOP = (
     'kestrel_log=1 rd.log=console rd.log=file archisobasedir=froodzos archisolabel=KESTREL_A64 '
     'copytoram=n cow_spacesize=2G $platform_cmdline console=tty1 loglevel=4 panic=0 '
-    'module_blacklist=dispcc_x1e80100 kestrel_textboot=1 kestrel_console=tty1 kestrel_graphics=1 '
+    '$fz_dispcc kestrel_textboot=1 kestrel_console=tty1 kestrel_graphics=1 '
     'systemd.unit=multi-user.target systemd.show_status=1 kestrel_efilog=0 '
-    'kestrel_graphics_unbounded=1 sysctl.kernel.apparmor_restrict_unprivileged_userns=0 fz_touchpad=1'
+    'kestrel_graphics_unbounded=1 sysctl.kernel.apparmor_restrict_unprivileged_userns=0 $fz_touchpad_opt'
 )
 SELFTEST = DESKTOP.replace('cow_spacesize=2G', 'cow_spacesize=3G') + (
     ' fz_sound=1 fz_persist=1 fz_test_autorun=1')

@@ -9,6 +9,19 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- 0.9: every candidate build writes a contents list and a build record beside its record (`build-candidate.sh`, stage `contents`).
+- 0.8: `tools/endurance-report.py` counts clean starts of one image and load runs from stored laptop logs (`docs/releases/ENDURANCE-0.8.md`).
+- 0.9: `fz-private`, an encrypted folder for private files on the stick, opened from the desktop (`docs/PRIVATE-FILES-0.9.md`). Not proven on the laptop.
+- 0.7: `fz-install`, first part (`docs/INSTALLER-0.7.md`): installs FroodzOS on another external USB disk with two system copies. Internal disks
+  and the stick it runs from are refused. Not proven on a real disk; nothing starts it by itself.
+- Device reach R2: `fz-device-report`, a read-only report for owners of other ARM64 computers (`docs/DEVICE-REPORTS.md`). It leaves out
+  serial numbers, addresses and names, and it is not a promise of support.
+- 0.6: the start menu recognises a virtual machine and leaves out the four laptop options there. In every other case, also when the machine is
+  not recognised, the options stay as they were.
+- 0.9: `tools/make-sbom.py` (list of all contents), `tools/make-build-record.py` and `tools/compare-roots.py`. Not part of the build yet.
+- 0.6: `FZ_SLOTS=1` builds an image with room for the second system copy (off by default; the normal image does not change), and
+  `tools/make-update.py` makes signed update folders. `fz-update` now checks the space first and replaces the unused copy; before, a second
+  update would have run out of room. The real signing key is still an open choice of the owner.
 - Speakers: on 2026-12-30 (d7, kernel 7.3.10) the desktop could not open them, because waking the amplifiers' bus after silence failed. The
   bus now stays awake once sound is set up. Not proven on the laptop yet; the failure is rare. The speaker test names this case instead of
   only running out of time.

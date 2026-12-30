@@ -41,6 +41,7 @@ SLOT_A_LABEL = "KESTREL_A64"
 SLOT_B_LABEL = "FROODZ_B"
 PERSIST_LABEL = "FROODZ_PERSIST"
 ALLOWED_TARGET_DIRS = ("EFI/Linux/", "froodzos/")
+SPACE_MARGIN = 16 * 1024 * 1024   # folders, slot record and FAT rounding
 SLOT_RECORD = "fz-slot.json"
 MAX_FILES = 64
 MAX_FILE_BYTES = 4 * 1024 * 1024 * 1024 - 1
@@ -722,6 +723,31 @@ def remove_slot_record(slot_dir):
         write_step("record-remove")
 
 
+def old_system_files(slot_dir):
+    """Every file in the two folders that updates own, leftovers of an interrupted update included."""
+    found = []
+    for folder in (os.path.join("EFI", "Linux"), "froodzos"):
+        for base, _folders, names in os.walk(os.path.join(slot_dir, folder)):
+            found.extend(os.path.join(base, name) for name in names)
+    return sorted(found)
+
+
+def check_space(target_dir, manifest):
+    """The unused copy is replaced, not kept beside the new one: a slot has no room for both."""
+    need = sum(entry["size"] for entry in manifest["files"]) + SPACE_MARGIN
+    have = shutil.disk_usage(target_dir).free + sum(os.lstat(path).st_size for path in old_system_files(target_dir))
+    if have < need:
+        raise UpdateError("the unused slot is too small: the update needs %d MiB, %d MiB can be used; nothing was changed"
+                          % (need // 1048576 + 1, have // 1048576))
+
+
+def remove_old_system(target_dir):
+    for path in old_system_files(target_dir):
+        os.unlink(path)
+        write_step("old-remove")
+    fsync_dir(target_dir)
+
+
 def desktop_running(proc="/proc"):
     """True when both the window manager and the Plasma shell run."""
     names = set()
@@ -813,10 +839,15 @@ def cmd_apply(args):
             # the running copy is still on trial, so the other one is the last known-good system
             raise UpdateError("slot %s is the known-good copy and slot %s is still on trial; "
                               "run mark-good or restart first" % (known, info["active"]))
+        source = os.path.realpath(str(folder)) + os.sep
+        if any(source.startswith(os.path.realpath(os.path.join(target_dir, owned)) + os.sep) for owned in ("EFI", "froodzos")):
+            raise UpdateError("the update folder lies inside the slot that is replaced; copy it elsewhere first")
+        check_space(target_dir, manifest)
         if variables.get("fz_try"):      # a leftover trial must never start a half-written copy
             gpath = grubenv_path(mounts, rw=True)
             update_grubenv(gpath, lambda current: current.pop("fz_try", None))
         remove_slot_record(target_dir)
+        remove_old_system(target_dir)
         for entry in manifest["files"]:
             copy_target(folder, entry, target_dir)
         write_slot_record(target_dir, target, manifest)

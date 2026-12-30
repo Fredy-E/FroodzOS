@@ -147,6 +147,28 @@ def build_update(folder, files=None, version="0.6.0", build_id="build-2", min_ve
     return folder
 
 
+class SpaceCheck(unittest.TestCase):
+    def test_room_of_the_old_copy_counts_and_a_too_small_slot_is_refused_before_any_change(self):
+        from importlib.machinery import SourceFileLoader
+        from importlib.util import module_from_spec, spec_from_loader
+        loader = SourceFileLoader("fz_update_space", str(SCRIPT))
+        module = module_from_spec(spec_from_loader("fz_update_space", loader))
+        loader.exec_module(module)
+        with tempfile.TemporaryDirectory(prefix="fz-update-space-") as tmp:
+            write_tree(Path(tmp), {"froodzos/aarch64/airootfs.sfs": b"x" * 1000})
+            manifest = {"files": [{"size": 900}, {"size": 100}]}
+            usage = module.shutil.disk_usage(tmp)
+            real, module.shutil.disk_usage = module.shutil.disk_usage, lambda _p: usage._replace(free=module.SPACE_MARGIN)
+            try:
+                module.check_space(tmp, manifest)
+                manifest["files"].append({"size": 1})
+                with self.assertRaises(module.UpdateError):
+                    module.check_space(tmp, manifest)
+            finally:
+                module.shutil.disk_usage = real
+            self.assertTrue((Path(tmp) / "froodzos/aarch64/airootfs.sfs").is_file())
+
+
 class DocAndUnit(unittest.TestCase):
     def test_doc_is_short_ascii_lf_and_documents_the_power_cut_table(self):
         raw = DOC.read_bytes()
@@ -331,6 +353,29 @@ class OpensslUpdateTests(unittest.TestCase):
             self.assertEqual("a", variables.get("fz_slot"))
             self.assertEqual("b", variables.get("fz_try"))
             self.assertEqual("fz_windows", variables.get("next_entry"))
+
+    def test_apply_replaces_the_unused_copy_and_touches_nothing_else_there(self):
+        with tempfile.TemporaryDirectory(prefix="fz-update-replace-") as tmp:
+            fixture = SlotFixture(tmp)
+            write_tree(fixture.slot_b, {"EFI/Linux/froodzos-old-kernel.efi": b"old", "froodzos/aarch64/airootfs.sfs.fz-tmp": b"cut",
+                                        "EFI/BOOT/BOOTAA64.EFI": b"loader", "boot/grub/grub.cfg": b"menu"})
+            update = build_update(Path(tmp) / "upd", key=self.key)
+            result = run_tool(fixture.env(pub=self.pub), "apply", str(update), "--yes")
+            self.assertEqual(0, result.returncode, result.stderr)
+            fixture.assert_slot_files("b", dict(NEW_FILES, **{"EFI/BOOT/BOOTAA64.EFI": b"loader", "boot/grub/grub.cfg": b"menu"}))
+            left = sorted(p.relative_to(fixture.slot_b).as_posix() for folder in ("EFI/Linux", "froodzos")
+                          for p in (fixture.slot_b / folder).rglob("*") if p.is_file())
+            self.assertEqual(sorted(NEW_FILES), left)
+            fixture.assert_slot_files("a", OLD_A)
+
+    def test_update_folder_inside_the_replaced_copy_is_refused(self):
+        with tempfile.TemporaryDirectory(prefix="fz-update-inside-") as tmp:
+            fixture = SlotFixture(tmp)
+            update = build_update(fixture.slot_b / "froodzos" / "upd", key=self.key)
+            result = run_tool(fixture.env(pub=self.pub), "apply", str(update), "--yes")
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("copy it elsewhere", result.stderr)
+            fixture.assert_slot_files("b", OLD_B)
 
     def test_wrong_key_refused(self):
         with tempfile.TemporaryDirectory(prefix="fz-update-wrongkey-") as tmp:

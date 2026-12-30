@@ -1,0 +1,878 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-install: install FroodzOS to another external USB disk (0.7, source only).
+
+Usage:
+  fz-install list
+  fz-install plan DISK [--json]
+  fz-install install DISK --confirm "<model> <size>"
+
+Writes only to the chosen external USB disk.  Internal disks must already be
+read-only at the block layer.  The disk the live system runs from is refused.
+Serial numbers are compared in memory only and are never printed or logged.
+All external programs go through run_command(), which tests replace.
+
+Test hooks: FZ_INSTALL_SYSFS, FZ_INSTALL_BOOTMNT, FZ_INSTALL_MOUNTS,
+FZ_INSTALL_BOOT_DEV, FZ_INSTALL_SWAPS, FZ_INSTALL_LSBLK,
+FZ_INSTALL_LSBLK_OUTPUT, FZ_INSTALL_LSBLK_OUTPUT_FILE, FZ_INSTALL_WORKDIR.
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+from pathlib import Path
+
+MIB = 1024 * 1024
+SECTOR = 512
+START_SECTOR = 2048
+TAIL_SECTOR = 2048
+MIN_PERSIST_MIB = 4096
+CHUNK = 1024 * 1024
+FIELDS = ("NAME,PKNAME,TYPE,TRAN,SIZE,MODEL,SERIAL,RO,MOUNTPOINT,FSTYPE,"
+          "LABEL,UUID")
+LABEL_A = "KESTREL_A64"
+LABEL_B = "FROODZ_B"
+LABEL_P = "FROODZ_PERSIST"
+SYSTEM_SFS = "froodzos/aarch64/airootfs.sfs"
+LOADER = "EFI/BOOT/BOOTAA64.EFI"
+INTERNAL_RE = re.compile(r"^(nvme\d+n\d+|mmcblk\d+|loop\d+|ram\d+|zram\d+)$")
+
+
+class InstallError(Exception):
+    pass
+
+
+def run_command(argv, input_data=None, timeout=600):
+    """The only place an external program is started."""
+    try:
+        return subprocess.run(
+            argv, input=input_data, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, errors="replace", timeout=timeout)
+    except FileNotFoundError:
+        raise InstallError("program not found: %s" % argv[0])
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise InstallError("cannot run %s: %s" % (argv[0], exc))
+
+
+def run_checked(argv, input_data=None):
+    proc = run_command(argv, input_data=input_data)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise InstallError("%s failed (exit %s): %s"
+                           % (argv[0], proc.returncode, detail))
+    return proc
+
+
+def norm_dev(value):
+    value = (value or "").strip()
+    return value[5:] if value.startswith("/dev/") else value
+
+
+def parse_lsblk(text):
+    rows = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        fields = {}
+        for match in re.finditer(r'([A-Z0-9_]+)="([^"]*)"', line):
+            fields[match.group(1)] = match.group(2)
+        if fields.get("NAME"):
+            rows.append({key.lower(): value for key, value in fields.items()})
+    return rows
+
+
+def read_lsblk():
+    inline = os.environ.get("FZ_INSTALL_LSBLK_OUTPUT")
+    if inline is not None:
+        return parse_lsblk(inline)
+    path = os.environ.get("FZ_INSTALL_LSBLK_OUTPUT_FILE")
+    if path:
+        try:
+            return parse_lsblk(Path(path).read_text(encoding="utf-8",
+                                                    errors="replace"))
+        except OSError as exc:
+            raise InstallError("cannot read lsblk output file: %s" % exc)
+    command = os.environ.get("FZ_INSTALL_LSBLK", "lsblk")
+    proc = run_command([command, "-P", "-p", "-n", "-b", "-o", FIELDS],
+                       timeout=30)
+    if proc.returncode != 0:
+        raise InstallError("lsblk failed: %s"
+                           % (proc.stderr or proc.stdout).strip())
+    return parse_lsblk(proc.stdout)
+
+
+def sysfs_root():
+    return os.environ.get("FZ_INSTALL_SYSFS", "/sys")
+
+
+def sysfs_block_dir(name):
+    return os.path.join(sysfs_root(), "class", "block", norm_dev(name))
+
+
+def sysfs_devpath(name):
+    base = sysfs_block_dir(name)
+    marker = os.path.join(base, "devpath")
+    try:
+        if os.path.isfile(marker):
+            return Path(marker).read_text(encoding="utf-8",
+                                          errors="replace").strip() or None
+        if os.path.isdir(base) or os.path.islink(base):
+            return os.path.realpath(base)
+    except OSError:
+        return None
+    return None
+
+
+def sysfs_ro(name):
+    path = os.path.join(sysfs_block_dir(name), "ro")
+    try:
+        value = Path(path).read_text(encoding="utf-8",
+                                     errors="replace").strip()
+    except OSError:
+        return None
+    return value if value in ("0", "1") else None
+
+
+def path_is_usb(path):
+    if not path:
+        return False
+    return re.search(r'(^|[\\/])usb[^\\/]*([\\/]|$)', path.lower()) is not None
+
+
+def boot_source_parts():
+    forced = os.environ.get("FZ_INSTALL_BOOT_DEV")
+    if forced:
+        return norm_dev(forced)
+    bootmnt = os.environ.get("FZ_INSTALL_BOOTMNT", "/run/archiso/bootmnt")
+    mounts = os.environ.get("FZ_INSTALL_MOUNTS", "/proc/mounts")
+    try:
+        text = Path(mounts).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and os.path.normpath(fields[1]) == os.path.normpath(bootmnt):
+            source = fields[0]
+            if os.path.islink(source):
+                source = os.path.realpath(source)
+            if source.startswith("/dev/"):
+                return norm_dev(source)
+            return None
+    return None
+
+
+def source_files():
+    bootmnt = Path(os.environ.get("FZ_INSTALL_BOOTMNT",
+                                  "/run/archiso/bootmnt"))
+    if not bootmnt.is_dir():
+        raise InstallError("live boot source not found: %s" % bootmnt)
+
+    def item(relative, path):
+        if not os.path.isfile(path) or os.path.islink(path):
+            raise InstallError("missing source file: %s" % relative)
+        return {"target": relative, "source": str(path),
+                "size": os.path.getsize(path)}
+
+    system = []
+    linux = bootmnt / "EFI" / "Linux"
+    if linux.is_dir():
+        for entry in sorted(linux.iterdir()):
+            if entry.is_file() and entry.name.lower().endswith(".efi"):
+                system.append(item("EFI/Linux/" + entry.name, str(entry)))
+    if not system:
+        raise InstallError("no EFI/Linux/*.efi in the live boot source")
+    system.append(item(SYSTEM_SFS, str(bootmnt.joinpath(*SYSTEM_SFS.split("/")))))
+    grub = bootmnt / "boot" / "grub"
+    cfg = grub / "grub.cfg"
+    if not cfg.is_file():
+        raise InstallError("missing source file: boot/grub/grub.cfg")
+    menu = []
+    for root, _dirs, names in os.walk(grub):
+        for name in sorted(names):
+            if name == "grubenv" or name.endswith(".fz-tmp"):
+                continue
+            path = Path(root) / name
+            if not path.is_file() or path.is_symlink():
+                continue
+            rel = path.relative_to(bootmnt).as_posix()
+            menu.append(item(rel, str(path)))
+    menu.sort(key=lambda entry: entry["target"])
+    loader = item(LOADER, str(bootmnt.joinpath(*LOADER.split("/"))))
+    return {"system": system, "menu": menu, "loader": loader}
+
+
+def mib_for(payload_bytes):
+    return ((payload_bytes * 105) // 100 + 64 * MIB + MIB - 1) // MIB
+
+
+def build_layout(disk, size_bytes, files):
+    system_size = sum(entry["size"] for entry in files["system"])
+    menu_size = sum(entry["size"] for entry in files["menu"])
+    loader_size = files["loader"]["size"]
+    a_mib = mib_for(system_size + menu_size + loader_size)
+    b_mib = mib_for(system_size)
+    total_sectors = size_bytes // SECTOR
+    usable = total_sectors - START_SECTOR - TAIL_SECTOR
+    need_mib = a_mib + b_mib + MIN_PERSIST_MIB
+    needed_bytes = (START_SECTOR + need_mib * 2048 + TAIL_SECTOR) * SECTOR
+    if usable < need_mib * 2048:
+        return None, needed_bytes
+    p_mib = (usable - (a_mib + b_mib) * 2048) // 2048
+
+    def part(number, label, filesystem, start_mib, size_mib, type_guid):
+        return {
+            "device": "%s%s" % (disk, number if not disk[-1].isdigit()
+                                else "p%d" % number),
+            "number": number, "label": label, "filesystem": filesystem,
+            "type_guid": type_guid, "start_sector": start_mib * 2048,
+            "size_sectors": size_mib * 2048, "size_mib": size_mib,
+            "size_bytes": size_mib * MIB,
+        }
+
+    parts = [
+        part(1, LABEL_A, "vfat", 1, a_mib, "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"),
+        part(2, LABEL_B, "vfat", 1 + a_mib, b_mib,
+             "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"),
+        part(3, LABEL_P, "ext4", 1 + a_mib + b_mib, p_mib,
+             "0FC63DAF-8483-4772-8E79-3D69D8477DE4"),
+    ]
+    layout = {"parts": parts, "needed_bytes": needed_bytes,
+              "system_size": system_size, "menu_size": menu_size,
+              "loader_size": loader_size}
+    return layout, needed_bytes
+
+def disk_rows(rows):
+    result = []
+    for row in rows:
+        kind = (row.get("type") or "").strip().lower()
+        pkname = norm_dev(row.get("pkname"))
+        if pkname:
+            continue
+        if kind and kind not in ("disk", "mpath"):
+            continue
+        result.append(row)
+    return result
+
+
+def subtree(rows, disk):
+    disk = norm_dev(disk)
+    names = {norm_dev(row.get("name")): row for row in rows}
+    found = []
+    for row in rows:
+        current = norm_dev(row.get("name"))
+        seen = set()
+        while current and current not in seen:
+            seen.add(current)
+            if current == disk:
+                found.append(row)
+                break
+            parent = norm_dev(names.get(current, {}).get("pkname"))
+            current = parent
+    return found
+
+
+def usb_status(row):
+    tran = (row.get("tran") or "").strip().lower()
+    devpath = sysfs_devpath(row.get("name"))
+    lsblk_usb = tran == "usb"
+    sysfs_usb = path_is_usb(devpath)
+    if not tran and devpath is None:
+        return False, "USB transport data missing (lsblk TRAN and sysfs path)"
+    if lsblk_usb and sysfs_usb:
+        return True, None
+    if not tran:
+        return False, "USB data missing (lsblk transport is empty)"
+    if devpath is None:
+        return False, "USB data missing (sysfs path not found)"
+    if lsblk_usb and not sysfs_usb:
+        return False, "contradictory USB data (lsblk usb, sysfs path not USB)"
+    if not lsblk_usb and sysfs_usb:
+        return False, ("contradictory USB data (sysfs path USB, lsblk transport %s)"
+                       % tran)
+    return False, "not USB (lsblk transport %s, sysfs path not USB)" % tran
+
+
+def internal_readonly_errors(rows):
+    errors = []
+    for disk in disk_rows(rows):
+        name = norm_dev(disk.get("name"))
+        if re.match(r"^(loop|ram|zram|sr|fd)\d+$", name):
+            continue
+        # everything that is not clearly a USB disk counts as internal
+        if not INTERNAL_RE.match(name) and usb_status(disk)[0]:
+            continue
+        for node in subtree(rows, name):
+            node_name = norm_dev(node.get("name"))
+            sys_ro = sysfs_ro(node_name)
+            ls_ro = (node.get("ro") or "").strip().lower()
+            if sys_ro != "1" or ls_ro not in ("1", "true"):
+                errors.append("/dev/%s (sysfs ro=%s, lsblk ro=%s)"
+                              % (node_name, sys_ro, ls_ro or "missing"))
+    return errors
+
+
+def in_use_reason(rows, disk):
+    nodes = subtree(rows, disk)
+    node_names = {norm_dev(row.get("name")) for row in nodes}
+    for row in nodes:
+        mount = (row.get("mountpoint") or "").strip()
+        if mount:
+            if mount.lower() in ("[swap]", "swap"):
+                return "swap in use"
+            return "mounted at %s" % mount
+        kind = (row.get("type") or "").strip().lower()
+        fstype = (row.get("fstype") or "").strip().lower()
+        if kind == "swap" or fstype == "swap":
+            return "swap in use"
+        if kind == "lvm" or "lvm" in fstype:
+            return "LVM in use"
+        if kind == "crypt" or "crypto" in fstype or "luks" in fstype:
+            return "crypt in use"
+        if kind in ("raid", "md") or "raid" in fstype:
+            return "RAID in use"
+    for node_name in sorted(node_names):
+        holders = os.path.join(sysfs_block_dir(node_name), "holders")
+        try:
+            if os.path.isdir(holders) and os.listdir(holders):
+                return "block holders in use"
+        except OSError:
+            pass
+    swaps = os.environ.get("FZ_INSTALL_SWAPS", "/proc/swaps")
+    try:
+        lines = Path(swaps).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    for line in lines[1:]:
+        parts = line.split()
+        if parts and norm_dev(parts[0]) in node_names:
+            return "swap in use"
+    return None
+
+
+def boot_disk_name(rows, boot_part):
+    if not boot_part:
+        return None
+    for row in rows:
+        if norm_dev(row.get("name")) == boot_part:
+            return norm_dev(row.get("pkname")) or boot_part
+    return None
+
+
+def assess_disks(rows, files):
+    disks = disk_rows(rows)
+    boot_part = boot_source_parts()
+    boot_disk = boot_disk_name(rows, boot_part)
+    counts = {}
+    name_counts = {}
+    for disk in disks:
+        name = norm_dev(disk.get("name"))
+        name_counts[name] = name_counts.get(name, 0) + 1
+        model = (disk.get("model") or "").strip()
+        serial = (disk.get("serial") or "").strip()
+        try:
+            size = int((disk.get("size") or "").strip())
+        except ValueError:
+            size = None
+        if model and serial and size:
+            key = (model, size, serial)
+            counts[key] = counts.get(key, 0) + 1
+    results = []
+    for disk in disks:
+        name = norm_dev(disk.get("name"))
+        dev = "/dev/" + name
+        model = (disk.get("model") or "").strip()
+        serial = (disk.get("serial") or "").strip()
+        try:
+            size = int((disk.get("size") or "").strip())
+        except ValueError:
+            size = None
+        reason = None
+        if INTERNAL_RE.match(name):
+            reason = "internal disk"
+        else:
+            ok, why = usb_status(disk)
+            if not ok:
+                reason = why
+        if reason is None and name_counts.get(name, 0) > 1:
+            reason = "more than one lsblk entry for this disk"
+        if reason is None and (not model or not serial or not size):
+            reason = "identity data missing (model, serial or size)"
+        if reason is None and boot_disk and name == boot_disk:
+            reason = "disk the system runs from"
+        if reason is None and boot_disk is None:
+            reason = "cannot determine the disk the system runs from"
+        if reason is None:
+            ro = (disk.get("ro") or "").strip()
+            sys_ro = sysfs_ro(name)
+            if ro not in ("0", "1"):
+                reason = "read-only state missing"
+            elif ro == "1" or sys_ro == "1":
+                reason = "read-only"
+        if reason is None:
+            reason = in_use_reason(rows, name)
+        if reason is None and size:
+            layout, needed = build_layout(dev, size, files)
+            if layout is None:
+                reason = "too small: need %d bytes, disk has %d" % (needed, size)
+        if reason is None and model and serial and size:
+            if counts.get((model, size, serial), 0) > 1:
+                reason = "more than one disk with the same identity"
+        results.append({"device": dev, "name": name, "model": model,
+                        "serial": serial, "size": size, "row": disk,
+                        "allowed": reason is None, "reason": reason,
+                        "layout": None})
+    return results
+
+
+def analyze(listing=False):
+    rows = read_lsblk()
+    bad = internal_readonly_errors(rows)
+    if bad and not listing:
+        raise InstallError("refusing to run: internal disk not read-only at the "
+                           "block layer: " + "; ".join(bad))
+    files = source_files()
+    results = assess_disks(rows, files)
+    for item in results:
+        if item["allowed"]:
+            layout, needed = build_layout(item["device"], item["size"], files)
+            if layout is None:
+                item["allowed"] = False
+                item["reason"] = "too small: need %d bytes" % needed
+            else:
+                item["layout"] = layout
+    return rows, files, results
+
+
+def find_disk(results, wanted):
+    name = norm_dev(wanted)
+    matches = [item for item in results if item["name"] == name]
+    if not matches:
+        raise InstallError("disk not found in lsblk: %s" % wanted)
+    if len(matches) > 1:
+        raise InstallError("disk is listed more than once: %s" % wanted)
+    item = matches[0]
+    if not item["allowed"]:
+        raise InstallError("disk %s refused: %s"
+                           % (item["device"], item["reason"]))
+    return item
+
+
+def cmd_list():
+    rows, _files, results = analyze(listing=True)
+    for problem in internal_readonly_errors(rows):
+        print("NO INSTALL POSSIBLE: internal disk not read-only at the block layer: %s" % problem)
+    if not results:
+        print("no disks found")
+        return 0
+    for item in sorted(results, key=lambda entry: entry["name"]):
+        if item["allowed"]:
+            print("ALLOWED %s %s %s bytes"
+                  % (item["device"], item["model"], item["size"]))
+        else:
+            print("REFUSED %s: %s" % (item["device"], item["reason"]))
+    return 0
+
+
+def confirm_text(item):
+    return "%s %d" % (item["model"], item["size"])
+
+
+def build_plan(item, files):
+    layout = item["layout"]
+    parts = layout["parts"]
+    system_size = layout["system_size"]
+    menu_size = layout["menu_size"]
+    loader_size = layout["loader_size"]
+    a, b, p = parts
+    steps = [
+        {"step": 1, "action": "wipe-signatures", "target": item["device"],
+         "size": item["size"],
+         "detail": "wipefs -a %s (old signatures and table)" % item["device"]},
+        {"step": 2, "action": "partition", "target": item["device"],
+         "size": item["size"],
+         "detail": "new GPT: KESTREL_A64 %d MiB, FROODZ_B %d MiB, "
+                   "FROODZ_PERSIST %d MiB"
+                   % (a["size_mib"], b["size_mib"], p["size_mib"])},
+        {"step": 3, "action": "format", "target": a["device"],
+         "size": a["size_bytes"],
+         "detail": "FAT32 label KESTREL_A64, new volume ID"},
+        {"step": 4, "action": "format", "target": b["device"],
+         "size": b["size_bytes"],
+         "detail": "FAT32 label FROODZ_B, new volume ID"},
+        {"step": 5, "action": "format", "target": p["device"],
+         "size": p["size_bytes"],
+         "detail": "ext4 label FROODZ_PERSIST, new UUID"},
+        {"step": 6, "action": "copy-system-a", "target": a["device"],
+         "size": system_size,
+         "detail": "copy %d system files to KESTREL_A64"
+                   % len(files["system"])},
+        {"step": 7, "action": "verify-system-a", "target": a["device"],
+         "size": system_size,
+         "detail": "read back and compare SHA-256 of copy A"},
+        {"step": 8, "action": "copy-system-b", "target": b["device"],
+         "size": system_size,
+         "detail": "copy the same %d system files to FROODZ_B"
+                   % len(files["system"])},
+        {"step": 9, "action": "verify-system-b", "target": b["device"],
+         "size": system_size,
+         "detail": "read back and compare SHA-256 of copy B"},
+        {"step": 10, "action": "menu", "target": a["device"],
+         "size": menu_size,
+         "detail": "copy %d menu and GRUB files to KESTREL_A64"
+                   % len(files["menu"])},
+        {"step": 11, "action": "loader", "target": a["device"],
+         "size": loader_size,
+         "detail": "write EFI/BOOT/BOOTAA64.EFI last"},
+        {"step": 12, "action": "unmount", "target": item["device"],
+         "size": 0, "detail": "sync and unmount target partitions"},
+    ]
+    return {
+        "disk": item["device"],
+        "model": item["model"],
+        "size": item["size"],
+        "confirm": confirm_text(item),
+        "needed_size": layout["needed_bytes"],
+        "layout": parts,
+        "steps": steps,
+        "files": {
+            "system": [{"target": entry["target"], "size": entry["size"]}
+                       for entry in files["system"]],
+            "menu": [{"target": entry["target"], "size": entry["size"]}
+                     for entry in files["menu"]],
+            "loader": {"target": files["loader"]["target"],
+                       "size": loader_size},
+        },
+    }
+
+
+def cmd_plan(argv):
+    as_json = "--json" in argv
+    rest = [arg for arg in argv if arg != "--json"]
+    if len(rest) != 1 or rest[0].startswith("-"):
+        raise InstallError("usage: fz-install plan DISK [--json]")
+    _rows, files, results = analyze()
+    item = find_disk(results, rest[0])
+    plan = build_plan(item, files)
+    if as_json:
+        print(json.dumps(plan, sort_keys=True))
+        return 0
+    print("fz-install plan: %s" % plan["disk"])
+    print("disk: %s %d bytes" % (plan["model"], plan["size"]))
+    print("confirm: %s" % plan["confirm"])
+    print("needed: %d bytes" % plan["needed_size"])
+    print("layout:")
+    for part in plan["layout"]:
+        print("  %s %s %s start %d sectors size %d MiB (%d bytes)"
+              % (part["device"], part["label"], part["filesystem"],
+                 part["start_sector"], part["size_mib"], part["size_bytes"]))
+    print("steps:")
+    for step in plan["steps"]:
+        print("  %d. %s: %s [%d bytes]"
+              % (step["step"], step["action"], step["detail"], step["size"]))
+    print("writes nothing; run install with --confirm \"%s\"" % plan["confirm"])
+    return 0
+
+
+def fsync_dir(path):
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def safe_sync():
+    sync = getattr(os, "sync", None)
+    if sync:
+        try:
+            sync()
+        except OSError:
+            pass
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        if hasattr(os, "posix_fadvise"):   # read from the disk, not from memory
+            os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        while True:
+            chunk = handle.read(CHUNK)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def copy_verify(source, target, verify=True):
+    parent = os.path.dirname(target)
+    os.makedirs(parent, exist_ok=True)
+    temporary = target + ".fz-tmp"
+    digest = hashlib.sha256()
+    try:
+        with open(source, "rb") as src, open(temporary, "wb") as out:
+            while True:
+                chunk = src.read(CHUNK)
+                if not chunk:
+                    break
+                digest.update(chunk)
+                out.write(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, target)
+        fsync_dir(parent)
+        if verify and sha256_file(target) != digest.hexdigest():
+            try:
+                os.unlink(target)
+            except OSError:
+                pass
+            raise InstallError("SHA-256 mismatch after writing %s" % target)
+    except InstallError:
+        raise
+    except OSError as exc:
+        try:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+        except OSError:
+            pass
+        raise InstallError("cannot copy %s: %s" % (target, exc))
+    return digest.hexdigest()
+
+
+def copy_tree_verify(entries, mountpoint):
+    for entry in entries:
+        target = os.path.join(mountpoint, *entry["target"].split("/"))
+        copy_verify(entry["source"], target, verify=True)
+
+
+def write_loader_last(source, target):
+    parent = os.path.dirname(target)
+    os.makedirs(parent, exist_ok=True)
+    temporary = target + ".fz-tmp"
+    digest = hashlib.sha256()
+    try:
+        with open(source, "rb") as src, open(temporary, "wb") as out:
+            while True:
+                chunk = src.read(CHUNK)
+                if not chunk:
+                    break
+                digest.update(chunk)
+                out.write(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+        if sha256_file(temporary) != digest.hexdigest():
+            os.unlink(temporary)
+            raise InstallError("loader did not read back as written")
+        os.replace(temporary, target)
+        fsync_dir(parent)
+    except InstallError:
+        raise
+    except OSError as exc:
+        try:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+        except OSError:
+            pass
+        raise InstallError("cannot write loader: %s" % exc)
+
+
+def new_ids():
+    return {
+        "disk_guid": str(uuid.uuid4()),
+        "part_guids": [str(uuid.uuid4()) for _ in range(3)],
+        "fat_ids": [os.urandom(4).hex() for _ in range(2)],
+        "ext4_uuid": str(uuid.uuid4()),
+    }
+
+
+def sfdisk_script(parts, ids):
+    lines = ["label: gpt", "label-id: %s" % ids["disk_guid"],
+             "unit: sectors"]
+    for index, part in enumerate(parts):
+        lines.append(
+            'start=%d, size=%d, type=%s, uuid=%s, name="%s"'
+            % (part["start_sector"], part["size_sectors"], part["type_guid"],
+               ids["part_guids"][index], part["label"]))
+    return "\n".join(lines) + "\n"
+
+
+def unmount_target(mountpoint, mounted):
+    try:
+        proc = run_command(["umount", mountpoint])
+    except InstallError:
+        return False
+    if proc.returncode != 0:
+        return False
+    if mountpoint in mounted:
+        mounted.remove(mountpoint)
+    try:
+        os.rmdir(mountpoint)
+    except OSError:
+        pass
+    return True
+
+
+def cleanup_mounts(mounted):
+    for mountpoint in reversed(list(mounted)):
+        try:
+            proc = run_command(["umount", mountpoint])
+        except InstallError:
+            continue
+        if proc.returncode == 0 and mountpoint in mounted:
+            mounted.remove(mountpoint)
+            try:
+                os.rmdir(mountpoint)
+            except OSError:
+                pass
+
+
+def execute_install(item, files):
+    layout = item["layout"]
+    parts = layout["parts"]
+    a, b, p = parts
+    created = not os.environ.get("FZ_INSTALL_WORKDIR")
+    if created:
+        workroot = tempfile.mkdtemp(prefix="fz-install-")
+    else:
+        workroot = os.environ["FZ_INSTALL_WORKDIR"]
+        os.makedirs(workroot, exist_ok=True)
+    mnt_a = os.path.join(workroot, "mnt-a")
+    mnt_b = os.path.join(workroot, "mnt-b")
+    mounted = []
+    ids = new_ids()
+    try:
+        run_checked(["wipefs", "-a", item["device"]])
+        run_checked(["sfdisk", "--quiet", item["device"]],
+                    input_data=sfdisk_script(parts, ids))
+        run_checked(["udevadm", "settle"])
+        run_checked(["mkfs.vfat", "-F", "32", "-n", LABEL_A,
+                     "-i", ids["fat_ids"][0], a["device"]])
+        run_checked(["mkfs.vfat", "-F", "32", "-n", LABEL_B,
+                     "-i", ids["fat_ids"][1], b["device"]])
+        run_checked(["mkfs.ext4", "-q", "-L", LABEL_P,
+                     "-U", ids["ext4_uuid"], p["device"]])
+        os.makedirs(mnt_a, exist_ok=True)
+        os.makedirs(mnt_b, exist_ok=True)
+        run_checked(["mount", "-o", "noatime", a["device"], mnt_a])
+        mounted.append(mnt_a)
+        copy_tree_verify(files["system"], mnt_a)
+        run_checked(["mount", "-o", "noatime", b["device"], mnt_b])
+        mounted.append(mnt_b)
+        copy_tree_verify(files["system"], mnt_b)
+        if not unmount_target(mnt_b, mounted):
+            raise InstallError("cannot unmount %s" % b["device"])
+        copy_tree_verify(files["menu"], mnt_a)
+        safe_sync()
+        loader_target = os.path.join(mnt_a, *LOADER.split("/"))
+        write_loader_last(files["loader"]["source"], loader_target)
+        safe_sync()
+        if not unmount_target(mnt_a, mounted):
+            try:
+                os.unlink(loader_target)
+                fsync_dir(os.path.dirname(loader_target))
+            except OSError:
+                pass
+            raise InstallError("cannot unmount %s; loader removed" % a["device"])
+        return ids
+    finally:
+        cleanup_mounts(mounted)
+        if created:
+            try:
+                os.rmdir(workroot)
+            except OSError:
+                pass
+
+
+def cmd_install(argv):
+    confirm = None
+    disk_args = []
+    index = 0
+    while index < len(argv):
+        if argv[index] == "--confirm":
+            if index + 1 >= len(argv) or confirm is not None:
+                raise InstallError("usage: fz-install install DISK "
+                                   "--confirm \"<model> <size>\"")
+            confirm = argv[index + 1]
+            index += 2
+        elif argv[index].startswith("-"):
+            raise InstallError("unknown option: %s" % argv[index])
+        else:
+            disk_args.append(argv[index])
+            index += 1
+    if len(disk_args) != 1 or confirm is None:
+        raise InstallError("usage: fz-install install DISK "
+                           "--confirm \"<model> <size>\"")
+    _rows, files, results = analyze()
+    item = find_disk(results, disk_args[0])
+    plan = build_plan(item, files)
+    expected = confirm_text(item)
+    if confirm != expected:
+        raise InstallError("confirmation text does not match; expected exactly: "
+                           "%s" % expected)
+    identity = (item["name"], item["model"], item["size"], item["serial"])
+    plan_parts = [(part["device"], part["size_bytes"])
+                  for part in plan["layout"]]
+    rows2 = read_lsblk()
+    bad = internal_readonly_errors(rows2)
+    if bad:
+        raise InstallError("refusing to run: internal disk not read-only at "
+                           "the block layer: " + "; ".join(bad))
+    files2 = source_files()
+    results2 = assess_disks(rows2, files2)
+    matches = [entry for entry in results2 if entry["name"] == item["name"]]
+    if len(matches) != 1:
+        raise InstallError("disk disappeared before writing: %s" % item["device"])
+    fresh = matches[0]
+    if not fresh["allowed"]:
+        raise InstallError("disk %s refused before writing: %s"
+                           % (item["device"], fresh["reason"]))
+    fresh_id = (fresh["name"], fresh["model"], fresh["size"], fresh["serial"])
+    if fresh_id != identity:
+        raise InstallError("disk identity changed before writing; stopped")
+    fresh_layout, _needed = build_layout(fresh["device"], fresh["size"], files2)
+    if fresh_layout is None or [
+            (part["device"], part["size_bytes"])
+            for part in fresh_layout["parts"]] != plan_parts:
+        raise InstallError("boot source or layout changed before writing; stopped")
+    fresh["layout"] = fresh_layout
+    execute_install(fresh, files2)
+    print("installed FroodzOS on %s" % fresh["device"])
+    for part in fresh["layout"]["parts"]:
+        print("  %s %s %s %d MiB"
+              % (part["device"], part["label"], part["filesystem"],
+                 part["size_mib"]))
+    print("copy B holds the same system files as copy A")
+    print("warning: unplug the live stick before starting the SSD "
+          "(both disks have the same partition labels)")
+    return 0
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        if argv == ["list"]:
+            return cmd_list()
+        if argv and argv[0] == "plan":
+            return cmd_plan(argv[1:])
+        if argv and argv[0] == "install":
+            return cmd_install(argv[1:])
+    except InstallError as exc:
+        print("fz-install: %s" % exc, file=sys.stderr)
+        return 1
+    print("usage: fz-install list | plan DISK [--json] | "
+          "install DISK --confirm \"<model> <size>\"", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

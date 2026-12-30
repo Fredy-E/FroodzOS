@@ -25,6 +25,11 @@ DESKTOP_CMDLINE = (
 )
 SELFTEST_CMDLINE = DESKTOP_CMDLINE.replace('cow_spacesize=2G', 'cow_spacesize=3G') + (
     ' fz_sound=1 fz_persist=1 fz_test_autorun=1')
+DEVICE_DESKTOP_CMDLINE = DESKTOP_CMDLINE.replace(
+    'module_blacklist=dispcc_x1e80100', '$fz_dispcc').replace(
+    'fz_touchpad=1', '$fz_touchpad_opt')
+DEVICE_SELFTEST_CMDLINE = DEVICE_DESKTOP_CMDLINE.replace('cow_spacesize=2G', 'cow_spacesize=3G') + (
+    ' fz_sound=1 fz_persist=1 fz_test_autorun=1')
 # Default kernel 7.3.10 (roadmap step H1). Its device tree switches the display and graphics nodes on, but the desktop still
 # draws on the firmware's framebuffer: msm and the display clocks stay out, so those nodes keep waiting and the kernel keeps the firmware's
 # bandwidth and power settings; regulator_ignore_unused keeps the panel's supply on.
@@ -70,7 +75,13 @@ def next_cmdline(cmdline):
     return cmdline.replace('module_blacklist=dispcc_x1e80100', 'module_blacklist=dispcc_x1e80100,msm') + ' regulator_ignore_unused'
 
 
+def next_device_cmdline(cmdline):
+    return cmdline.replace('$fz_dispcc', '$fz_dispcc_msm') + ' regulator_ignore_unused'
+
+
 RECOVERY_CMDLINE = DESKTOP_CMDLINE.replace('kestrel_graphics=1', 'kestrel_graphics=0').replace(
+    ' kestrel_graphics_unbounded=1', '') + ' fz_recovery_autorun=1'
+DEVICE_RECOVERY_CMDLINE = DEVICE_DESKTOP_CMDLINE.replace('kestrel_graphics=1', 'kestrel_graphics=0').replace(
     ' kestrel_graphics_unbounded=1', '') + ' fz_recovery_autorun=1'
 WINDOWS_ENTRY = """\
 menuentry 'Windows (internal disk)' --id fz_windows {
@@ -130,6 +141,52 @@ if [ -z "$fz_platform_done" ]; then
     fi
     set fz_platform_done=1
 fi"""
+DEVICE_PLATFORM = """\
+if [ -z "$fz_platform_done" ]; then
+    set platform_cmdline='clk_ignore_unused pd_ignore_unused efi-pstore.pstore_disable=1'
+    set fz_dispcc='module_blacklist=dispcc_x1e80100'
+    set fz_dispcc_msm='module_blacklist=dispcc_x1e80100,msm'
+    set fz_touchpad_opt='fz_touchpad=1'
+    set fz_vm=0
+    set fz_smbios_vendor=
+    set fz_smbios_product=
+    smbios --type 1 --get-string 4 --set fz_smbios_vendor
+    smbios --type 1 --get-string 5 --set fz_smbios_product
+    set fz_smbios_text="$fz_smbios_vendor $fz_smbios_product"
+    if regexp 'QEMU' "$fz_smbios_text"; then
+        set fz_vm=1
+    fi
+    if regexp 'KVM' "$fz_smbios_text"; then
+        set fz_vm=1
+    fi
+    if regexp 'Bochs' "$fz_smbios_text"; then
+        set fz_vm=1
+    fi
+    if regexp 'VirtualBox' "$fz_smbios_text"; then
+        set fz_vm=1
+    fi
+    if regexp 'VMware' "$fz_smbios_text"; then
+        set fz_vm=1
+    fi
+    if regexp 'Virtual Machine' "$fz_smbios_text"; then
+        set fz_vm=1
+    fi
+    if [ "$fz_vm" = 1 ]; then
+        set platform_cmdline='efi-pstore.pstore_disable=1'
+        set fz_dispcc=
+        set fz_dispcc_msm=
+        set fz_touchpad_opt=
+    fi
+    smbios --type 4 --get-string 5 --set proc_version
+    if regexp 'Snapdragon.*' "$proc_version"; then
+        if [ "$lockdown" != 'y' ]; then
+            cutmem 0x8800000000 0x8fffffffff
+        fi
+        set platform_cmdline="$platform_cmdline arm64.nopauth"
+    fi
+    set fz_platform_done=1
+fi"""
+DEVICE_HEADER = HEADER.replace(HEADER[HEADER.index('if [ -z "$fz_platform_done" ]; then'):], DEVICE_PLATFORM)
 
 
 def entry(title, uki, cmdline, ident=None, slots=False):
@@ -146,26 +203,31 @@ def entry(title, uki, cmdline, ident=None, slots=False):
     ])
 
 
-def menu(version, next_kernel=None, slots=False):
+def menu(version, next_kernel=None, slots=False, device_aware=False):
     codename = codename_for(version)
-    header = HEADER
+    if device_aware:
+        desktop, selftest, recovery = DEVICE_DESKTOP_CMDLINE, DEVICE_SELFTEST_CMDLINE, DEVICE_RECOVERY_CMDLINE
+        header, next_line = DEVICE_HEADER, next_device_cmdline
+    else:
+        desktop, selftest, recovery = DESKTOP_CMDLINE, SELFTEST_CMDLINE, RECOVERY_CMDLINE
+        header, next_line = HEADER, next_cmdline
     if slots:
-        header = HEADER.replace('insmod all_video\n', SLOTS_HEADER + 'insmod all_video\n', 1)
+        header = header.replace('insmod all_video\n', SLOTS_HEADER + 'insmod all_video\n', 1)
     if next_kernel:
         comment = ('# FroodzOS %s menu: %s desktop on kernel %s; sound setup; keep files + sound; fallback touchpad; '
                    'recovery text console; 0.4 self-test; previous kernel %s; Windows (internal disk); firmware menu.'
                    % (version, codename, next_kernel, PREV_KERNEL))
         entries = [
-            entry('FroodzOS %s %s' % (version, codename), NEXT_UKI, next_cmdline(DESKTOP_CMDLINE), slots=slots),
-            entry('FroodzOS - with sound setup', NEXT_UKI, next_cmdline(DESKTOP_CMDLINE + ' fz_sound=1'), slots=slots),
+            entry('FroodzOS %s %s' % (version, codename), NEXT_UKI, next_line(desktop), slots=slots),
+            entry('FroodzOS - with sound setup', NEXT_UKI, next_line(desktop + ' fz_sound=1'), slots=slots),
             entry('FroodzOS - keep files, with sound (needs FROODZ_PERSIST)', NEXT_UKI,
-                  next_cmdline(DESKTOP_CMDLINE + ' fz_sound=1 fz_persist=1'), slots=slots),
-            entry('FroodzOS - fallback touchpad driver (previous kernel %s)' % PREV_KERNEL, FALLBACK_UKI, DESKTOP_CMDLINE, slots=slots),
-            entry('recovery - text console, nothing saved', NEXT_UKI, next_cmdline(RECOVERY_CMDLINE), 'fz_recovery', slots=slots),
-            entry('FroodzOS - 0.4 self-test (restarts once)', NEXT_UKI, next_cmdline(SELFTEST_CMDLINE), 'fz_selftest', slots=slots),
-            entry('FroodzOS - previous kernel %s (use if the normal start fails)' % PREV_KERNEL, MAIN_UKI, DESKTOP_CMDLINE, slots=slots),
+                  next_line(desktop + ' fz_sound=1 fz_persist=1'), slots=slots),
+            entry('FroodzOS - fallback touchpad driver (previous kernel %s)' % PREV_KERNEL, FALLBACK_UKI, desktop, slots=slots),
+            entry('recovery - text console, nothing saved', NEXT_UKI, next_line(recovery), 'fz_recovery', slots=slots),
+            entry('FroodzOS - 0.4 self-test (restarts once)', NEXT_UKI, next_line(selftest), 'fz_selftest', slots=slots),
+            entry('FroodzOS - previous kernel %s (use if the normal start fails)' % PREV_KERNEL, MAIN_UKI, desktop, slots=slots),
             entry('FroodzOS - previous kernel %s self-test (restarts once)' % PREV_KERNEL, MAIN_UKI,
-                  SELFTEST_CMDLINE + ' fz_entry=' + PREV_SELFTEST_ID, PREV_SELFTEST_ID, slots=slots),
+                  selftest + ' fz_entry=' + PREV_SELFTEST_ID, PREV_SELFTEST_ID, slots=slots),
             WINDOWS_ENTRY,
             "menuentry 'Firmware boot menu' {\n    exit\n}",
         ]
@@ -174,13 +236,13 @@ def menu(version, next_kernel=None, slots=False):
                'recovery text console; 0.4 self-test; Windows (internal disk); firmware menu.'
                % (version, codename))
     entries = [
-        entry('FroodzOS %s %s' % (version, codename), MAIN_UKI, DESKTOP_CMDLINE, slots=slots),
-        entry('FroodzOS - with sound setup', MAIN_UKI, DESKTOP_CMDLINE + ' fz_sound=1', slots=slots),
+        entry('FroodzOS %s %s' % (version, codename), MAIN_UKI, desktop, slots=slots),
+        entry('FroodzOS - with sound setup', MAIN_UKI, desktop + ' fz_sound=1', slots=slots),
         entry('FroodzOS - keep files, with sound (needs FROODZ_PERSIST)', MAIN_UKI,
-              DESKTOP_CMDLINE + ' fz_sound=1 fz_persist=1', slots=slots),
-        entry('FroodzOS - fallback touchpad driver', FALLBACK_UKI, DESKTOP_CMDLINE, slots=slots),
-        entry('recovery - text console, nothing saved', MAIN_UKI, RECOVERY_CMDLINE, 'fz_recovery', slots=slots),
-        entry('FroodzOS - 0.4 self-test (restarts once)', MAIN_UKI, SELFTEST_CMDLINE, 'fz_selftest', slots=slots),
+              desktop + ' fz_sound=1 fz_persist=1', slots=slots),
+        entry('FroodzOS - fallback touchpad driver', FALLBACK_UKI, desktop, slots=slots),
+        entry('recovery - text console, nothing saved', MAIN_UKI, recovery, 'fz_recovery', slots=slots),
+        entry('FroodzOS - 0.4 self-test (restarts once)', MAIN_UKI, selftest, 'fz_selftest', slots=slots),
         WINDOWS_ENTRY,
         "menuentry 'Firmware boot menu' {\n    exit\n}",
     ]
@@ -208,7 +270,7 @@ def main():
     if problem:
         parser.error(problem)
     try:
-        text = menu(args.version, args.next_kernel, slots=args.slots)
+        text = menu(args.version, args.next_kernel, slots=args.slots, device_aware=True)
     except CodenameError as exc:
         parser.error(str(exc))
     out = pathlib.Path(args.out)

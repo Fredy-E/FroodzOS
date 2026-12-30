@@ -12,7 +12,7 @@ spec.loader.exec_module(MOD)
 A, B = 'SLOT=archisolabel=KESTREL_A64_END\n', 'SLOT=archisolabel=FROODZ_B_END\n'
 GOOD = {
     's1': A + 'signature verification failed\nCHANGED=1_END\nAPPLY=0_END\n',
-    's2': B + 'one-shot slot (fz_try): none\n', 's3': A + 'ROLLBACK=0_END\n',
+    's2': B + 'one-shot slot (fz_try): none\n', 's3': A + 'REAPPLY=0_END\nROLLBACK=0_END\n',
     's4': B + 'fz-update: slot b marked good\nGOOD=0_END\n', 's5': B + 'BROKEN=0_END\n', 's6': 'no root\n',
     's7': B + 'known-good slot (fz_slot): b\n'}
 REASONS = {label: 'powered-off' for label in GOOD if label != 's6'} | {'s6': 'deadline'}
