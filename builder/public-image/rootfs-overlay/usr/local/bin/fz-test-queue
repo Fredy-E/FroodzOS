@@ -7,8 +7,15 @@
     sudo fz-test-queue --status                            show the saved results
 
 The known tests are a fixed table in this file: fan (read-only fz-fan status --json), bluetooth (adapter
-present in /sys/class/bluetooth, then a scan of at most 10 s with bluetoothctl; never pairs) and audio
-(sound card and mixer controls present, read-only; plays nothing and records nothing).  No command text,
+present in /sys/class/bluetooth, then a scan of at most 10 s with bluetoothctl; never pairs), audio
+(sound card and mixer controls present, read-only; plays nothing and records nothing) and speakers (plays
+a short quiet left or right sine tone through PipeWire in the live user's session, records about 1.5 s
+with the laptop's own microphone, and looks for each tone frequency in the recording: 1000 Hz left,
+1500 Hz right; digital amplitude at most 0.25 of full scale with a soft fade in and out; system volume
+is set to a fixed moderate level through wpctl only when wpctl works and is put back afterwards in every
+case; no amplifier or mixer control is touched and no driver is unloaded or rebound).  The recordings
+stay in a private temporary folder in memory (/dev/shm) and are always deleted; they are never saved and
+never logged.  A speaker that is swapped left/right cannot be detected by this method.  No command text,
 path or argument ever comes from the request.  An unknown or repeated id is refused before anything runs.
 
 Each item has its own time limit in ITEM_TABLE; on timeout the whole process group is killed.  Before an
@@ -21,13 +28,17 @@ run twice for the same request id.
 import argparse
 import glob
 import json
+import math
 import os
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
+import tempfile
 import time
+import wave
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "lib", "fz-diag")))
@@ -43,6 +54,24 @@ BLUETOOTH_ARGS = ("--timeout", str(BLUETOOTH_SCAN_S), "scan", "on")
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 DONE_STATUSES = ("PASS", "FAIL", "SKIP", "TIMEOUT", "HUNG")
 RUNNING = "running"
+SOUND_RATE = 48000
+SOUND_SILENCE_S = 1.5
+SOUND_TONE_S = 1.5
+SOUND_FADE_S = 0.02
+SOUND_AMPLITUDE = 0.20
+SOUND_TARGETS = (("left", 1000.0, 0), ("right", 1500.0, 1))
+SOUND_NEIGHBOUR_HZ = 120.0
+SOUND_MIN_TONE_DB = -75.0
+SOUND_MIN_CONTRAST_DB = 10.0
+SOUND_DB_FLOOR = -120.0
+SOUND_START_DELAY_S = 0.15
+SOUND_TAIL_S = 0.10
+SOUND_VOLUME = "0.40"
+SOUND_TMP_ROOT = "/dev/shm"
+SOUND_RECORD_ARGS = ("--rate=48000", "--channels=1", "--format=s16")
+SOUND_VOLUME_TARGET = "@DEFAULT_AUDIO_SINK@"
+SOUND_TITLES = {"left": "Left speaker", "right": "Right speaker"}
+SOUND_ITEM_TITLE = "Left and right speakers (tone recorded by the microphone)"
 
 
 def is_root():
@@ -255,10 +284,368 @@ def item_audio(timeout):
     return "PASS", "sound card %s and %d control(s) present (read-only)" % (card, len(lines))
 
 
+def sound_tool_command(session, tool, args):
+    return list(session.get("prefix", [])) + [tool] + list(args)
+
+
+def player_command(session, path):
+    tool = resolve_tool("pw-play", "FZ_TEST_QUEUE_PW_PLAY")
+    return sound_tool_command(session, tool, [path]) if tool else None
+
+
+def recorder_command(session, path):
+    tool = resolve_tool("pw-record", "FZ_TEST_QUEUE_PW_RECORD")
+    return sound_tool_command(session, tool, list(SOUND_RECORD_ARGS) + [path]) if tool else None
+
+
+def wpctl_command(session, args):
+    tool = resolve_tool("wpctl", "FZ_TEST_QUEUE_WPCTL")
+    return sound_tool_command(session, tool, args) if tool else None
+
+
+def sound_session():
+    """The live desktop user's PipeWire session, reached like fz-sound-setup does; ({}, why) when absent."""
+    try:
+        import pwd
+    except ImportError:
+        return {}, "no desktop user session on this system"
+    if not shutil.which("runuser"):
+        return {}, "runuser is not installed"
+    entry = None
+    try:
+        entry = pwd.getpwnam("live")
+    except KeyError:
+        for candidate in sorted(pwd.getpwall(), key=lambda value: value.pw_uid):
+            if 1000 <= candidate.pw_uid < 60000 and not candidate.pw_shell.endswith(("nologin", "false")):
+                entry = candidate
+                break
+    if entry is None:
+        return {}, "no desktop user session for the speakers test"
+    runtime = "/run/user/%d" % entry.pw_uid
+    if not os.path.isdir(runtime):
+        return {}, "no desktop user session (%s is missing)" % runtime
+    if not os.path.exists(os.path.join(runtime, "pipewire-0")):
+        return {}, "no PipeWire session for %s (%s/pipewire-0 is missing)" % (entry.pw_name, runtime)
+    return {"user": entry.pw_name, "uid": entry.pw_uid, "gid": entry.pw_gid,
+            "prefix": ["runuser", "-u", entry.pw_name, "--", "env", "XDG_RUNTIME_DIR=" + runtime]}, ""
+
+
+def generate_tone_wav(path, freq, channel, seconds=None, rate=None, amplitude=None, fade=None):
+    """Write a stereo 16-bit sine WAV with the tone on one channel only, faded in and out, amplitude capped at 0.25."""
+    seconds = SOUND_TONE_S if seconds is None else seconds
+    rate = SOUND_RATE if rate is None else rate
+    amplitude = SOUND_AMPLITUDE if amplitude is None else amplitude
+    fade = SOUND_FADE_S if fade is None else fade
+    total = max(0, int(round(seconds * rate)))
+    fade_n = max(1, min(total // 2, int(round(fade * rate))))
+    limit = int(math.floor(min(max(float(amplitude), 0.0), 0.25) * 32768.0))
+    frames = bytearray()
+    for index in range(total):
+        ramp = min(1.0, index / fade_n, (total - 1 - index) / fade_n) if total > 1 else 0.0
+        envelope = ramp * ramp * (3.0 - 2.0 * ramp)
+        value = int(round(math.sin(2.0 * math.pi * freq * index / rate) * envelope * limit))
+        if channel == 0:
+            left, right = value, 0
+        else:
+            left, right = 0, value
+        frames.extend(struct.pack("<hh", left, right))
+    with wave.open(path, "wb") as wav:
+        wav.setnchannels(2)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(bytes(frames))
+
+
+def read_wav_mono(path):
+    """Read a PCM WAV as mono floats in [-1, 1]; (samples, rate).  Raises OSError or ValueError."""
+    with wave.open(path, "rb") as wav:
+        channels = wav.getnchannels()
+        width = wav.getsampwidth()
+        rate = wav.getframerate()
+        raw = wav.readframes(wav.getnframes())
+    if rate <= 0 or channels <= 0:
+        raise ValueError("invalid WAV format")
+    if width == 1:
+        values = [(byte - 128) / 128.0 for byte in raw]
+    elif width == 2:
+        values = [value / 32768.0 for value in struct.unpack("<%dh" % (len(raw) // 2), raw)]
+    elif width == 4:
+        values = [value / 2147483648.0 for value in struct.unpack("<%di" % (len(raw) // 4), raw)]
+    else:
+        raise ValueError("unsupported WAV sample width")
+    if channels == 1:
+        return values, rate
+    return [sum(values[i:i + channels]) / channels for i in range(0, len(values) - channels + 1, channels)], rate
+
+
+def goertzel_db(samples, freq, rate):
+    """Level in dBFS at one frequency (Goertzel with a periodic Hann window), clamped at SOUND_DB_FLOOR."""
+    count = len(samples)
+    if count == 0 or rate <= 0 or freq <= 0 or freq >= rate / 2.0:
+        return SOUND_DB_FLOOR
+    coeff = 2.0 * math.cos(2.0 * math.pi * freq / rate)
+    previous = 0.0
+    before = 0.0
+    weight_sum = 0.0
+    for index, sample in enumerate(samples):
+        window = 0.5 - 0.5 * math.cos(2.0 * math.pi * index / count)
+        weight_sum += window
+        current = sample * window + coeff * previous - before
+        before, previous = previous, current
+    power = previous * previous + before * before - coeff * previous * before
+    if power <= 0.0 or weight_sum <= 0.0:
+        return SOUND_DB_FLOOR
+    amplitude = 2.0 * math.sqrt(power) / weight_sum
+    level = 20.0 * math.log10(max(amplitude, 1e-12))
+    return max(SOUND_DB_FLOOR, level)
+
+
+def tone_metrics(background, side, freq, rate):
+    """Compare one side's tone frequency with the background and with the neighbouring frequencies."""
+    tone_db = goertzel_db(side, freq, rate)
+    bg_db = goertzel_db(background, freq, rate)
+    low = goertzel_db(side, max(1.0, freq - SOUND_NEIGHBOUR_HZ), rate)
+    high = goertzel_db(side, freq + SOUND_NEIGHBOUR_HZ, rate)
+    neighbour_db = max(low, high)
+    reference_db = max(bg_db, neighbour_db)
+    contrast_db = 0.0 if tone_db <= SOUND_DB_FLOOR and reference_db <= SOUND_DB_FLOOR else tone_db - reference_db
+    heard = tone_db >= SOUND_MIN_TONE_DB and contrast_db >= SOUND_MIN_CONTRAST_DB
+    return {"tone_db": tone_db, "bg_db": bg_db, "neighbour_db": neighbour_db,
+            "contrast_db": contrast_db, "heard": heard}
+
+
+def side_levels_text(metrics):
+    return "left %.1f dBFS (%.1f dB contrast), right %.1f dBFS (%.1f dB contrast)" % (
+        metrics["left"]["tone_db"], metrics["left"]["contrast_db"],
+        metrics["right"]["tone_db"], metrics["right"]["contrast_db"])
+
+
+class _SoundTimeout(Exception):
+    pass
+
+
+def _remaining(deadline):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise _SoundTimeout()
+    return left
+
+
+def _sleep_for(seconds, deadline):
+    left = _remaining(deadline)
+    if seconds > left:
+        time.sleep(max(0.0, left))
+        raise _SoundTimeout()
+    if seconds > 0:
+        time.sleep(seconds)
+
+
+def _start_process(argv):
+    kwargs = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if os.name == "posix":
+        kwargs["start_new_session"] = True
+    return subprocess.Popen(list(argv), **kwargs)
+
+
+def _signal_group(proc, name):
+    """Signal the whole process group: runuser does not hand SIGINT on to the recorder it started."""
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, getattr(signal, name))
+        elif name == "SIGKILL":
+            proc.kill()
+        else:
+            proc.terminate()
+    except OSError:
+        pass
+
+
+def _stop_process(proc, wait=2.0):
+    """SIGINT first, so that the recorder finishes its file; then harder."""
+    if proc is None or proc.poll() is not None:
+        return
+    for name, limit in (("SIGINT", wait), ("SIGTERM", 1.0), ("SIGKILL", wait)):
+        _signal_group(proc, name)
+        try:
+            proc.wait(timeout=limit)
+            return
+        except (subprocess.TimeoutExpired, OSError):
+            continue
+
+
+class VolumeGuard:
+    """Save the PipeWire default sink volume, set a moderate fixed volume, and always put the old state back."""
+
+    def __init__(self, session, deadline):
+        self.session = session
+        self.deadline = deadline
+        self.saved_volume = None
+        self.saved_muted = False
+        self.restore_needed = False
+
+    def _call(self, args, timeout):
+        cmd = wpctl_command(self.session, args)
+        if not cmd:
+            return None
+        return run_command(cmd, timeout)
+
+    def apply(self):
+        cmd = wpctl_command(self.session, ["get-volume", SOUND_VOLUME_TARGET])
+        if not cmd:
+            return
+        timeout = min(_remaining(self.deadline), 5.0)
+        rc, out, timed_out = run_command(cmd, timeout)
+        if timed_out:
+            if time.monotonic() >= self.deadline:
+                raise _SoundTimeout()
+            return
+        if rc != 0:
+            return
+        match = re.search(r"Volume:\s*([0-9]+(?:\.[0-9]+)?)", out)
+        if not match:
+            return
+        self.saved_volume = match.group(1)
+        self.saved_muted = "[MUTED]" in out
+        self.restore_needed = True
+        self._call(["set-volume", SOUND_VOLUME_TARGET, SOUND_VOLUME], min(_remaining(self.deadline), 5.0))
+        self._call(["set-mute", SOUND_VOLUME_TARGET, "0"], min(_remaining(self.deadline), 5.0))
+
+    def restore(self):
+        if not self.restore_needed:
+            return
+        self._call(["set-volume", SOUND_VOLUME_TARGET, self.saved_volume], 3.0)
+        self._call(["set-mute", SOUND_VOLUME_TARGET, "1" if self.saved_muted else "0"], 3.0)
+        self.restore_needed = False
+
+
+def make_sound_tmp(session):
+    """A private temporary folder in memory (under /dev/shm on the laptop) for the tones and recordings."""
+    parent = SOUND_TMP_ROOT if os.path.isdir(SOUND_TMP_ROOT) else tempfile.gettempdir()
+    path = tempfile.mkdtemp(prefix="fz-speakers-", dir=parent)
+    os.chmod(path, 0o700)
+    uid, gid = session.get("uid"), session.get("gid")
+    if uid is not None and gid is not None and hasattr(os, "chown"):
+        try:
+            os.chown(path, int(uid), int(gid))
+        except OSError:
+            pass
+    return path
+
+
+def _record_clip(session, path, play_path, deadline):
+    """Record one clip with pw-record; play_path is None for the background or a tone WAV to play at the same time."""
+    cmd = recorder_command(session, path)
+    if not cmd:
+        return "pw-record is not installed"
+    try:
+        recorder = _start_process(cmd)
+    except OSError as exc:
+        return "recorder could not start (%s)" % exc
+    player_error = ""
+    try:
+        if play_path is None:
+            _sleep_for(SOUND_SILENCE_S, deadline)
+        else:
+            _sleep_for(SOUND_START_DELAY_S, deadline)
+            player = player_command(session, play_path)
+            if not player:
+                player_error = "pw-play is not installed"
+            else:
+                rc, _out, timed_out = run_command(player, _remaining(deadline))
+                if timed_out:
+                    raise _SoundTimeout()
+                if rc != 0:
+                    player_error = "player exited %s" % rc
+            _sleep_for(SOUND_TAIL_S, deadline)
+    finally:
+        _stop_process(recorder)
+    return player_error
+
+
+def empty_sound_metrics():
+    side = {"tone_db": SOUND_DB_FLOOR, "contrast_db": 0.0, "heard": False}
+    return {"left": dict(side), "right": dict(side)}
+
+
+def item_speakers(timeout):
+    if not resolve_tool("pw-play", "FZ_TEST_QUEUE_PW_PLAY"):
+        return "SKIP", "pw-play is not installed"
+    if not resolve_tool("pw-record", "FZ_TEST_QUEUE_PW_RECORD"):
+        return "SKIP", "pw-record is not installed"
+    session, why = sound_session()
+    if not session:
+        return "SKIP", why or "no desktop user session"
+    deadline = time.monotonic() + max(0.1, float(timeout))
+    guard = VolumeGuard(session, deadline)
+    tmp = ""
+    try:
+        tmp = make_sound_tmp(session)
+        guard.apply()
+        bg_path = os.path.join(tmp, "background.wav")
+        _record_clip(session, bg_path, None, deadline)
+        side_paths = {}
+        errors = {}
+        for name, freq, channel in SOUND_TARGETS:
+            tone_path = os.path.join(tmp, "tone_%s.wav" % name)
+            generate_tone_wav(tone_path, freq, channel)
+            try:
+                os.chmod(tone_path, 0o644)
+            except OSError:
+                pass
+            side_path = os.path.join(tmp, "%s.wav" % name)
+            errors[name] = _record_clip(session, side_path, tone_path, deadline)
+            side_paths[name] = side_path
+        nothing = "microphone recorded nothing; " + side_levels_text(empty_sound_metrics())
+        try:
+            bg_samples, _bg_rate = read_wav_mono(bg_path)
+        except (OSError, ValueError, wave.Error, EOFError):
+            return "FAIL", nothing
+        if not bg_samples:
+            return "FAIL", nothing
+        any_energy = any(value != 0.0 for value in bg_samples)
+        sides = {}
+        for name, _freq, _channel in SOUND_TARGETS:
+            try:
+                samples, rate = read_wav_mono(side_paths[name])
+            except (OSError, ValueError, wave.Error, EOFError):
+                return "FAIL", nothing
+            if not samples:
+                return "FAIL", nothing
+            sides[name] = (samples, rate)
+            if any(value != 0.0 for value in samples):
+                any_energy = True
+        if not any_energy:
+            return "FAIL", nothing
+        metrics = {}
+        for name, freq, _channel in SOUND_TARGETS:
+            samples, rate = sides[name]
+            metrics[name] = tone_metrics(bg_samples, samples, freq, rate)
+            if errors.get(name):
+                metrics[name]["heard"] = False
+        missing = [name for name, _f, _c in SOUND_TARGETS if not metrics[name]["heard"]]
+        levels = side_levels_text(metrics)
+        if not missing:
+            return "PASS", "both speakers heard: " + levels
+        reason = "%s not heard: %s" % (" and ".join(missing), levels)
+        error_bits = ["%s %s" % (name, errors[name]) for name, _f, _c in SOUND_TARGETS if errors.get(name)]
+        if error_bits:
+            reason += "; " + "; ".join(error_bits)
+        return "FAIL", reason
+    except _SoundTimeout:
+        return "TIMEOUT", "timed out after %g s" % timeout
+    except Exception as exc:  # noqa: BLE001 - one broken item must not hide the cleanup below
+        return "FAIL", "speakers item error: %s" % exc
+    finally:
+        guard.restore()
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 ITEM_TABLE = {
     "fan": {"title": "Fan status (fz-fan status --json)", "timeout": 15.0, "run": item_fan},
     "bluetooth": {"title": "Bluetooth adapter and bounded scan", "timeout": 20.0, "run": item_bluetooth},
     "audio": {"title": "Sound card and controls (read-only)", "timeout": 10.0, "run": item_audio},
+    "speakers": {"title": SOUND_ITEM_TITLE, "timeout": 50.0, "run": item_speakers},
 }
 
 
@@ -361,7 +748,12 @@ def show_status():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Run a few small extra tests in a row and save each result.")
+    parser = argparse.ArgumentParser(
+        description="Run a few small extra tests in a row and save each result.",
+        epilog="speakers plays a quiet left or right tone through PipeWire and records it with the laptop's "
+               "microphone. The recordings stay in a private temporary folder in memory and are always deleted; "
+               "they are never saved and never logged. A speaker that is swapped left/right cannot be detected "
+               "by this method.")
     parser.add_argument("--list", action="store_true", help="show the known test ids")
     parser.add_argument("--items", metavar="a,b,c", help="run these known test ids in this order")
     parser.add_argument("--request-id", default="", help="request id that keys the saved results")

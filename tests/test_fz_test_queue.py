@@ -5,11 +5,15 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import math
 import os
+import random
+import struct
 import sys
 import tempfile
 import time
 import unittest
+import wave
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -50,7 +54,9 @@ class QueueTest(unittest.TestCase):
 
     def clear_env(self):
         for name in ("FZ_TEST_QUEUE_FAN_TOOL", "FZ_TEST_QUEUE_BLUETOOTHCTL", "FZ_TEST_QUEUE_AMIXER",
-                     "FZ_TEST_QUEUE_BLUETOOTH", "FZ_TEST_QUEUE_ASOUND"):
+                     "FZ_TEST_QUEUE_BLUETOOTH", "FZ_TEST_QUEUE_ASOUND",
+                     "FZ_TEST_QUEUE_PW_PLAY", "FZ_TEST_QUEUE_PW_RECORD", "FZ_TEST_QUEUE_WPCTL",
+                     "FZ_FAKE_AUDIO_DIR", "FZ_FAKE_PLAYER_MODE", "FZ_FAKE_WPCTL_STATE"):
             os.environ.pop(name, None)
 
     def fake_script(self, name, body):
@@ -80,11 +86,140 @@ class QueueTest(unittest.TestCase):
                                              "print(\"numid=2,iface=MIXER,name='Speaker'\")\n")
 
 
+def write_mono_wav(path, samples, rate=48000):
+    frames = b"".join(struct.pack("<h", int(round(max(-1.0, min(1.0, value)) * 32767)))
+                      for value in samples)
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(frames)
+
+
+class ToneDetection(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="fz-tone-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def tone(self, freq, channel=0, seconds=0.5, rate=8000, amplitude=None):
+        path = self.root / "tone.wav"
+        MOD.generate_tone_wav(str(path), freq, channel, seconds=seconds, rate=rate, amplitude=amplitude)
+        return MOD.read_wav_mono(str(path))[0]
+
+    def test_tone_present_is_heard_and_clearly_above_background_and_neighbour(self):
+        rate = 8000
+        background = [0.0] * 4000
+        side = self.tone(1000, 0, rate=rate)
+        metrics = MOD.tone_metrics(background, side, 1000, rate)
+        self.assertTrue(metrics["heard"])
+        self.assertGreater(metrics["tone_db"], -75.0)
+        self.assertGreater(metrics["contrast_db"], 20.0)
+        self.assertGreater(metrics["tone_db"] - metrics["bg_db"], 20.0)
+        self.assertGreater(metrics["tone_db"] - metrics["neighbour_db"], 20.0)
+
+    def test_tone_absent_is_not_heard(self):
+        rate = 8000
+        background = [0.0] * 4000
+        side = [0.0] * 4000
+        self.assertFalse(MOD.tone_metrics(background, side, 1000, rate)["heard"])
+
+    def test_tone_buried_in_noise_is_not_heard(self):
+        rate = 8000
+        count = 4000
+        rng = random.Random(7)
+        side = [rng.uniform(-0.25, 0.25) + 0.001 * math.sin(2.0 * math.pi * 1000 * i / rate)
+                for i in range(count)]
+        metrics = MOD.tone_metrics([0.0] * count, side, 1000, rate)
+        self.assertFalse(metrics["heard"])
+
+    def test_wrong_frequency_is_not_heard_at_the_other_side_frequency(self):
+        rate = 8000
+        background = [0.0] * 4000
+        side = self.tone(1500, 1, rate=rate)
+        self.assertFalse(MOD.tone_metrics(background, side, 1000, rate)["heard"])
+        self.assertTrue(MOD.tone_metrics(background, side, 1500, rate)["heard"])
+
+    def test_digital_silence_is_not_heard(self):
+        rate = 8000
+        metrics = MOD.tone_metrics([0.0] * 4000, [0.0] * 4000, 1000, rate)
+        self.assertFalse(metrics["heard"])
+        self.assertLessEqual(metrics["tone_db"], MOD.SOUND_DB_FLOOR)
+        self.assertEqual(metrics["contrast_db"], 0.0)
+
+    def test_digital_amplitude_is_bounded_and_faded(self):
+        rate = 8000
+        path = self.root / "faded.wav"
+        MOD.generate_tone_wav(str(path), 1000, 0, seconds=0.2, rate=rate, amplitude=0.5)
+        with wave.open(str(path), "rb") as wav:
+            self.assertEqual((wav.getnchannels(), wav.getsampwidth(), wav.getframerate()), (2, 2, rate))
+            raw = wav.readframes(wav.getnframes())
+        values = struct.unpack("<%dh" % (len(raw) // 2), raw)
+        left = values[0::2]
+        right = values[1::2]
+        self.assertEqual(set(right), {0})
+        self.assertLessEqual(max(abs(value) for value in left), int(0.25 * 32768))
+        self.assertEqual(left[0], 0)
+        self.assertEqual(left[-1], 0)
+        self.assertLess(abs(left[0]), abs(max(left, key=abs)))
+
+
+class SoundCommands(unittest.TestCase):
+    def test_fixed_argument_lists_use_the_session_and_never_shell(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            play, record, wpctl = root / "pw-play", root / "pw-record", root / "wpctl"
+            for path in (play, record, wpctl):
+                path.write_text("#!/bin/sh\n", encoding="utf-8")
+            session = {"prefix": ["runuser", "-u", "live", "--", "env", "XDG_RUNTIME_DIR=/run/user/1000"]}
+            env = {"FZ_TEST_QUEUE_PW_PLAY": str(play), "FZ_TEST_QUEUE_PW_RECORD": str(record),
+                   "FZ_TEST_QUEUE_WPCTL": str(wpctl)}
+            with mock.patch.dict(os.environ, env):
+                self.assertEqual(MOD.player_command(session, "/tmp/tone.wav"),
+                                 session["prefix"] + [str(play), "/tmp/tone.wav"])
+                self.assertEqual(MOD.recorder_command(session, "/tmp/rec.wav"),
+                                 session["prefix"] + [str(record), "--rate=48000", "--channels=1",
+                                                      "--format=s16", "/tmp/rec.wav"])
+                self.assertEqual(MOD.wpctl_command(session, ["get-volume", "@DEFAULT_AUDIO_SINK@"]),
+                                 session["prefix"] + [str(wpctl), "get-volume", "@DEFAULT_AUDIO_SINK@"])
+            with mock.patch.dict(os.environ, {"FZ_TEST_QUEUE_PW_PLAY": str(root / "missing"),
+                                              "FZ_TEST_QUEUE_PW_RECORD": str(root / "missing"),
+                                              "FZ_TEST_QUEUE_WPCTL": str(root / "missing")}):
+                self.assertIsNone(MOD.player_command(session, "/tmp/tone.wav"))
+                self.assertIsNone(MOD.recorder_command(session, "/tmp/rec.wav"))
+                self.assertIsNone(MOD.wpctl_command(session, ["get-volume", "@DEFAULT_AUDIO_SINK@"]))
+
+    def test_speakers_limit_is_at_most_60_s_and_wiring_names_it_everywhere(self):
+        self.assertLessEqual(MOD.ITEM_TABLE["speakers"]["timeout"], 60.0)
+        self.assertGreater(MOD.ITEM_TABLE["speakers"]["timeout"], 0)
+        autorun = (BIN / "fz-04-autorun").read_text(encoding="utf-8")
+        all_tool = (BIN / "fz-04-all").read_text(encoding="utf-8")
+        help_text = (BIN / "fz-help").read_text(encoding="utf-8")
+        docs = (ROOT / "docs/DIAGNOSTICS-0.4.md").read_text(encoding="utf-8")
+        self.assertIn('KNOWN_EXTRA = ("fan", "bluetooth", "audio", "speakers")', autorun)
+        self.assertIn('EXTRA_TEST_IDS = ("fan", "bluetooth", "audio", "speakers")', all_tool)
+        self.assertIn('"speakers": "Left and right speakers', all_tool)
+        self.assertIn("speakers", help_text)
+        self.assertIn("swapped left/right cannot be detected", docs)
+        self.assertIn("never saved and never logged", docs)
+        loader = importlib.machinery.SourceFileLoader("fz_04_all_speakers_check", str(BIN / "fz-04-all"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        all_mod = importlib.util.module_from_spec(spec)
+        sys.modules[loader.name] = all_mod
+        self.addCleanup(sys.modules.pop, loader.name, None)
+        loader.exec_module(all_mod)
+        limits = {item: info["timeout"] for item, info in MOD.ITEM_TABLE.items()}
+        self.assertEqual(all_mod.EXTRA_TEST_LIMITS, limits)
+        self.assertGreater(all_mod.extra_queue_timeout(list(MOD.ITEM_TABLE)), sum(limits.values()))
+        for item in MOD.ITEM_TABLE:
+            self.assertGreater(all_mod.extra_queue_timeout([item]), MOD.ITEM_TABLE[item]["timeout"])
+
+
 class Listing(QueueTest):
-    def test_list_shows_the_three_known_ids(self):
+    def test_list_shows_the_known_ids(self):
         rc, out, _ = self.main(["--list"])
         self.assertEqual(rc, 0)
-        self.assertEqual(out.split(), ["fan", "bluetooth", "audio"])
+        self.assertEqual(out.split(), ["fan", "bluetooth", "audio", "speakers"])
 
     def test_unknown_and_repeated_ids_are_refused_before_anything_runs(self):
         never = mock.Mock(side_effect=AssertionError("must not run"))
@@ -300,6 +435,205 @@ class Audio(QueueTest):
             rc, _, _ = self.main(["--items", "audio", "--request-id", "r3"])
         self.assertEqual(rc, 0)
         self.assertEqual(self.rows()["audio"]["status"], "SKIP")
+
+
+class Speakers(QueueTest):
+    def setUp(self):
+        super().setUp()
+        self.shm = self.root / "shm"
+        self.shm.mkdir()
+        self.fixtures = self.root / "fixtures"
+        self.fixtures.mkdir()
+        self.wpctl_state = self.root / "wpctl-state.json"
+        self.recorder = self.root / "fake_recorder.py"
+        self.recorder.write_text(
+            "import os, shutil, sys, time\n"
+            "src = os.path.join(os.environ['FZ_FAKE_AUDIO_DIR'], os.path.basename(sys.argv[-1]))\n"
+            "if not os.path.isfile(src):\n"
+            "    sys.exit(4)\n"
+            "shutil.copyfile(src, sys.argv[-1])\n"
+            "time.sleep(30)\n", encoding="utf-8")
+        self.player = self.root / "fake_player.py"
+        self.player.write_text(
+            "import os, sys, time\n"
+            "mode = os.environ.get('FZ_FAKE_PLAYER_MODE', 'ok')\n"
+            "if mode == 'hang':\n"
+            "    time.sleep(30)\n"
+            "elif mode == 'fail':\n"
+            "    sys.exit(3)\n", encoding="utf-8")
+        self.wpctl = self.root / "fake_wpctl.py"
+        self.wpctl.write_text(
+            "import json, os, sys\n"
+            "path = os.environ['FZ_FAKE_WPCTL_STATE']\n"
+            "state = json.loads(open(path, encoding='utf-8').read())\n"
+            "args = sys.argv[1:]\n"
+            "state.setdefault('calls', []).append(args)\n"
+            "if args[:1] == ['get-volume']:\n"
+            "    print('Volume: %s%s' % (state['volume'], ' [MUTED]' if state.get('muted') else ''))\n"
+            "elif args[:1] == ['set-volume']:\n"
+            "    state['volume'] = args[2]\n"
+            "elif args[:1] == ['set-mute']:\n"
+            "    state['muted'] = args[2] == '1'\n"
+            "open(path, 'w', encoding='utf-8').write(json.dumps(state))\n", encoding="utf-8")
+        self.set_volume("0.650000", False)
+        env = {"FZ_TEST_QUEUE_PW_PLAY": str(self.player), "FZ_TEST_QUEUE_PW_RECORD": str(self.recorder),
+               "FZ_TEST_QUEUE_WPCTL": str(self.wpctl), "FZ_FAKE_AUDIO_DIR": str(self.fixtures),
+               "FZ_FAKE_WPCTL_STATE": str(self.wpctl_state)}
+        env_patch = mock.patch.dict(os.environ, env)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        self.session = {"user": "live", "uid": None, "gid": None, "prefix": []}
+        for patcher in (
+            mock.patch.object(MOD, "SOUND_TMP_ROOT", str(self.shm)),
+            mock.patch.object(MOD, "SOUND_SILENCE_S", 0.2),
+            mock.patch.object(MOD, "SOUND_TONE_S", 0.25),
+            mock.patch.object(MOD, "SOUND_START_DELAY_S", 0.2),
+            mock.patch.object(MOD, "SOUND_TAIL_S", 0.0),
+            mock.patch.object(MOD, "sound_session", lambda: (self.session, "")),
+            mock.patch.object(MOD, "recorder_command",
+                              lambda session, path: [sys.executable, str(self.recorder), path]),
+            mock.patch.object(MOD, "player_command",
+                              lambda session, path: [sys.executable, str(self.player), path]),
+            mock.patch.object(MOD, "wpctl_command",
+                              lambda session, args: [sys.executable, str(self.wpctl)] + list(args)),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def set_volume(self, volume, muted):
+        self.wpctl_state.write_text(json.dumps({"volume": volume, "muted": muted, "calls": []}), encoding="utf-8")
+
+    def volume_state(self):
+        return json.loads(self.wpctl_state.read_text(encoding="utf-8"))
+
+    def zero_fixture(self, name, seconds=0.25, rate=48000):
+        write_mono_wav(self.fixtures / name, [0.0] * int(seconds * rate), rate)
+
+    def tone_fixture(self, name, freq, channel, seconds=0.25, rate=48000, amplitude=None):
+        MOD.generate_tone_wav(str(self.fixtures / name), freq, channel, seconds=seconds, rate=rate,
+                              amplitude=amplitude)
+
+    def standard_fixtures(self, left=True, right=True):
+        self.zero_fixture("background.wav")
+        if left:
+            self.tone_fixture("left.wav", 1000.0, 0)
+        else:
+            self.zero_fixture("left.wav")
+        if right:
+            self.tone_fixture("right.wav", 1500.0, 1)
+        else:
+            self.zero_fixture("right.wav")
+
+    def test_both_tones_pass_and_the_recording_folder_is_removed(self):
+        self.standard_fixtures()
+        rc, out, _ = self.main(["--items", "speakers", "--request-id", "rid"])
+        self.assertEqual(rc, 0, out)
+        row = self.rows()["speakers"]
+        self.assertEqual(row["status"], "PASS")
+        self.assertIn("both speakers heard", row["reason"])
+        self.assertRegex(row["reason"], r"left -?\d+\.\d dBFS")
+        self.assertRegex(row["reason"], r"right -?\d+\.\d dBFS")
+        self.assertEqual(list(self.shm.iterdir()), [])
+        self.assertEqual(list(self.persist.rglob("*.wav")), [])
+        state = self.volume_state()
+        self.assertEqual((state["volume"], state["muted"]), ("0.650000", False))
+        set_calls = [call for call in state["calls"] if call[:2] == ["set-volume", "@DEFAULT_AUDIO_SINK@"]]
+        self.assertEqual([call[2] for call in set_calls], ["0.40", "0.650000"])
+
+    def test_left_found_but_right_missing_fails_and_names_right(self):
+        self.standard_fixtures(right=False)
+        rc, _, _ = self.main(["--items", "speakers", "--request-id", "rid"])
+        self.assertEqual(rc, 1)
+        row = self.rows()["speakers"]
+        self.assertEqual(row["status"], "FAIL")
+        self.assertIn("right not heard", row["reason"])
+        self.assertRegex(row["reason"], r"left -?\d+\.\d dBFS")
+        self.assertRegex(row["reason"], r"right -?\d+\.\d dBFS")
+        self.assertEqual(list(self.shm.iterdir()), [])
+
+    def test_digital_silence_fails_microphone_recorded_nothing(self):
+        self.zero_fixture("background.wav")
+        self.zero_fixture("left.wav")
+        self.zero_fixture("right.wav")
+        rc, _, _ = self.main(["--items", "speakers", "--request-id", "rid"])
+        self.assertEqual(rc, 1)
+        row = self.rows()["speakers"]
+        self.assertEqual(row["status"], "FAIL")
+        self.assertIn("microphone recorded nothing", row["reason"])
+        self.assertRegex(row["reason"], r"left -?\d+\.\d dBFS")
+        self.assertRegex(row["reason"], r"right -?\d+\.\d dBFS")
+        self.assertEqual(list(self.shm.iterdir()), [])
+
+    def test_a_missing_recording_fails_microphone_recorded_nothing(self):
+        self.standard_fixtures()
+        (self.fixtures / "background.wav").unlink()
+        rc, _, _ = self.main(["--items", "speakers", "--request-id", "rid"])
+        self.assertEqual(rc, 1)
+        row = self.rows()["speakers"]
+        self.assertEqual(row["status"], "FAIL")
+        self.assertIn("microphone recorded nothing", row["reason"])
+        self.assertEqual(list(self.shm.iterdir()), [])
+
+    def test_missing_tools_or_no_user_session_skip_with_the_reason(self):
+        with mock.patch.dict(os.environ, {"FZ_TEST_QUEUE_PW_PLAY": str(self.root / "missing")}):
+            rc, _, _ = self.main(["--items", "speakers", "--request-id", "rid-tool"])
+        self.assertEqual(rc, 0)
+        row = self.rows()["speakers"]
+        self.assertEqual(row["status"], "SKIP")
+        self.assertIn("pw-play is not installed", row["reason"])
+        self.assertEqual(list(self.shm.iterdir()), [])
+        with mock.patch.object(MOD, "sound_session", lambda: ({}, "no desktop user session for the speakers test")):
+            rc, _, _ = self.main(["--items", "speakers", "--request-id", "rid-session"])
+        self.assertEqual(rc, 0)
+        row = self.rows()["speakers"]
+        self.assertEqual(row["status"], "SKIP")
+        self.assertIn("no desktop user session", row["reason"])
+        self.assertEqual(list(self.shm.iterdir()), [])
+
+    def test_volume_is_put_back_after_failure(self):
+        self.standard_fixtures()
+        self.set_volume("0.650000", True)
+        with mock.patch.dict(os.environ, {"FZ_FAKE_PLAYER_MODE": "fail"}):
+            rc, _, _ = self.main(["--items", "speakers", "--request-id", "rid-fail"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.rows()["speakers"]["status"], "FAIL")
+        state = self.volume_state()
+        self.assertEqual((state["volume"], state["muted"]), ("0.650000", True))
+        set_calls = [call for call in state["calls"] if call[:2] == ["set-volume", "@DEFAULT_AUDIO_SINK@"]]
+        self.assertEqual([call[2] for call in set_calls], ["0.40", "0.650000"])
+        self.assertIn(["set-mute", "@DEFAULT_AUDIO_SINK@", "0"], state["calls"])
+        self.assertIn(["set-mute", "@DEFAULT_AUDIO_SINK@", "1"], state["calls"])
+        self.assertEqual(list(self.shm.iterdir()), [])
+
+    def test_volume_is_put_back_after_timeout(self):
+        self.standard_fixtures()
+        self.set_volume("0.350000", False)
+        old = MOD.ITEM_TABLE["speakers"]
+        with mock.patch.dict(os.environ, {"FZ_FAKE_PLAYER_MODE": "hang"}), \
+                mock.patch.dict(MOD.ITEM_TABLE, {"speakers": dict(old, timeout=0.25)}):
+            started = time.monotonic()
+            rc, _, _ = self.main(["--items", "speakers", "--request-id", "rid-timeout"])
+            elapsed = time.monotonic() - started
+        self.assertEqual(rc, 1)
+        row = self.rows()["speakers"]
+        self.assertEqual(row["status"], "TIMEOUT")
+        self.assertIn("timed out", row["reason"])
+        self.assertLess(elapsed, 8.0)
+        state = self.volume_state()
+        self.assertEqual((state["volume"], state["muted"]), ("0.350000", False))
+        set_calls = [call for call in state["calls"] if call[:2] == ["set-volume", "@DEFAULT_AUDIO_SINK@"]]
+        self.assertEqual([call[2] for call in set_calls], ["0.40", "0.350000"])
+        self.assertEqual(list(self.shm.iterdir()), [])
+
+    def test_help_says_the_recording_is_deleted_and_swapped_sides_cannot_be_detected(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            with self.assertRaises(SystemExit) as caught:
+                MOD.main(["--help"])
+        self.assertEqual(caught.exception.code, 0)
+        text = out.getvalue()
+        self.assertIn("never saved and never logged", text)
+        self.assertIn("swapped left/right cannot be detected", text)
 
 
 class Status(QueueTest):
