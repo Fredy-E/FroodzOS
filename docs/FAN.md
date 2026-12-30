@@ -2,8 +2,8 @@
 
 `fz-fan` is a standard-library Python tool for exactly one laptop: the Lenovo
 IdeaPad Slim 3 15Q8X10 (model 83N3, EC firmware 1.24.0). Fan reading has worked
-on the laptop (1,758 RPM at 35 C); setting it has only been tested against a
-simulated controller. **Not yet run on the laptop** for control.
+on the laptop (1,758 RPM at 35 C), and so has one bounded test that sets it.
+The helper, which controls it all the time, is **not yet run on the laptop**.
 
 ## Commands
 
@@ -124,39 +124,14 @@ verified on real hardware, and never goes above 160.
 
 ## Comparison under load
 
-**Not yet run on the laptop.** `sudo fz-05-load --fan-compare` measures whether the
-helper keeps the CPU cooler than the firmware's own fan control under the same
-all-core load. It keeps the usual charger, thermal and desktop checks. Phase A runs
-the existing `fz-powercheck --load` load with the firmware in control. A cool-down
-without load then waits until the hottest CPU zone is at or below 55 C, for at most
-6 minutes. Phase B runs the same load for the same time while `fz-fan-helper` runs
-as a child. `--minutes` is the time of each phase (2 to 15, default 6) and the abort
-temperature stays 95 C.
-
-Every 5 s a sampler records the hottest CPU zone temperature, fan RPM read-only
-through `fz-fan status --json` (unknown RPM is recorded as null and never stops the
-test), and the highest current `scaling_max_freq` as a fraction of
-`cpuinfo_max_freq`. Each phase reports the highest temperature, the mean of the
-last 60 s, the highest RPM, the mean RPM of the last 60 s, and the lowest and mean
-cap fraction. The result check is `fan-compare`: PASS only means both phases ran
-the full time below the abort temperature and fan control was returned; it does not
-say which side was cooler. The detail line gives both sides' numbers and the
-difference, and the report's `extra.fan_compare` holds both summaries and every
-sample.
-
-The helper is started only by running `sbin/fz-fan-helper` unchanged. It is always
-ended with SIGTERM and up to 20 s of grace, and `fz-fan release` is run once
-whenever it was started: after a normal end, an error, an abort, a SIGTERM/SIGINT
-to `fz-05-load`, or an early helper death. A helper that refuses or dies early
-stops phase B and makes the result FAIL; a failed release prints a loud alarm and
-is FAIL. The helper is never killed with SIGKILL before the 20 s grace is over, and
-a SIGKILL is always followed by the release. `fz-04-all --gate05 --fan-compare` and
-the One-Shot switch `-FanCompare` (which needs `-Gate05`) request the same mode.
+**Not yet run on the laptop.** `sudo fz-05-load --fan-compare --minutes 6` (each phase 2 to 15 minutes, stop at 95 C) runs the same
+all-core load twice: first with the firmware's fan control, then, after cooling down to 55 C or 6 minutes, with `fz-fan-helper` as a child.
+Every 5 s it records the hottest CPU zone, the fan RPM and the CPU speed cap. The check `fan-compare` is PASS when both phases ran in full
+and the firmware has control again; it does not say which side was cooler, the numbers beside it do. The helper always ends with SIGTERM and
+20 s of grace, and `fz-fan release` follows in every case. From Windows: One-Shot switches `-Gate05 -FanCompare`.
 
 ## Not yet proven on the laptop
 
-The helper, its curve, watchdog and fail-safes are unit-tested only against a
-simulated controller. Real control may differ: the EC may ignore some PWM
-values, spin up slowly, report RPM late, or react badly to a quick give-back.
-The first laptop check should be `fz-fan status`, then `fz-fan test --yes`
-with supervision while watching temperature and RPM.
+The bounded test passed on the laptop on 2026-12-30: 1,782 RPM rose to 2,802 RPM at PWM 128, then the firmware took over again. The helper,
+its curve, its watchdog and its fail-safes are unit-tested only against a simulated controller. The controller may ignore some PWM values,
+spin up slowly or report RPM late.
