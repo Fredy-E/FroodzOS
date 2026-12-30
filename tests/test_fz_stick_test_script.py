@@ -176,7 +176,7 @@ class Safety(unittest.TestCase):
         self.assertLess(SCRIPT.index("if ($Full)"), SCRIPT.index("if ($Gate05 -and -not"))
 
     def test_extra_is_a_validated_string_array_written_only_when_used(self):
-        self.assertIn("[ValidateSet('fan', 'bluetooth', 'audio', 'speakers')]", SCRIPT)
+        self.assertIn("[ValidateSet('fan', 'fantest', 'bluetooth', 'audio', 'speakers')]", SCRIPT)
         self.assertIn("[string[]]$Extra", SCRIPT)
         run = SCRIPT[SCRIPT.index("function Invoke-Run"):SCRIPT.index("if (-not (Test-Admin))")]
         self.assertIn("if ($Extra) {", run)
@@ -184,6 +184,7 @@ class Safety(unittest.TestCase):
         self.assertLess(run.index("if ($Extra) {"), run.index("$json = ($request | ConvertTo-Json"))
         self.assertIn("-Extra", SCRIPT[SCRIPT.index(".DESCRIPTION"):SCRIPT.index("#>")])
         self.assertIn("audio and speakers", SCRIPT[SCRIPT.index(".DESCRIPTION"):SCRIPT.index("#>")])
+        self.assertIn("fan, fantest, bluetooth", SCRIPT[SCRIPT.index(".DESCRIPTION"):SCRIPT.index("#>")])
 
     @unittest.skipUnless(shutil.which("powershell"), "needs Windows PowerShell")
     def test_extra_is_written_as_a_json_array_in_windows_powershell(self):

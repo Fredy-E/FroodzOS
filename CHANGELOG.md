@@ -9,6 +9,9 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- Fan, step H3 (nothing here has set the fan on the laptop yet): new extra test `fantest` runs the bounded 20-second fan test and checks
+  that control went back to the firmware; new `fz-fan-helper` raises the fan speed in steps from 58 C, reports with `--status` and gives
+  control back on stop, error, unreadable sensors or a stopped fan. Its service is not enabled. See [docs/FAN.md](docs/FAN.md).
 - New extra test `speakers` (`fz-test-queue`, `fz-stick-test.ps1 -Extra speakers`): plays a short quiet tone on the left and then on the
   right speaker, records it with the laptop's own microphone and looks for each tone, so nobody has to listen. The recording stays in
   memory and is always deleted. It cannot tell whether left and right are swapped. Tested with fake tools; not yet run on the laptop.

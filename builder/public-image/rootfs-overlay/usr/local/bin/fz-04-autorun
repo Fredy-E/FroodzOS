@@ -16,11 +16,11 @@ power off, restart into Windows (through the stick's menu), or stay on.
 The request is a small JSON file:
     {"version": 1, "id": "20261207T100000Z", "created_epoch": 1796637600, "load": false, "recovery": false,
      "gate05": false, "android": false, "minutes": 10, "then": "windows", "rearm": true,
-     "extra": ["fan", "bluetooth"]}
+     "extra": ["fan", "fantest", "bluetooth"]}
 
-"extra" (optional, default []) is a list of at most 8 known extra test ids (fan, bluetooth, audio,
-speakers) that fz-04-all runs in order after the second half through fz-test-queue.  Anything else is
-refused.
+"extra" (optional, default []) is a list of at most 8 known extra test ids (fan, fantest, bluetooth,
+audio, speakers) that fz-04-all runs in order after the second half through fz-test-queue.  Anything
+else is refused.
 
 "rearm" (optional, default false) lets fz-04-all set the firmware's one-time start once more before its restart in the
 middle of the test (--rearm-bootnext); the tool on Windows sets it because its one-time start is used up by the first
@@ -56,7 +56,7 @@ THEN_CHOICES = ("poweroff", "windows", "stay")
 ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 MIN_MINUTES, MAX_MINUTES = 1.0, 60.0
 GATE05_DEFAULT_MINUTES, DEFAULT_MINUTES = 45.0, 10.0
-KNOWN_EXTRA = ("fan", "bluetooth", "audio", "speakers")
+KNOWN_EXTRA = ("fan", "fantest", "bluetooth", "audio", "speakers")
 MAX_EXTRA = 8
 
 

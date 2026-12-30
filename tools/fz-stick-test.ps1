@@ -26,11 +26,12 @@
                -Full is all of them in one word: -Load -Gate05 -Android -Recovery.
                -NewKernel is kept for old sticks (fz_selftest_next); on a new stick it is the normal self-test.
                -PreviousKernel selects fz_selftest_prev; both together are refused.
-               -Extra runs small extra tests after boot 2 in the order given: fan (read-only fan status), bluetooth
-               (adapter present and a scan of at most 10 s, no pairing), audio (sound card and mixer controls,
-               read-only; plays and records nothing) or speakers (plays a quiet left/right tone and records it with
-               the microphone; the recording stays in memory and is always deleted). Values are fan, bluetooth,
-               audio and speakers; each may be used once, and the request carries the field only when -Extra is used.
+               -Extra runs small extra tests after boot 2 in the order given: fan (read-only fan status), fantest
+               (bounded 20 s fan test at PWM 128 that returns control to the firmware), bluetooth (adapter present
+               and a scan of at most 10 s, no pairing), audio (sound card and mixer controls, read-only; plays and
+               records nothing) or speakers (plays a quiet left/right tone and records it with the microphone; the
+               recording stays in memory and is always deleted). Values are fan, fantest, bluetooth, audio and speakers;
+               each may be used once, and the request carries the field only when -Extra is used.
                Before anything is armed the stick must be complete (free space, charger, every file the requested
                parts need); the marker file that lets the stick keep logs is put back when it is missing. After
                arming, the request, the menu setting and the one-time start are read back. If anything is wrong the
@@ -61,7 +62,7 @@
 
   Needs an elevated PowerShell (bcdedit). Run from the repository folder, for example:
       .\tools\fz-stick-test.ps1 Status
-      .\tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Full] or [-Load] [-Recovery] [-Gate05] [-Android] [-Extra fan,audio]   (Setup if needed + Run, in one go)
+      .\tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Full] or [-Load] [-Recovery] [-Gate05] [-Android] [-Extra fan,fantest]   (Setup if needed + Run, in one go)
       .\tools\fz-stick-test.ps1 Setup -Yes
       .\tools\fz-stick-test.ps1 Run -Yes -Then windows -Restart
       .\tools\fz-stick-test.ps1 Start -Entry 2 -Yes -Restart   (one start of menu entry 2; no automatic test)
@@ -78,7 +79,7 @@ param(
     [switch]$Gate05,
     [switch]$Android,
     [switch]$Full,
-    [ValidateSet('fan', 'bluetooth', 'audio', 'speakers')]
+    [ValidateSet('fan', 'fantest', 'bluetooth', 'audio', 'speakers')]
     [string[]]$Extra,
     [ValidateRange(1, 60)]
     [double]$Minutes = 10,

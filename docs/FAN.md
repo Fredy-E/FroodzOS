@@ -1,8 +1,9 @@
-# Fan tool (`fz-fan`)
+# Fan tool (`fz-fan`) and helper (`fz-fan-helper`)
 
 `fz-fan` is a standard-library Python tool for exactly one laptop: the Lenovo
-IdeaPad Slim 3 15Q8X10 (model 83N3, EC firmware 1.24.0). It is tested only
-against a simulated controller so far. **Not yet run on the laptop.**
+IdeaPad Slim 3 15Q8X10 (model 83N3, EC firmware 1.24.0). Fan reading has worked
+on the laptop (1,758 RPM at 35 C); setting it has only been tested against a
+simulated controller. **Not yet run on the laptop** for control.
 
 ## Commands
 
@@ -23,15 +24,60 @@ against a simulated controller so far. **Not yet run on the laptop.**
 - `sudo fz-fan release` is the recovery command. Root only and identity
   checked, it sends only the 0x30 give-back command.
 
+## Experimental helper (`fz-fan-helper`)
+
+`fz-fan-helper` is one standard-library Python file. It reuses `fz-fan`'s own
+identity check, bus search and write allow-list (not copied byte sequences).
+It polls the hottest zone and RPM every 2 s.
+
+| Hottest zone | PWM |
+|---|---|
+| below 55 C | firmware control (released at 54 C or below) |
+| 58 to below 63 C | 100 |
+| 63 to below 68 C | 115 |
+| 68 to below 73 C | 130 |
+| 73 to below 78 C | 145 |
+| 78 C and above | 160 |
+
+Control starts at 58 C and returns to firmware at 54 C or below: 4 C
+hysteresis. Each curve step also has 4 C hysteresis before it steps down, and
+no change is made more often than every 5 s. PWM never goes below 100 or above
+160 while the helper has control. It starts at 100 because
+the firmware already ran 1,758 RPM at 35 C, faster than PWM 75 (about 1,500 RPM). The battery/CPU thermal guard stays in
+charge: the helper never replaces or weakens `fz-thermal-guard`.
+
+It fails safe and gives control back to the firmware on stop, on any
+exception, on SIGTERM, SIGINT or SIGHUP, when temperature or RPM cannot be
+read three times in a row, and when RPM stays 0 for 10 s while it has control.
+The systemd unit has `Type=notify`, a watchdog (`WatchdogSec=15`),
+`ExecStopPost=/usr/local/sbin/fz-fan release`, `Restart=no`, and `After` and
+`Requires` on `fz-thermal-guard`. A hung helper is killed by the watchdog and
+released by `ExecStopPost`.
+
+The unit is **off by default**: it is not enabled in the image and has
+`ConditionKernelCommandLine=fz_fan=1`; a normal boot never starts it. Start it
+by hand with `sudo /usr/local/sbin/fz-fan-helper` (or enable the unit and boot
+with `fz_fan=1`). No menu entry changed. The 20 s queue item is `fantest`
+(`fz-fan test --yes --pwm 128 --seconds 20`), not the helper; its queue limit
+is 40 s and on timeout the queue sends SIGTERM, waits for the three give-back
+retries, then runs `fz-fan release` once and says so.
+
+- `sudo fz-fan-helper --status` prints whether it runs, who has control, RPM,
+  PWM and temperature from `/run/froodzos/fz-fan-helper.state`.
+- `sudo fz-fan-helper --dry-run` shows decisions and writes nothing to the
+  controller.
+
 ## How to stop
 
-Press Ctrl-C (SIGINT), or send SIGTERM or SIGHUP. The test catches any of
-these, stops sampling and sends the give-back command before exiting. Wait for
-`returned fan control to firmware`. If the loud `ALARM` says control was not
-returned, run `sudo fz-fan release` and check that the fan returns to normal;
-if it still fails, power the laptop off and on. The same holds if the program is
-killed with SIGKILL: nothing can run after that, so the fan keeps the test speed
-until `fz-fan release` or a power cycle.
+For the test, press Ctrl-C (SIGINT), or send SIGTERM or SIGHUP. The test
+catches any of these, stops sampling and sends the give-back command before
+exiting. Wait for `returned fan control to firmware`. For the helper, stop it
+with Ctrl-C, SIGTERM/SIGHUP or `systemctl stop fz-fan-helper`; it also returns
+control itself and the unit runs `fz-fan release` afterwards. If the loud
+`ALARM` says control was not returned, run `sudo fz-fan release` and check
+that the fan returns to normal; if it still fails, power the laptop off and
+on. The same holds if a program is killed with SIGKILL: nothing can run after
+that, so the fan keeps the set speed until `fz-fan release` or a power cycle.
 
 ## Identity, bus and driver
 
@@ -75,3 +121,11 @@ https://raw.githubusercontent.com/SatoruGoj0/DebianOnDragon/main/dts/x1p42100-le
 Reported by those projects: PWM 75 was about 1,500 RPM and PWM 128 about
 2,400-2,800 RPM. The tool defaults to 128, the lowest value omarchy-slim3x
 verified on real hardware, and never goes above 160.
+
+## Not yet proven on the laptop
+
+The helper, its curve, watchdog and fail-safes are unit-tested only against a
+simulated controller. Real control may differ: the EC may ignore some PWM
+values, spin up slowly, report RPM late, or react badly to a quick give-back.
+The first laptop check should be `fz-fan status`, then `fz-fan test --yes`
+with supervision while watching temperature and RPM.

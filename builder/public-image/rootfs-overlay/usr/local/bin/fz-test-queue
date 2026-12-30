@@ -6,8 +6,10 @@
     sudo fz-test-queue --items fan,audio --request-id ID   run them in that order
     sudo fz-test-queue --status                            show the saved results
 
-The known tests are a fixed table in this file: fan (read-only fz-fan status --json), bluetooth (adapter
-present in /sys/class/bluetooth, then a scan of at most 10 s with bluetoothctl; never pairs), audio
+The known tests are a fixed table in this file: fan (read-only fz-fan status --json), fantest (bounded
+fz-fan test --yes --pwm 128 --seconds 20; PASS only when the tool says PASS and its JSON shows give_back_ok;
+on its time limit the tool gets SIGTERM and time to return control, then fz-fan release is run once),
+bluetooth (adapter present in /sys/class/bluetooth, then a scan of at most 10 s with bluetoothctl; never pairs), audio
 (sound card and mixer controls present, read-only; plays nothing and records nothing) and speakers (plays
 a short quiet left or right sine tone through PipeWire in the live user's session, records about 1.5 s
 with the laptop's own microphone, and looks for each tone frequency in the recording: 1000 Hz left,
@@ -18,7 +20,8 @@ stay in a private temporary folder in memory (/dev/shm) and are always deleted; 
 never logged.  A speaker that is swapped left/right cannot be detected by this method.  No command text,
 path or argument ever comes from the request.  An unknown or repeated id is refused before anything runs.
 
-Each item has its own time limit in ITEM_TABLE; on timeout the whole process group is killed.  Before an
+Each item has its own time limit in ITEM_TABLE; on timeout the whole process group is killed (fantest
+first gets SIGTERM and a grace period to give control back, then fz-fan release runs once).  Before an
 item starts, its state "running" with the boot id is written atomically with fsync to
 accept/fz-test-queue.json on the persistent partition; afterwards PASS, FAIL, SKIP or TIMEOUT with a
 one-line reason and duration.  A failed or timed-out item never stops the next one.  An item left "running"
@@ -72,6 +75,12 @@ SOUND_RECORD_ARGS = ("--rate=48000", "--channels=1", "--format=s16")
 SOUND_VOLUME_TARGET = "@DEFAULT_AUDIO_SINK@"
 SOUND_TITLES = {"left": "Left speaker", "right": "Right speaker"}
 SOUND_ITEM_TITLE = "Left and right speakers (tone recorded by the microphone)"
+FAN_TEST_ARGS = ("test", "--yes", "--pwm", "128", "--seconds", "20")
+FAN_TEST_TIMEOUT_S = 40.0
+FAN_TEST_GRACE_S = 10.0
+FAN_RELEASE_TIMEOUT_S = 15.0
+FAN_TEST_RESULT_DEFAULT = "/run/froodzos/fz-fan-test.json"
+FAN_TEST_TITLE = "Bounded fan test (fz-fan test --yes --pwm 128 --seconds 20)"
 
 
 def is_root():
@@ -185,9 +194,191 @@ def resolve_tool(name, env_name, fallback_dir=None):
     return None
 
 
+def fan_tool_path():
+    return resolve_tool("fz-fan", "FZ_TEST_QUEUE_FAN_TOOL", SBIN)
+
+
 def fan_command():
-    tool = resolve_tool("fz-fan", "FZ_TEST_QUEUE_FAN_TOOL", SBIN)
+    tool = fan_tool_path()
     return [tool, "status", "--json"] if tool else None
+
+
+def fan_test_command():
+    tool = fan_tool_path()
+    return [tool] + list(FAN_TEST_ARGS) if tool else None
+
+
+def fan_release_command():
+    tool = fan_tool_path()
+    return [tool, "release"] if tool else None
+
+
+def fan_result_path():
+    return os.environ.get("FZ_TEST_QUEUE_FAN_RESULT") or FAN_TEST_RESULT_DEFAULT
+
+
+def run_fan_test_tool(argv, timeout, grace):
+    """Run fantest; on timeout SIGTERM the group, wait grace for give-back, then SIGKILL if needed.
+
+    Returns (rc, output, timed_out, killed_after_grace).
+    """
+    kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "text": True, "errors": "replace"}
+    if os.name == "posix":
+        kwargs["start_new_session"] = True
+    try:
+        proc = subprocess.Popen(list(argv), **kwargs)
+    except OSError as exc:
+        return 127, str(exc), False, False
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        return proc.returncode, (out or "").strip(), False, False
+    except subprocess.TimeoutExpired as exc:
+        partial = exc.output or ""
+        if isinstance(partial, bytes):
+            partial = partial.decode("utf-8", "replace")
+        if os.name == "posix" and hasattr(os, "killpg"):
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except OSError:
+                pass
+        else:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        killed = False
+        try:
+            out, _ = proc.communicate(timeout=grace)
+        except subprocess.TimeoutExpired:
+            killed = True
+            if os.name == "posix" and hasattr(os, "killpg"):
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            else:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            try:
+                out, _ = proc.communicate(timeout=5)
+            except (subprocess.TimeoutExpired, OSError, ValueError):
+                out = partial
+        full = out if out is not None else partial
+        if partial and full and partial not in full:
+            full = partial + full
+        rc = proc.returncode if proc.returncode is not None else 124
+        return rc, (full or "").strip(), True, killed
+
+
+def _fan_said_pass(output):
+    for line in (output or "").splitlines():
+        line = line.strip()
+        if line == "PASS" or line.startswith("PASS:"):
+            return True
+    return False
+
+
+def _load_fan_result(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None, "no readable result JSON at %s" % path
+    if not isinstance(data, dict):
+        return None, "result JSON at %s is not an object" % path
+    return data, ""
+
+
+def _fan_stats(data):
+    """One-line RPM before, highest RPM during and hottest temperature."""
+    if not isinstance(data, dict):
+        return "RPM before ?, highest RPM during ?, hottest ? C"
+    samples = data.get("samples") if isinstance(data.get("samples"), list) else []
+    rpms = []
+    temps = []
+    for sample in samples:
+        if not isinstance(sample, dict):
+            continue
+        rpm = sample.get("rpm")
+        if isinstance(rpm, int) and not isinstance(rpm, bool):
+            rpms.append(rpm)
+        temp = sample.get("temp_c")
+        if isinstance(temp, (int, float)) and not isinstance(temp, bool):
+            temps.append(float(temp))
+    before = data.get("initial_rpm")
+    if not (isinstance(before, int) and not isinstance(before, bool)):
+        before = rpms[0] if rpms else None
+    highest = max(rpms) if rpms else before
+    hottest = max(temps) if temps else data.get("start_temp_c")
+    parts = ["RPM before %s" % (before if before is not None else "?"),
+             "highest RPM during %s" % (highest if highest is not None else "?")]
+    if isinstance(hottest, (int, float)) and not isinstance(hottest, bool):
+        parts.append("hottest %.1f C" % float(hottest))
+    else:
+        parts.append("hottest ? C")
+    return ", ".join(parts)
+
+
+def item_fantest(timeout):
+    cmd = fan_test_command()
+    if not cmd:
+        return "SKIP", "fz-fan is not installed"
+    result_path = fan_result_path()
+    try:
+        os.unlink(result_path)
+    except OSError:
+        pass
+    rc, out, timed_out, killed = run_fan_test_tool(cmd, timeout, FAN_TEST_GRACE_S)
+    if timed_out:
+        release = "fz-fan release not available"
+        release_cmd = fan_release_command()
+        if release_cmd:
+            rrc, rout, release_timeout = run_command(release_cmd, FAN_RELEASE_TIMEOUT_S)
+            if release_timeout:
+                release = "ran fz-fan release (timed out)"
+            elif rrc == 0:
+                release = "ran fz-fan release (ok)"
+            else:
+                release = "ran fz-fan release (exit %s%s)" % (
+                    rrc, ": " + one_line(rout, 80) if rout else "")
+        data, _why = _load_fan_result(result_path)
+        stats = _fan_stats(data)
+        head = "timed out after %g s; sent SIGTERM%s" % (
+            timeout, " then killed after grace" if killed else "")
+        reason = head + "; " + stats + "; " + release
+        return "TIMEOUT", one_line(reason)
+    data, why = _load_fan_result(result_path)
+    stats = _fan_stats(data)
+    if data is None:
+        tail = one_line(out, 120)
+        return "FAIL", one_line("%s; tool exit %s; %s%s"
+                                % (stats, rc, why,
+                                   "; " + tail if tail else ""))
+    tool_pass = _fan_said_pass(out)
+    json_pass = data.get("pass") is True
+    give_back = data.get("give_back_ok") is True
+    if rc == 0 and tool_pass and json_pass and give_back:
+        return "PASS", one_line(stats + "; fan control returned to firmware")
+    problems = []
+    if rc != 0:
+        problems.append("tool exit %s" % rc)
+    if not tool_pass:
+        problems.append("tool did not print PASS")
+    if not json_pass:
+        problems.append("result JSON pass is not true")
+    if not give_back:
+        problems.append("result JSON give_back_ok is not true")
+    details = ""
+    reasons = data.get("reasons")
+    if isinstance(reasons, list) and reasons:
+        details = "; " + one_line("; ".join(str(item) for item in reasons[:4]), 140)
+    elif isinstance(data.get("error"), str) and data.get("error"):
+        details = "; " + one_line(data["error"], 140)
+    elif out:
+        details = "; " + one_line(out, 140)
+    return "FAIL", one_line(stats + "; " + ", ".join(problems) + details)
 
 
 def bluetooth_root():
@@ -643,6 +834,7 @@ def item_speakers(timeout):
 
 ITEM_TABLE = {
     "fan": {"title": "Fan status (fz-fan status --json)", "timeout": 15.0, "run": item_fan},
+    "fantest": {"title": FAN_TEST_TITLE, "timeout": FAN_TEST_TIMEOUT_S, "run": item_fantest},
     "bluetooth": {"title": "Bluetooth adapter and bounded scan", "timeout": 20.0, "run": item_bluetooth},
     "audio": {"title": "Sound card and controls (read-only)", "timeout": 10.0, "run": item_audio},
     "speakers": {"title": SOUND_ITEM_TITLE, "timeout": 50.0, "run": item_speakers},

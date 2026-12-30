@@ -196,9 +196,12 @@ class SoundCommands(unittest.TestCase):
         all_tool = (BIN / "fz-04-all").read_text(encoding="utf-8")
         help_text = (BIN / "fz-help").read_text(encoding="utf-8")
         docs = (ROOT / "docs/DIAGNOSTICS-0.4.md").read_text(encoding="utf-8")
-        self.assertIn('KNOWN_EXTRA = ("fan", "bluetooth", "audio", "speakers")', autorun)
-        self.assertIn('EXTRA_TEST_IDS = ("fan", "bluetooth", "audio", "speakers")', all_tool)
+        self.assertIn('KNOWN_EXTRA = ("fan", "fantest", "bluetooth", "audio", "speakers")', autorun)
+        self.assertIn('EXTRA_TEST_IDS = ("fan", "fantest", "bluetooth", "audio", "speakers")', all_tool)
         self.assertIn('"speakers": "Left and right speakers', all_tool)
+        self.assertIn('"fantest": "Bounded fan test', all_tool)
+        self.assertIn('"fantest": 40.0', all_tool)
+        self.assertIn("fantest", help_text)
         self.assertIn("speakers", help_text)
         self.assertIn("swapped left/right cannot be detected", docs)
         self.assertIn("never saved and never logged", docs)
@@ -219,7 +222,7 @@ class Listing(QueueTest):
     def test_list_shows_the_known_ids(self):
         rc, out, _ = self.main(["--list"])
         self.assertEqual(rc, 0)
-        self.assertEqual(out.split(), ["fan", "bluetooth", "audio", "speakers"])
+        self.assertEqual(out.split(), ["fan", "fantest", "bluetooth", "audio", "speakers"])
 
     def test_unknown_and_repeated_ids_are_refused_before_anything_runs(self):
         never = mock.Mock(side_effect=AssertionError("must not run"))
@@ -634,6 +637,170 @@ class Speakers(QueueTest):
         text = out.getvalue()
         self.assertIn("never saved and never logged", text)
         self.assertIn("swapped left/right cannot be detected", text)
+
+
+class Fantest(QueueTest):
+    def setUp(self):
+        super().setUp()
+        self.result = self.root / "fan-result.json"
+        patcher = mock.patch.object(MOD, "fan_result_path", lambda: str(self.result))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self._scripts = 0
+
+    def payload(self, **overrides):
+        data = {"pass": True, "give_back_ok": True, "initial_rpm": 1758,
+                "samples": [{"second": 0, "rpm": 1758, "temp_c": 35.0},
+                            {"second": 1, "rpm": 2800, "temp_c": 45.0}],
+                "reasons": ["completed 20 s at PWM 128"]}
+        if "pass_" in overrides:
+            data["pass"] = overrides.pop("pass_")
+        data.update(overrides)
+        return data
+
+    def result_script(self, payload, stdout="PASS: completed", rc=0, write=True):
+        self._scripts += 1
+        path = self.root / ("fan_test_%d.py" % self._scripts)
+        lines = ["import json, sys", "from pathlib import Path"]
+        if write:
+            lines.append("Path(%r).write_text(json.dumps(%r), encoding='utf-8')"
+                         % (str(self.result), payload))
+        lines.extend(["print(%r)" % stdout, "sys.exit(%d)" % rc])
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return [sys.executable, str(path)]
+
+    def release_script(self):
+        self._scripts += 1
+        path = self.root / ("fan_release_%d.py" % self._scripts)
+        counter = self.root / "release-count"
+        path.write_text(
+            "from pathlib import Path\n"
+            "p = Path(%r)\n"
+            "p.write_text((p.read_text() if p.exists() else '') + 'x', encoding='utf-8')\n"
+            "print('returned fan control to firmware')\n" % str(counter),
+            encoding="utf-8")
+        return [sys.executable, str(path)], counter
+
+    def test_fan_test_command_and_release_command_are_fixed(self):
+        fake = self.root / "fz-fan"
+        fake.write_text("#!/bin/sh\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"FZ_TEST_QUEUE_FAN_TOOL": str(fake)}):
+            self.assertEqual(MOD.fan_test_command(),
+                             [str(fake), "test", "--yes", "--pwm", "128", "--seconds", "20"])
+            self.assertEqual(MOD.fan_release_command(), [str(fake), "release"])
+
+    def test_fantest_passes_only_with_tool_pass_and_json_give_back(self):
+        script = self.result_script(self.payload())
+        with mock.patch.object(MOD, "fan_test_command", lambda: script):
+            rc, out, _ = self.main(["--items", "fantest", "--request-id", "rid"])
+        self.assertEqual(rc, 0, out)
+        row = self.rows()["fantest"]
+        self.assertEqual(row["status"], "PASS")
+        for part in ("1758", "2800", "45.0"):
+            self.assertIn(part, row["reason"])
+        self.assertIn("returned to firmware", row["reason"])
+
+    def test_fantest_fails_when_give_back_is_not_confirmed_even_if_tool_says_pass(self):
+        for kwargs, fragment in (
+                (dict(payload=self.payload(give_back_ok=False), rc=0, stdout="PASS: ok"),
+                 "give_back_ok"),
+                (dict(payload=self.payload(pass_=False), rc=1, stdout="FAIL: stopped"),
+                 "result JSON pass"),
+                (dict(payload=self.payload(), rc=1, stdout="PASS: ok"), "tool exit 1"),
+                (dict(payload=self.payload(), rc=0, stdout="FAIL: odd"), "did not print PASS"),
+        ):
+            with self.subTest(fragment=fragment):
+                script = self.result_script(**kwargs)
+                with mock.patch.object(MOD, "fan_test_command", lambda script=script: script):
+                    rc, _, _ = self.main(["--items", "fantest", "--request-id", "rid-" + str(self._scripts)])
+                self.assertEqual(rc, 1)
+                row = self.rows()["fantest"]
+                self.assertEqual(row["status"], "FAIL")
+                self.assertIn(fragment, row["reason"])
+                self.assertIn("1758", row["reason"])
+                self.assertIn("2800", row["reason"])
+                self.assertIn("45.0", row["reason"])
+
+    def test_fantest_fails_without_readable_result_json(self):
+        script = self.result_script(self.payload(), stdout="FAIL: refused", rc=1, write=False)
+        with mock.patch.object(MOD, "fan_test_command", lambda: script):
+            rc, _, _ = self.main(["--items", "fantest", "--request-id", "rid"])
+        self.assertEqual(rc, 1)
+        row = self.rows()["fantest"]
+        self.assertEqual(row["status"], "FAIL")
+        self.assertIn("no readable result JSON", row["reason"])
+
+    def test_timeout_runs_fz_fan_release_once_and_says_so(self):
+        self._scripts += 1
+        sleeper = self.root / ("fan_sleep_%d.py" % self._scripts)
+        sleeper.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+        release, counter = self.release_script()
+        old = MOD.ITEM_TABLE["fantest"]
+        with mock.patch.object(MOD, "fan_test_command", lambda: [sys.executable, str(sleeper)]), \
+                mock.patch.object(MOD, "fan_release_command", lambda: release), \
+                mock.patch.dict(MOD.ITEM_TABLE, {"fantest": dict(old, timeout=0.4)}):
+            started = time.monotonic()
+            rc, _, _ = self.main(["--items", "fantest", "--request-id", "rid-timeout"])
+            elapsed = time.monotonic() - started
+        self.assertEqual(rc, 1)
+        self.assertLess(elapsed, 8.0)
+        row = self.rows()["fantest"]
+        self.assertEqual(row["status"], "TIMEOUT")
+        self.assertIn("timed out", row["reason"])
+        self.assertIn("ran fz-fan release (ok)", row["reason"])
+        self.assertEqual(counter.read_text(encoding="utf-8"), "x")
+
+    @unittest.skipIf(sys.platform == "win32", "SIGTERM and process groups are POSIX only")
+    def test_timeout_sends_sigterm_first_and_waits_for_give_back(self):
+        self._scripts += 1
+        marker = self.root / "got-sigterm"
+        script = self.root / ("fan_term_%d.py" % self._scripts)
+        script.write_text(
+            "import json, signal, sys, time\n"
+            "from pathlib import Path\n"
+            "def on_signal(signum, frame):\n"
+            "    Path(%r).write_text('sigterm', encoding='utf-8')\n"
+            "    Path(%r).write_text(json.dumps(%r), encoding='utf-8')\n"
+            "    sys.exit(1)\n"
+            "signal.signal(signal.SIGTERM, on_signal)\n"
+            "print('started', flush=True)\n"
+            "time.sleep(30)\n"
+            % (str(marker), str(self.result), self.payload()), encoding="utf-8")
+        release, counter = self.release_script()
+        old = MOD.ITEM_TABLE["fantest"]
+        with mock.patch.object(MOD, "fan_test_command", lambda: [sys.executable, str(script)]), \
+                mock.patch.object(MOD, "fan_release_command", lambda: release), \
+                mock.patch.object(MOD, "FAN_TEST_GRACE_S", 2.0), \
+                mock.patch.dict(MOD.ITEM_TABLE, {"fantest": dict(old, timeout=0.5)}):
+            rc, _, _ = self.main(["--items", "fantest", "--request-id", "rid-sig"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(marker.read_text(encoding="utf-8"), "sigterm")
+        row = self.rows()["fantest"]
+        self.assertEqual(row["status"], "TIMEOUT")
+        self.assertIn("sent SIGTERM", row["reason"])
+        self.assertIn("ran fz-fan release (ok)", row["reason"])
+        self.assertIn("1758", row["reason"])
+        self.assertEqual(counter.read_text(encoding="utf-8"), "x")
+
+    @unittest.skipIf(sys.platform == "win32", "SIGTERM and process groups are POSIX only")
+    def test_timeout_kills_a_tool_that_ignores_sigterm_after_the_grace_period(self):
+        self._scripts += 1
+        script = self.root / ("fan_ignore_%d.py" % self._scripts)
+        script.write_text("import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                          "time.sleep(30)\n", encoding="utf-8")
+        release, counter = self.release_script()
+        old = MOD.ITEM_TABLE["fantest"]
+        with mock.patch.object(MOD, "fan_test_command", lambda: [sys.executable, str(script)]), \
+                mock.patch.object(MOD, "fan_release_command", lambda: release), \
+                mock.patch.object(MOD, "FAN_TEST_GRACE_S", 0.3), \
+                mock.patch.dict(MOD.ITEM_TABLE, {"fantest": dict(old, timeout=0.3)}):
+            rc, _, _ = self.main(["--items", "fantest", "--request-id", "rid-kill"])
+        self.assertEqual(rc, 1)
+        row = self.rows()["fantest"]
+        self.assertEqual(row["status"], "TIMEOUT")
+        self.assertIn("killed after grace", row["reason"])
+        self.assertIn("ran fz-fan release (ok)", row["reason"])
+        self.assertEqual(counter.read_text(encoding="utf-8"), "x")
 
 
 class Status(QueueTest):

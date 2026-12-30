@@ -760,18 +760,19 @@ class FanWiring(unittest.TestCase):
             {"__future__", "argparse", "ctypes", "errno", "json", "os",
              "shutil", "signal", "subprocess", "sys", "time", "dataclasses"})
 
-    def test_docs_have_the_required_facts_and_at_most_80_lines(self):
+    def test_docs_have_the_required_facts_and_at_most_140_lines(self):
         self.assertTrue(DOC.exists())
         text = DOC.read_text(encoding="utf-8")
         self.assertNotIn("\r", text)
-        self.assertLessEqual(len(text.splitlines()), 80)
+        self.assertLessEqual(len(text.splitlines()), 140)
         self.assertIn("not yet run on the laptop", text.lower())
         for needle in (
                 "0x22", "0x30", "0x20", "0x23", "0x28", "0x82", "0x76",
                 "I2C_RDWR", "/sys/bus/i2c/devices",
                 "/geniqup@bc0000/i2c@b94000", "fz-thermal-guard",
                 "release", "Ctrl-C", "SIGTERM", "SIGHUP", "78", "70",
-                "75", "160",
+                "75", "160", "fz-fan-helper", "fz_fan=1", "54", "--dry-run",
+                "--status", "WatchdogSec", "ExecStopPost",
                 "https://gitlab.com/openresearchtools/omarchy-slim3x/-/raw/"
                 "main/packages/fan/fan-daemon.py",
                 "https://gitlab.com/openresearchtools/omarchy-slim3x/-/raw/"
