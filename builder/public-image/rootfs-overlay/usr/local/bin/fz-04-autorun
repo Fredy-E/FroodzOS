@@ -31,8 +31,10 @@ and restarts once into the text-console recovery entry, where fz-04-recovery run
 nothing and only the existing one-shot mechanisms are used.
 
 "gate05" (optional, default false) replaces the 10-minute load with the 0.5 long gate fz-05-load (45 minutes by default,
-abort 95 C, charger required); "minutes" then sets its duration.  "android" (optional, default false) adds the
-fz-waydroid app-lifecycle check on boot 1 and after boot 2; it never downloads and never runs fz-waydroid init.
+abort 95 C, charger required); "minutes" then sets its duration.  "fan_compare" (optional, default false) needs
+"gate05" true and runs the gate's firmware-vs-helper fan comparison, where "minutes" is per phase (2 to 15, default 6).
+"android" (optional, default false) adds the fz-waydroid app-lifecycle check on boot 1 and after boot 2; it never
+downloads and never runs fz-waydroid init.
 """
 import argparse
 import json
@@ -49,13 +51,14 @@ import fz_diag  # noqa: E402
 
 TOOL = "fz-04-autorun"
 REQUEST_VERSION = 1
-ALLOWED_KEYS = frozenset(("version", "id", "created_epoch", "load", "recovery", "gate05", "android",
-                          "minutes", "then", "rearm", "extra"))
+ALLOWED_KEYS = frozenset(("version", "id", "created_epoch", "load", "recovery", "gate05", "fan_compare",
+                          "android", "minutes", "then", "rearm", "extra"))
 MAX_REQUEST_AGE_S = 12 * 3600    # by the clock
 THEN_CHOICES = ("poweroff", "windows", "stay")
 ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 MIN_MINUTES, MAX_MINUTES = 1.0, 60.0
 GATE05_DEFAULT_MINUTES, DEFAULT_MINUTES = 45.0, 10.0
+FAN_COMPARE_MIN_MINUTES, FAN_COMPARE_MAX_MINUTES, FAN_COMPARE_DEFAULT_MINUTES = 2.0, 15.0, 6.0
 KNOWN_EXTRA = ("fan", "fantest", "bluetooth", "audio", "speakers", "firewall", "keepguard", "openfiles")
 MAX_EXTRA = 12
 
@@ -106,6 +109,11 @@ def validate(raw, now=None):
     gate05 = data.get("gate05", False)
     if not isinstance(gate05, bool):
         return None, "gate05 must be true or false"
+    fan_compare = data.get("fan_compare", False)
+    if not isinstance(fan_compare, bool):
+        return None, "fan_compare must be true or false"
+    if fan_compare and not gate05:
+        return None, "fan_compare needs gate05 true"
     android = data.get("android", False)
     if not isinstance(android, bool):
         return None, "android must be true or false"
@@ -119,9 +127,16 @@ def validate(raw, now=None):
         return None, "unknown extra test id %r (known: %s)" % (bad[0], ", ".join(KNOWN_EXTRA))
     if len(set(extra)) != len(extra):
         return None, "extra repeats a test id"
-    minutes = data.get("minutes", GATE05_DEFAULT_MINUTES if gate05 else DEFAULT_MINUTES)
-    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or not MIN_MINUTES <= minutes <= MAX_MINUTES:
-        return None, "minutes must be a number from %g to %g" % (MIN_MINUTES, MAX_MINUTES)
+    if fan_compare:
+        low_minutes, high_minutes = FAN_COMPARE_MIN_MINUTES, FAN_COMPARE_MAX_MINUTES
+        default_minutes = FAN_COMPARE_DEFAULT_MINUTES
+    else:
+        low_minutes, high_minutes = MIN_MINUTES, MAX_MINUTES
+        default_minutes = GATE05_DEFAULT_MINUTES if gate05 else DEFAULT_MINUTES
+    minutes = data.get("minutes", default_minutes)
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) \
+            or not low_minutes <= minutes <= high_minutes:
+        return None, "minutes must be a number from %g to %g" % (low_minutes, high_minutes)
     rearm = data.get("rearm", False)
     if not isinstance(rearm, bool):
         return None, "rearm must be true or false"
@@ -134,8 +149,9 @@ def validate(raw, now=None):
     # day the image was built.  The request is used up at its first start, so accepting it cannot repeat a test.
     if now - created > MAX_REQUEST_AGE_S:
         return None, "the request is more than %d hours old; it is stale" % (MAX_REQUEST_AGE_S // 3600)
-    return {"id": ident, "then": then, "load": load, "recovery": recovery, "gate05": gate05, "android": android,
-            "minutes": float(minutes), "rearm": rearm, "extra": list(extra)}, ""
+    return {"id": ident, "then": then, "load": load, "recovery": recovery, "gate05": gate05,
+            "fan_compare": fan_compare, "android": android, "minutes": float(minutes), "rearm": rearm,
+            "extra": list(extra)}, ""
 
 
 def archive(request_id, outcome):
@@ -214,6 +230,8 @@ def check():
         extra += ", recovery check after boot 2"
     if request["gate05"]:
         extra += ", 0.5 load gate (fz-05-load, %g min)" % request["minutes"]
+    if request["fan_compare"]:
+        extra += ", fan comparison under load (%g min per phase)" % request["minutes"]
     if request["android"]:
         extra += ", Android app lifecycle check"
     if request["extra"]:
@@ -248,6 +266,8 @@ def run():
     argv = [all_tool(), "--auto", "--then", request["then"]]
     if request["gate05"]:
         argv += ["--gate05", "--minutes", "%g" % request["minutes"]]
+        if request["fan_compare"]:
+            argv.append("--fan-compare")
     elif request["load"]:
         argv += ["--load", "--minutes", "%g" % request["minutes"]]
     if request["android"]:

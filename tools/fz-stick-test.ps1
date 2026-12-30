@@ -19,6 +19,9 @@
                recovery entry still saves nothing; only the existing one-shot start is used for that restart.
                -Gate05 replaces the 10-minute load with the 0.5 long load gate fz-05-load (45 minutes by default,
                abort 95 C, charger required; -Minutes still sets 1-60 minutes) and implies -Load.
+               -FanCompare (needs -Gate05) adds the fan comparison under load: each phase runs for -Minutes (2 to 15,
+               default 6), first with firmware fan control and then with fz-fan-helper; it writes the request field
+               fan_compare only when the switch is given, so older images keep accepting normal requests.
                -Android adds the fz-waydroid app-lifecycle check: boot 1 installs and launches the APKs listed in
                FroodzOS-addons\android-apks\apps.tsv on the stick, boot 2 re-checks them after the restart. It never
                downloads anything and never initialises Android; if images or APKs are missing the run records SKIP
@@ -82,6 +85,7 @@ param(
     [switch]$Load,
     [switch]$Recovery,
     [switch]$Gate05,
+    [switch]$FanCompare,
     [switch]$Android,
     [switch]$Full,
     [ValidateSet('fan', 'fantest', 'bluetooth', 'audio', 'speakers', 'firewall', 'keepguard', 'openfiles')]
@@ -117,6 +121,9 @@ if ($NewKernel -and $PreviousKernel) { throw 'Refusing: -NewKernel and -Previous
 if ($Full) { $Load = $true; $Gate05 = $true; $Android = $true; $Recovery = $true }
 $Gate05Minutes = $Minutes
 if ($Gate05 -and -not $PSBoundParameters.ContainsKey('Minutes')) { $Gate05Minutes = 45 }
+if ($FanCompare -and -not $Gate05) { throw 'Refusing: -FanCompare needs -Gate05.' }
+if ($FanCompare -and -not $PSBoundParameters.ContainsKey('Minutes')) { $Gate05Minutes = 6 }
+if ($FanCompare -and ($Gate05Minutes -lt 2 -or $Gate05Minutes -gt 15)) { throw 'Refusing: -FanCompare needs -Minutes between 2 and 15.' }
 
 function Test-Admin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -488,6 +495,7 @@ function Invoke-Run {
     $epoch = [int64][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     $request = [ordered]@{ version = 1; id = $stamp; created_epoch = $epoch; load = $loadRequested; recovery = [bool]$Recovery; minutes = $Gate05Minutes; then = $Then; rearm = (-not $NoRearm) }
     if ($Gate05) { $request['gate05'] = $true }
+    if ($FanCompare) { $request['fan_compare'] = $true }
     if ($Android) { $request['android'] = $true }
     if ($Extra) {
         if (@($Extra | Select-Object -Unique).Count -ne @($Extra).Count) { throw 'Refusing: -Extra repeats a test id.' }
@@ -509,6 +517,7 @@ function Invoke-Run {
     Write-Output "The firmware will start the stick ONCE on the next restart ($($entry.Id))."
     if ($loadRequested) { Write-Output 'The load part needs you at the laptop with the charger plugged in.' }
     if ($Gate05) { Write-Output "The 0.5 load gate (fz-05-load) is included: $Gate05Minutes min on the text console, abort 95 C, charger required; the desktop is closed for it." }
+    if ($FanCompare) { Write-Output "The fan comparison under load is included: firmware and fz-fan-helper phases of $Gate05Minutes min each, with cool-down between." }
     if ($Android) { Write-Output 'The Android app check is included: boot 1 installs and launches the APKs in FroodzOS-addons\android-apks, boot 2 re-checks them after the restart; nothing is downloaded or initialised (a missing image or APK folder records SKIP and INCOMPLETE).' }
     if ($Recovery) { Write-Output 'The recovery check (B3) is included: the stick restarts into its text-console recovery entry once, runs the check by itself, then ends as asked.' }
     Invoke-Restart

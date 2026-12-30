@@ -122,6 +122,37 @@ Reported by those projects: PWM 75 was about 1,500 RPM and PWM 128 about
 2,400-2,800 RPM. The tool defaults to 128, the lowest value omarchy-slim3x
 verified on real hardware, and never goes above 160.
 
+## Comparison under load
+
+**Not yet run on the laptop.** `sudo fz-05-load --fan-compare` measures whether the
+helper keeps the CPU cooler than the firmware's own fan control under the same
+all-core load. It keeps the usual charger, thermal and desktop checks. Phase A runs
+the existing `fz-powercheck --load` load with the firmware in control. A cool-down
+without load then waits until the hottest CPU zone is at or below 55 C, for at most
+6 minutes. Phase B runs the same load for the same time while `fz-fan-helper` runs
+as a child. `--minutes` is the time of each phase (2 to 15, default 6) and the abort
+temperature stays 95 C.
+
+Every 5 s a sampler records the hottest CPU zone temperature, fan RPM read-only
+through `fz-fan status --json` (unknown RPM is recorded as null and never stops the
+test), and the highest current `scaling_max_freq` as a fraction of
+`cpuinfo_max_freq`. Each phase reports the highest temperature, the mean of the
+last 60 s, the highest RPM, the mean RPM of the last 60 s, and the lowest and mean
+cap fraction. The result check is `fan-compare`: PASS only means both phases ran
+the full time below the abort temperature and fan control was returned; it does not
+say which side was cooler. The detail line gives both sides' numbers and the
+difference, and the report's `extra.fan_compare` holds both summaries and every
+sample.
+
+The helper is started only by running `sbin/fz-fan-helper` unchanged. It is always
+ended with SIGTERM and up to 20 s of grace, and `fz-fan release` is run once
+whenever it was started: after a normal end, an error, an abort, a SIGTERM/SIGINT
+to `fz-05-load`, or an early helper death. A helper that refuses or dies early
+stops phase B and makes the result FAIL; a failed release prints a loud alarm and
+is FAIL. The helper is never killed with SIGKILL before the 20 s grace is over, and
+a SIGKILL is always followed by the release. `fz-04-all --gate05 --fan-compare` and
+the One-Shot switch `-FanCompare` (which needs `-Gate05`) request the same mode.
+
 ## Not yet proven on the laptop
 
 The helper, its curve, watchdog and fail-safes are unit-tested only against a

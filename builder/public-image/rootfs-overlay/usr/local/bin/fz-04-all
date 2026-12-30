@@ -88,6 +88,9 @@ GRAPHICS_STOP_WAIT_S = 60
 POWEROFF_GRACE_S = 30
 DEFAULT_MINUTES = 10.0
 GATE05_DEFAULT_MINUTES = 45.0
+FAN_COMPARE_DEFAULT_MINUTES = 6.0
+FAN_COMPARE_MIN_MINUTES = 2.0
+FAN_COMPARE_MAX_MINUTES = 15.0
 DEFAULT_ABORT_C = 100.0          # the guard test: the guard starts stepping down at 90 C, powers off at 105 C
 THEN_CHOICES = ("poweroff", "windows", "stay")
 ANDROID_IMAGE_DIR_DEFAULT = "/var/lib/waydroid"
@@ -670,7 +673,7 @@ def systemctl(*args):
     return fz_diag.run(["systemctl"] + list(args), timeout=90)
 
 
-def run_steps(load=False, minutes=0.0, android=False, recovery=False):
+def run_steps(load=False, minutes=0.0, android=False, recovery=False, fan_compare=False):
     """The steps of one run in order, as (key, label, usual seconds).  The times come from laptop runs of 2026-12."""
     steps = [("boot1", "first checks", 260)]
     if android:
@@ -679,7 +682,8 @@ def run_steps(load=False, minutes=0.0, android=False, recovery=False):
     if android:
         steps.append(("android2", "Android apps again", 60))
     if load:
-        steps.append(("load", "load test", float(minutes) * 60 + 20))
+        seconds = float(minutes) * 120 + 380 if fan_compare else float(minutes) * 60 + 20
+        steps.append(("load", "load test", seconds))
     if recovery:
         steps.append(("recovery", "recovery check", 60))
     return steps
@@ -881,6 +885,23 @@ def _start(args, sleep):
         if not REQUEST_ID_RE.match(request_id):
             print("fz-04-all: refused: unsafe request id", file=sys.stderr)
             return 2
+    gate05 = bool(getattr(args, "gate05", False))
+    fan_compare = bool(getattr(args, "fan_compare", False))
+    if fan_compare and not gate05:
+        print("fz-04-all: refused: --fan-compare needs --gate05", file=sys.stderr)
+        return 2
+    minutes = getattr(args, "minutes", None)
+    if minutes is None:
+        if fan_compare:
+            minutes = FAN_COMPARE_DEFAULT_MINUTES
+        elif gate05:
+            minutes = GATE05_DEFAULT_MINUTES
+        else:
+            minutes = DEFAULT_MINUTES
+    if fan_compare and not FAN_COMPARE_MIN_MINUTES <= minutes <= FAN_COMPARE_MAX_MINUTES:
+        print("fz-04-all: refused: --minutes must be between %g and %g with --fan-compare"
+              % (FAN_COMPARE_MIN_MINUTES, FAN_COMPARE_MAX_MINUTES), file=sys.stderr)
+        return 2
     old = load_state()
     if old and old.get("stage") == "recovery-pending":
         # the recovery boot cannot reach this file (nothing is mounted there to save); the leg itself lives on the stick
@@ -901,14 +922,14 @@ def _start(args, sleep):
         return 2
     started = time.time()
     clear_recovery_request()   # a new run replaces any leftover recovery handover from an earlier one
-    gate05 = bool(getattr(args, "gate05", False))
     android = bool(getattr(args, "android", False))
     load = bool(args.load or gate05)
-    minutes = args.minutes if args.minutes is not None else (GATE05_DEFAULT_MINUTES if gate05 else DEFAULT_MINUTES)
     then, note = resolve_then("stay" if args.no_poweroff else args.then)
     plan = "checks, restart, checks again"
     if gate05:
         plan += ", %g-minute 0.5 load gate (fz-05-load)" % minutes
+        if fan_compare:
+            plan += " fan comparison"
     elif load:
         plan += ", %g-minute load" % minutes
     if android:
@@ -922,7 +943,7 @@ def _start(args, sleep):
           % (plan, ending, " and stay with the laptop for the last part" if load else ""), flush=True)
     if note:
         print("NOTE: " + note + ".\n", flush=True)
-    steps = run_steps(load, minutes, android, bool(args.recovery))
+    steps = run_steps(load, minutes, android, bool(args.recovery), fan_compare)
     progress(steps, "boot1")
     if not args.auto:
         open_progress_window()
@@ -958,6 +979,8 @@ def _start(args, sleep):
              "rearm_bootnext": bool(args.rearm_bootnext), "recovery": bool(args.recovery), "boot1": info}
     if gate05:
         state["gate05"] = True
+        if fan_compare:
+            state["fan_compare"] = True
     if android:
         state["android"] = True
         state["android_before"] = android_before
@@ -1159,7 +1182,7 @@ def _resume(args, sleep=time.sleep):
                 source=TOOL)
     stage_result(results, "boot1", "First half (fz-04-boot1, before the restart)", state.get("boot1") or {})
     steps = run_steps(bool(state.get("load")), float(state.get("minutes", DEFAULT_MINUTES)), bool(state.get("android")),
-                      bool(state.get("recovery")))
+                      bool(state.get("recovery")), bool(state.get("fan_compare")))
     progress(steps, "boot2")
 
     def announce():
@@ -1191,7 +1214,13 @@ def _resume(args, sleep=time.sleep):
                             "the desktop did not close within %d s; load not started" % GRAPHICS_STOP_WAIT_S, source=TOOL)
             elif state.get("gate05"):
                 minutes = float(state.get("minutes", GATE05_DEFAULT_MINUTES))
-                rc, text = run_tool(gate05_tool(), ["--minutes", "%g" % minutes], int(minutes * 60) + 1200)
+                gate_args = ["--minutes", "%g" % minutes]
+                if state.get("fan_compare"):
+                    gate_args.append("--fan-compare")
+                    timeout = int(minutes * 60 * 2) + 360 + 1200
+                else:
+                    timeout = int(minutes * 60) + 1200
+                rc, text = run_tool(gate05_tool(), gate_args, timeout)
                 boot3 = parse_stage(text)
                 stage_result(results, "load", "CPU load on the text screen (fz-05-load, 0.5 gate)", boot3, strict=True)
             else:
@@ -1471,7 +1500,11 @@ def main(argv=None):
     parser.add_argument("--gate05", action="store_true",
                         help="use the 0.5 long load gate fz-05-load (45 minutes, abort 95 C) instead of the 10-minute "
                         "load; implies --load")
-    parser.add_argument("--minutes", type=float, default=None, help="load duration (default 10, or 45 with --gate05)")
+    parser.add_argument("--fan-compare", action="store_true",
+                        help="with --gate05, run the fan comparison of fz-05-load (2 to 15 minutes per phase, default 6); "
+                        "needs --gate05")
+    parser.add_argument("--minutes", type=float, default=None,
+                        help="load duration (default 10, or 45 with --gate05, or 6 per phase with --fan-compare)")
     parser.add_argument("--android", action="store_true",
                         help="run the fz-waydroid app-lifecycle check: install and launch the APKs on boot 1 and "
                         "re-check them after the restart (never downloads or initialises Android)")
@@ -1504,8 +1537,20 @@ def main(argv=None):
     parser.add_argument("--recovery-leg", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--notice", metavar="TEXT", help=argparse.SUPPRESS)      # started by fz-04-autorun
     args = parser.parse_args(argv)
+    if args.fan_compare and not args.gate05:
+        print("fz-04-all: refused: --fan-compare needs --gate05", file=sys.stderr)
+        return 2
     if args.minutes is None:
-        args.minutes = GATE05_DEFAULT_MINUTES if args.gate05 else DEFAULT_MINUTES
+        if args.fan_compare:
+            args.minutes = FAN_COMPARE_DEFAULT_MINUTES
+        elif args.gate05:
+            args.minutes = GATE05_DEFAULT_MINUTES
+        else:
+            args.minutes = DEFAULT_MINUTES
+    if args.fan_compare and not FAN_COMPARE_MIN_MINUTES <= args.minutes <= FAN_COMPARE_MAX_MINUTES:
+        print("fz-04-all: refused: --minutes must be between %g and %g with --fan-compare"
+              % (FAN_COMPARE_MIN_MINUTES, FAN_COMPARE_MAX_MINUTES), file=sys.stderr)
+        return 2
     if args.status:
         return status()
     if args.watch:
