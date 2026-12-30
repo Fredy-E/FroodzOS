@@ -11,8 +11,8 @@ Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a Git
 ### After 0.4.0-alpha.1
 - 0.5: PDF Arranger and Xournal++ in the image; Okular stays the program that opens PDFs.
 - 0.8: `fz-05-load --fan-compare` runs the same load with the firmware's and with our fan control (not yet run on the laptop).
-- 0.9: optional repeatable build (`FZ_EPOCH`): fixed dates, IDs and file order; the USB image step gave the same bytes twice with small
-  stand-in files. No comparison of two whole builds yet (`docs/releases/CONTENTS-AND-REBUILD.md`).
+- 0.9: optional repeatable build (`FZ_EPOCH`): two whole builds on one computer gave the same USB image byte for byte
+  (`docs/releases/CONTENTS-AND-REBUILD.md`).
 - 0.8: `fz-update` keeps a small history on slot A; `tools/endurance-report.py` counts updates and undone updates from it.
 - 0.9: every candidate build writes a contents list and a build record beside its record (`build-candidate.sh`, stage `contents`).
 - 0.8: `tools/endurance-report.py` counts clean starts of one image and load runs from stored laptop logs (`docs/releases/ENDURANCE-0.8.md`).

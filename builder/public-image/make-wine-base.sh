@@ -46,7 +46,8 @@ if [ "${FZ_BASE_NS:-}" != 1 ]; then
   sudo install -d -m 755 -o root -g root "$ROOT/opt/wine-base"
   sudo cp -a "$made/$key" "$ROOT/opt/wine-base/$key"
   if [ -n "${FZ_EPOCH:-}" ]; then   # a repeatable build: no creation times and random ids in the registry
-    ( cd "$ROOT/opt/wine-base/$key" && sudo python3 -B "$HERE/fix-wine-registry.py" "$FZ_EPOCH" "${FZ_BUILD_ID:-$key}" system.reg user.reg userdef.reg )
+    D="$ROOT/opt/wine-base/$key"   # only root and the live user may enter it here
+    sudo python3 -B "$HERE/fix-wine-registry.py" "$FZ_EPOCH" "${FZ_BUILD_ID:-$key}" "$D/system.reg" "$D/user.reg" "$D/userdef.reg"
   fi
   sudo chown -Rh "$uid:$gid" "$ROOT/opt/wine-base/$key"
   sudo chmod 755 "$ROOT/opt/wine-base/$key"

@@ -111,5 +111,6 @@ the build id to every stage; it writes `epoch <seconds>` into `record.txt` (on e
   `mksquashfs` version (only the two required options are checked, not its version) are not pinned. `record.txt`
   still records the builder `uname` and UTC time, and the contents list uses the build time; those are not part of
   the root/boot-image/USB byte comparison. Package tools may also generate other files not listed above.
-- **No two-build comparison has been made yet** for the root and the boot images. The USB image step was run twice with small stand-in files
-  (2026-12-30, with one and with two system copies): the same bytes for the same build id, other bytes for another one.
+- **Two whole builds were compared on 2026-12-30:** system part, all three boot images and the finished USB image had the same bytes (image
+  SHA-256 `b93c83074b523d2a...`). Same computer, same day, same package versions. A rebuild on another computer or on a later day has not
+  been tried; for a later day the mirror must still have the recorded package versions (`FZ_EXPECT_PACKAGES`).
