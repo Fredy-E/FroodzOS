@@ -54,8 +54,16 @@ class Validate(unittest.TestCase):
         self.assertEqual((got["extra"], why), (["fan", "audio"], ""))
         got, _ = AUTO.validate(json.dumps({"version": 1, "id": "abc", "created_epoch": int(time.time())}))
         self.assertEqual(got["extra"], [])
+        got, why = AUTO.validate(request(extra=["fan", "fantest", "bluetooth", "audio", "speakers",
+                                                "firewall", "keepguard", "openfiles"]))
+        self.assertEqual(why, "")
+        self.assertEqual(len(got["extra"]), 8)
+        got, why = AUTO.validate(request(extra=["fan", "fantest", "bluetooth", "audio", "speakers",
+                                                "firewall", "keepguard", "openfiles", "fan"]))
+        self.assertIsNone(got)
+        self.assertIn("repeats", why)
         for extra, fragment in (("fan", "list"), ([1], "unknown"), (["gpu"], "unknown"),
-                                (["fan", "fan"], "repeats"), (["fan"] * 9, "at most 8")):
+                                (["fan", "fan"], "repeats"), (["fan"] * 13, "at most 12")):
             with self.subTest(extra=extra):
                 got, why = AUTO.validate(request(extra=extra))
                 self.assertIsNone(got)

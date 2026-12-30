@@ -12,7 +12,8 @@ skip: Enter is pressed at the question; the desktop must start with the account 
 The image's own desktop service refuses to run here, and must: it wants the laptop's temperature sensors.  So the test hands systemd one
 extra unit, for this start only, that runs the same SDDM command with the same environment and reports the state on the serial line.
 FZ_ENTRY=<n or main|prev|next|recovery|cycle> starts another menu entry (0-based or by name).  FZ_TRY=<folder of the overlay's sbin>/fz-password tries a changed password program
-without a new image: it is copied over the image's own for this start only, and the result says so.  Pictures: output/<tag>-{question,answered,desktop}.png.  The pictures have to be
+without a new image: it is copied over the image's own for this start only, and the result says so.  FZ_OPEN_TRY=<path of fz-open-test> runs that file-opening
+test in the desktop (FZ_OPEN_ONLY=<sample ids>, default png,txt,pdf) and requires PASS.  Pictures: output/<tag>-{question,answered,desktop}.png.  The pictures have to be
 looked at: the script only checks that the programs run.  Emulator only: a firmware framebuffer and software rendering.
 """
 import base64
@@ -52,6 +53,7 @@ ExecStartPost=/bin/sh -c 'sleep 240;echo KWIN_$$(pgrep -c kwin_wayland)_END PLAS
 """
 
 
+OPEN_SECONDS = 1200   # the emulator is many times slower than the laptop
 TRY_UNIT = """[Unit]
 Before=fz-password-apply.service fz-password.service
 [Service]
@@ -60,8 +62,20 @@ ExecStart=install -m755 /run/archiso/bootmnt/fz-try /usr/local/sbin/fz-password
 """
 
 
-def unit_option(trying=False):
-    units = {'fz-emu-desktop.service': DESKTOP_UNIT}
+def desktop_unit(open_only=''):
+    """The desktop unit; with sample ids it also runs the file-opening test before it reports the end."""
+    if not open_only:
+        return DESKTOP_UNIT
+    if not re.fullmatch(r'[a-z]+(,[a-z]+)*', open_only):
+        raise SystemExit('FZ_OPEN_ONLY: sample ids separated by commas')
+    run = ('install -m755 /run/archiso/bootmnt/fz-open-try /usr/local/bin/fz-open-test; '
+           '/usr/local/bin/fz-open-test --json --seconds %d --wait 150 --only %s >/run/fz-open-test.json 2>&1; '
+           'echo OPENRC_$$?_END >/dev/ttyAMA0; cat /run/fz-open-test.json >/dev/ttyAMA0; echo DESKEND' % (OPEN_SECONDS, open_only))
+    return DESKTOP_UNIT.replace("_END DESKEND >/dev/ttyAMA0'", "_END >/dev/ttyAMA0; %s >/dev/ttyAMA0'" % run)
+
+
+def unit_option(trying=False, open_only=''):
+    units = {'fz-emu-desktop.service': desktop_unit(open_only)}
     if trying:
         units['fz-emu-try.service'] = TRY_UNIT
     return ''.join(' systemd.set_credential_binary=systemd.extra-unit.%s:%s systemd.wants=%s'
@@ -93,8 +107,8 @@ def entry_index(cfg, value):
     raise SystemExit('FZ_ENTRY: unknown menu entry name: %s' % text)
 
 
-def test_menu(cfg, entry, trying=False):
-    out = cfg.replace('set timeout=10', 'set timeout=1').replace(' kestrel_efilog=0', ' kestrel_efilog=0' + SERIAL_OPTS + unit_option(trying))
+def test_menu(cfg, entry, trying=False, open_only=''):
+    out = cfg.replace('set timeout=10', 'set timeout=1').replace(' kestrel_efilog=0', ' kestrel_efilog=0' + SERIAL_OPTS + unit_option(trying, open_only))
     if SERIAL_OPTS not in out or 'set default=0' not in out:
         raise SystemExit('the menu does not look like a release menu')
     return out.replace('set default=0', 'set default=%d' % entry)
@@ -161,14 +175,18 @@ def main():
     if result.exists() or log_path.exists():
         raise SystemExit('refusing to overwrite %s' % result)
     tried = os.environ.get('FZ_TRY')
+    open_try = os.environ.get('FZ_OPEN_TRY')
+    open_only = (os.environ.get('FZ_OPEN_ONLY') or 'png,txt,pdf') if open_try else ''
     test, menu = B / 'qemu-desktop-test.img', B / 'grub.cfg.qemu-desktop'
     raw_cfg = (out_dir / os.environ['FZ_CFG']).read_text(encoding='utf-8')
-    menu.write_text(test_menu(raw_cfg, entry_index(raw_cfg, os.environ.get('FZ_ENTRY') or 0), bool(tried)),
+    menu.write_text(test_menu(raw_cfg, entry_index(raw_cfg, os.environ.get('FZ_ENTRY') or 0), bool(tried), open_only),
                     encoding='utf-8', newline='\n')
     shutil.copyfile(img, test)
     subprocess.run(['mcopy', '-i', str(test) + '@@1M', '-o', str(menu), '::/boot/grub/grub.cfg'], check=True)
     if tried:
         subprocess.run(['mcopy', '-i', str(test) + '@@1M', '-o', tried, '::/fz-try'], check=True)
+    if open_try:
+        subprocess.run(['mcopy', '-i', str(test) + '@@1M', '-o', open_try, '::/fz-open-try'], check=True)
     sock = '/tmp/fz-desktop-%d.sock' % os.getpid()
     proc = subprocess.Popen(
         ['qemu-system-aarch64', '-M', 'virt,gic-version=3', '-cpu', 'cortex-a53', '-accel', 'tcg', '-m', '3072',
@@ -186,7 +204,7 @@ def main():
     start, out, stage, due = time.monotonic(), b'', 'start' if mode == 'plain' else 'question', None
     reason, seen_question = 'deadline', False
     with log_path.open('xb') as log:
-        while time.monotonic() - start < 900 and proc.poll() is None:
+        while time.monotonic() - start < 900 + (OPEN_SECONDS if open_try else 0) and proc.poll() is None:
             now, clean = time.monotonic(), re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', out)
             if stage == 'question' and due is None and re.search(QUESTION_UNIT, clean):
                 due, seen_question = now + 20, True
@@ -245,6 +263,8 @@ def main():
     if mode == 'plain':
         markers.update({'documented_account_logs_in': login.ready, **login.markers()})
     markers.update(desktop_markers(text, mode))
+    if open_try:
+        markers['files_shown'] = 'OPENRC_0_END' in text
     summary = {'tag': tag, 'mode': mode, 'changed_program_tried': bool(tried), 'stage': stage, 'stop_reason': reason, 'seconds': round(time.monotonic() - start), 'markers': markers,
                'passed': all(markers.values()), 'look_at': [p.name for p in sorted(out_dir.glob(tag + '-*.png'))], 'hardware_validated': False}
     result.write_text(json.dumps(summary, indent=2))

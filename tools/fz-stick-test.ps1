@@ -29,9 +29,14 @@
                -Extra runs small extra tests after boot 2 in the order given: fan (read-only fan status), fantest
                (bounded 20 s fan test at PWM 128 that returns control to the firmware), bluetooth (adapter present
                and a scan of at most 10 s, no pairing), audio (sound card and mixer controls, read-only; plays and
-               records nothing) or speakers (plays a quiet left/right tone and records it with the microphone; the
-               recording stays in memory and is always deleted). Values are fan, fantest, bluetooth, audio and speakers;
-               each may be used once, and the request carries the field only when -Extra is used.
+               records nothing), speakers (plays a quiet left/right tone and records it with the microphone; the
+               recording stays in memory and is always deleted), firewall (temporary network namespace and veth
+               prove incoming connections are refused while outgoing connections and ping still work; the firewall
+               is never changed), keepguard (a private sparse image attached as a loop device is refused by
+               fz-persist while the real partition in use is accepted; mkfs only touches the private image) or
+               openfiles (runs fz-open-test --json with its own time limit). Values are fan, fantest, bluetooth,
+               audio, speakers, firewall, keepguard and openfiles; each may be used once, and the request carries
+               the field only when -Extra is used.
                Before anything is armed the stick must be complete (free space, charger, every file the requested
                parts need); the marker file that lets the stick keep logs is put back when it is missing. After
                arming, the request, the menu setting and the one-time start are read back. If anything is wrong the
@@ -62,7 +67,7 @@
 
   Needs an elevated PowerShell (bcdedit). Run from the repository folder, for example:
       .\tools\fz-stick-test.ps1 Status
-      .\tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Full] or [-Load] [-Recovery] [-Gate05] [-Android] [-Extra fan,fantest]   (Setup if needed + Run, in one go)
+      .\tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Full] or [-Load] [-Recovery] [-Gate05] [-Android] [-Extra fan,fantest,firewall,keepguard,openfiles]   (Setup if needed + Run, in one go)
       .\tools\fz-stick-test.ps1 Setup -Yes
       .\tools\fz-stick-test.ps1 Run -Yes -Then windows -Restart
       .\tools\fz-stick-test.ps1 Start -Entry 2 -Yes -Restart   (one start of menu entry 2; no automatic test)
@@ -79,7 +84,7 @@ param(
     [switch]$Gate05,
     [switch]$Android,
     [switch]$Full,
-    [ValidateSet('fan', 'fantest', 'bluetooth', 'audio', 'speakers')]
+    [ValidateSet('fan', 'fantest', 'bluetooth', 'audio', 'speakers', 'firewall', 'keepguard', 'openfiles')]
     [string[]]$Extra,
     [ValidateRange(1, 60)]
     [double]$Minutes = 10,

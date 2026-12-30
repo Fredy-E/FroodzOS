@@ -94,3 +94,13 @@ The ruleset was syntax-checked with `nft -c -f` and its behaviour (blocked incom
 outgoing connections, ping, mDNS-style rules, `waydroid0` DNS/DHCP versus port 22, repeated loads
 and a foreign table) was exercised in throw-away Linux network namespaces.  It is
 not yet tested on the laptop with the FroodzOS 0.5 image.
+
+The extra test queue has a `firewall` item for that laptop check. It creates a temporary network
+namespace and uniquely named veth pair with unused private addresses, listens on a free high port on
+the host side, and tries to connect from the namespace: the connection must be refused and the drop
+counter in table `inet froodzos` must rise. As positive controls the host must connect out to a
+listener in the namespace and ping from the namespace must be answered. IPv4 is required and IPv6 is
+tested when it sets up; missing namespace or veth gives `SKIP`. It never changes, flushes, reloads or
+stops the firewall, never touches NetworkManager profiles or Wi-Fi, asks NetworkManager to ignore only
+the temporary interface at runtime without writing a profile, removes leftovers by exact name first,
+and removes everything on success, failure, timeout or signal.

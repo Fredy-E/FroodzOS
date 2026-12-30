@@ -9,6 +9,11 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- Three new extra tests for `fz-stick-test.ps1 -Extra`, none run on the laptop yet. `firewall`: a temporary private network inside the
+  laptop tries to connect in and must be refused and counted, while connections out and ping still work; the rules are never changed.
+  `keepguard`: a small image file with the label `FROODZ_PERSIST` must be refused as "another disk" while the real partition is accepted
+  (new read-only `fz-persist --check-device`). `openfiles`: new `fz-open-test` opens 12 small sample files, takes a picture of the screen
+  and checks that the window really shows them. A request may now carry up to 12 extra tests.
 - Fan, step H3 (nothing here has set the fan on the laptop yet): new extra test `fantest` runs the bounded 20-second fan test and checks
   that control went back to the firmware; new `fz-fan-helper` raises the fan speed in steps from 58 C, reports with `--status` and gives
   control back on stop, error, unreadable sensors or a stopped fan. Its service is not enabled. See [docs/FAN.md](docs/FAN.md).

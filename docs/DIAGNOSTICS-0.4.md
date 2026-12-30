@@ -174,9 +174,10 @@ state and powers off after 30 s (only when the summary was saved to the stick).
   cannot be set, there is no extra restart: the summary records the recovery check as not run
   and the run still ends as asked. A malformed or older-than-6-hours request is refused and set
   aside, so a hang or power-off cannot loop it.
-- `--extra fan,fantest,bluetooth,audio,speakers` (or the request field `"extra"`) runs the small extra tests through
+- `--extra fan,fantest,bluetooth,audio,speakers,firewall,keepguard,openfiles` (or the request field `"extra"`)
+  runs the small extra tests through
   `fz-test-queue` after boot 2 and its optional legs, before a recovery hand-over and before the ending.
-  The list is kept in the persistent state across the restart and validated when read back; one summary
+  At most 12 ids may be listed. The list is kept in the persistent state across the restart and validated when read back; one summary
   row per item is added. A `FAIL`, `TIMEOUT` or `HUNG` item makes the overall verdict not `PASS`; `SKIP`
   does not. An empty list changes nothing in output or behaviour.
 - A pending state older than 6 hours is forgotten when a new test starts (a request from Windows also replaces a younger unfinished
@@ -191,8 +192,9 @@ state and powers off after 30 s (only when the summary was saved to the stick).
 read-only), `fantest` (`fz-fan test --yes --pwm 128 --seconds 20`, with its own limit of 40 s), `bluetooth`
 (adapter present in `/sys/class/bluetooth`, then a scan of at most 10 s with
 `bluetoothctl`; never pairs), `audio` (sound card in `/proc/asound/cards` and `amixer -c N controls`,
-read-only; plays nothing and records nothing) and `speakers` (left and right speaker check with its own
-limit of 50 s). `sudo fz-test-queue --items fan,fantest,bluetooth,audio --request-id ID` runs them in the order
+read-only; plays nothing and records nothing), `speakers` (left and right speaker check with its own
+limit of 50 s), `firewall` (limit 40 s), `keepguard` (limit 40 s) and `openfiles` (limit 240 s).
+`sudo fz-test-queue --items fan,fantest,bluetooth,audio --request-id ID` runs them in the order
 given; an unknown or repeated id is refused before anything runs, and no command text, path or argument
 comes from the request. Each item has its own time limit in the table; on timeout the whole process group
 is killed, except `fantest`: it first gets SIGTERM and a grace period (10 s) so the tool can return control,
@@ -204,6 +206,30 @@ starts its state `running` with the boot id is written atomically with fsync to
 with a one-line reason and duration. A failed or timed-out item never stops the next one. An item left
 `running` by an earlier boot id for the same request id is recorded as `HUNG` and not run again; finished
 items are not run twice for the same request id. `--status` shows the saved results.
+
+`firewall` proves with real TCP packets that incoming connections are refused. It creates a temporary
+network namespace `fztqfw` and veth pair `fztqfw0`/`fztqfw1` with private addresses checked against the
+addresses and routes in use, starts a tiny listener on the host side on a free high port and connects to
+it from the namespace: the connection must not get through and the drop counter in table `inet froodzos`
+(there is no other firewall command) must rise. Positive controls: the host must connect out to a
+listener inside the namespace and ping from the namespace must be answered. IPv4 is required; IPv6 is
+tested when it sets up. Namespace or veth unavailable is `SKIP` with the reason. The firewall is never
+changed, flushed, reloaded or stopped; NetworkManager is told to ignore only `fztqfw0` at runtime, with
+no profile written. Leftovers with those exact names are removed first and everything is removed on
+success, failure, timeout or signal.
+
+`keepguard` proves that `fz-persist` accepts only the partition on the start stick. It creates a sparse
+32 MB image in a private `/dev/shm/fz-keepguard` folder, runs `mkfs.ext4 -L FROODZ_PERSIST` only on that
+image file, attaches it read-write with `losetup`, and asks `fz-persist --check-device` (the same
+parent-disk decision as the real run, mounting and writing nothing): the labelled loop device must be
+refused with its normal reason. Positive control: the same option must accept the partition currently
+in use at `/run/fz-persist` (asked only, never mounted again). The real partition is never unmounted,
+relabelled, written or formatted. The loop device is detached and the folder deleted in every case, and
+leftovers of an earlier run are cleaned first by exact name.
+
+`openfiles` runs `/usr/local/bin/fz-open-test --json --seconds N` with its own time limit (240 s item
+limit, 20 s left for the queue); exit 0 is `PASS`, 1 `FAIL`, 3 `SKIP`, and its JSON must carry string
+fields `result` and `reason` matching the exit. A missing program is `SKIP` with the reason.
 
 `speakers` proves that each speaker makes sound without a person listening. In the live user's PipeWire
 session it records about 1.5 s of background, then for each side records while playing a 1.5 s sine tone
@@ -247,7 +273,7 @@ create itself. `tools/fz-stick-test.ps1` (elevated PowerShell) does, and only fo
 |---|---|
 | `Status` | shows the stick, the menu support, the firmware entry, a pending request; changes nothing |
 | `Setup -Yes` | creates ONE firmware entry `FroodzOS test stick (one-shot)` for `\EFI\BOOT\BOOTAA64.EFI` on the stick (`bcdedit /copy {bootmgr}`); it is not added to the normal boot order |
-| `Run -Yes [-Load] [-Recovery] [-Minutes N] [-Then windows, poweroff or stay] [-Restart] [-Extra fan,fantest,bluetooth,audio,speakers] [-NewKernel] [-PreviousKernel]` | sets the stick's one-shot menu entry (`next_entry=fz_selftest` on a new stick, or `fz_selftest_prev` with `-PreviousKernel`; `-NewKernel` still selects `fz_selftest_next` on an old stick and means the normal self-test on a new one; both together or a missing entry are refused before arming; otherwise it clears it), writes `FroodzOS-autorun\request.json` on the stick and sets a one-shot start (`bootsequence`) of that entry; with `-Restart` restarts after `-Delay` seconds (`shutdown /a` cancels); `-SignIn` makes that a restart after which Windows signs the last user in and locks the screen (its own restart sign-on; Windows refuses it on a managed laptop while Secure Boot is off). `-Recovery` (default off) adds the B3 leg described above; `-Extra` (default off) adds the extra tests described above and writes the field `extra` only when used |
+| `Run -Yes [-Load] [-Recovery] [-Minutes N] [-Then windows, poweroff or stay] [-Restart] [-Extra fan,fantest,bluetooth,audio,speakers,firewall,keepguard,openfiles] [-NewKernel] [-PreviousKernel]` | sets the stick's one-shot menu entry (`next_entry=fz_selftest` on a new stick, or `fz_selftest_prev` with `-PreviousKernel`; `-NewKernel` still selects `fz_selftest_next` on an old stick and means the normal self-test on a new one; both together or a missing entry are refused before arming; otherwise it clears it), writes `FroodzOS-autorun\request.json` on the stick and sets a one-shot start (`bootsequence`) of that entry; with `-Restart` restarts after `-Delay` seconds (`shutdown /a` cancels); `-SignIn` makes that a restart after which Windows signs the last user in and locks the screen (its own restart sign-on; Windows refuses it on a managed laptop while Secure Boot is off). `-Recovery` (default off) adds the B3 leg described above; `-Extra` (default off) adds the extra tests described above and writes the field `extra` only when used |
 | `OneShot -Yes [same options as Run]` | `Setup` (only when the entry is missing) and `Run` in one go; the stick is checked first, so nothing is created for a stick that is not ready. `tools/one-shot-bootnext.cmd` (copied to `FroodzOS-autorun\One-Shot BootNext.cmd` on the stick) asks for Administrator rights, shows what it will do, waits for a key press and runs `OneShot -Yes -Then windows -Restart -Delay 60` |
 | `Cancel` | withdraws the request and the one-shot start |
 | `Report` | prints the latest `fz-04-all-*.txt` summary from the stick |
@@ -260,7 +286,7 @@ returns to Windows.
 **On the stick.** The two test entries carry `fz_test_autorun=1`. With that flag, `fz_persist=1` and a request
 file, `fz-04-autorun.service` runs `fz-04-autorun`: it checks the request (version 1, id of letters, digits,
 `._-`, at most 12 hours old by a required `created_epoch`, 1 to 60 minutes, ending `windows`, `poweroff` or `stay`,
-optional `rearm`, optional `extra` list of at most 8 known extra test ids; any other field refuses the request), moves it to
+optional `rearm`, optional `extra` list of at most 12 known extra test ids; any other field refuses the request), moves it to
 `FroodzOS-autorun/done/` **before** starting anything (so it can never run twice), and starts
 `fz-04-all --auto --then <ending> [--load --minutes N]`. `--auto` waits for the desktop session and the
 app restore plus 120 s, then runs the first half. `sudo fz-04-autorun --check` shows what is pending.

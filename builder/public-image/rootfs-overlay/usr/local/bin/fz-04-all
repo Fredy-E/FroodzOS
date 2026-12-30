@@ -100,9 +100,10 @@ RUN_STAMP_RE = re.compile(r"^\d{8}T\d{6}Z$")
 RECOVERY_KEYS = frozenset(("version", "id", "created_epoch", "then", "rearm", "load_requested", "gate05",
                            "stamp", "started_epoch", "boot1", "boot2", "load", "android_before", "android_after",
                            "extra_tests", "dirs"))
-EXTRA_TEST_IDS = ("fan", "fantest", "bluetooth", "audio", "speakers")
-EXTRA_TEST_LIMITS = {"fan": 15.0, "fantest": 40.0, "bluetooth": 20.0, "audio": 10.0, "speakers": 50.0}
-MAX_EXTRA_TESTS = 8
+EXTRA_TEST_IDS = ("fan", "fantest", "bluetooth", "audio", "speakers", "firewall", "keepguard", "openfiles")
+EXTRA_TEST_LIMITS = {"fan": 15.0, "fantest": 40.0, "bluetooth": 20.0, "audio": 10.0, "speakers": 50.0,
+                     "firewall": 40.0, "keepguard": 40.0, "openfiles": 240.0}
+MAX_EXTRA_TESTS = 12
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 
 
@@ -275,7 +276,7 @@ def add_android_legs(results, before, after):
 
 
 def validate_extra_list(value):
-    """(list, why): a list of known extra test ids, unique, at most 8."""
+    """(list, why): a list of known extra test ids, unique, at most 12."""
     if not isinstance(value, list):
         return None, "extra must be a list of test ids"
     if len(value) > MAX_EXTRA_TESTS:
@@ -332,7 +333,10 @@ def add_extra_results(results, records):
               "fantest": "Bounded fan test (fz-fan test --yes --pwm 128 --seconds 20)",
               "bluetooth": "Bluetooth adapter and bounded scan",
               "audio": "Sound card and controls (read-only)",
-              "speakers": "Left and right speakers (tone recorded by the microphone)"}
+              "speakers": "Left and right speakers (tone recorded by the microphone)",
+              "firewall": "Firewall refuses incoming connections (veth test in a network namespace)",
+              "keepguard": "Keep files refuses a FROODZ_PERSIST partition on another disk",
+              "openfiles": "Open Anything check (fz-open-test --json)"}
     for record in records:
         item = record.get("id")
         if item not in EXTRA_TEST_IDS:
@@ -1488,7 +1492,8 @@ def main(argv=None):
                         help="after the second half, restart once into the text-console recovery entry and run "
                         "fz-04-recovery by itself (B3); the recovery entry still saves nothing")
     parser.add_argument("--extra", default="",
-                        help="comma-separated extra tests to run after the second half (fan, fantest, bluetooth, audio, speakers)")
+                        help="comma-separated extra tests to run after the second half (fan, fantest, bluetooth, "
+                             "audio, speakers, firewall, keepguard, openfiles)")
     parser.add_argument("--request-id", default="", help=argparse.SUPPRESS)
     parser.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)  # started by fz-04-autorun
     parser.add_argument("--delay", type=int, default=20, help="seconds before the restart (default 20)")
