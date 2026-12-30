@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Optional FROODZ_B slot in the image build, the switch wiring and resume refusal."""
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -131,7 +132,8 @@ class MakeUsbImageBehaviour(unittest.TestCase):
             result = self.run_make(value)
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
             captures.append((self.read_capture("sfdisk.in"), self.read_capture("mkfs.args"),
-                             self.read_capture("truncate.size"), self.read_capture("sudo.args")))
+                             self.read_capture("truncate.size"),
+                             re.sub(r"mkimg-mnt\.\w+", "mkimg-mnt.X", self.read_capture("sudo.args"))))
         self.assertEqual(captures[0], captures[1])
         sfdisk, mkfs, truncate, sudo = captures[0]
         self.assertEqual('label: gpt\nstart=2048, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="KESTREL_A64"\n', sfdisk)
