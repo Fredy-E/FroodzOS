@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""fz-fan-helper: small experimental fan control helper for the Lenovo 83N3.
+"""fz-fan-helper: fan control for the Lenovo 83N3 (on by default there).
 
 It reads the hottest thermal zone and fan RPM every 2 s. Below 55 C it leaves
 the fan to the firmware; from 58 C upward it takes control and sets PWM on a
 small curve, returning control at 54 C or below (4 C hysteresis). It always
-returns control on stop, error or signal. Off by default; see docs/FAN.md.
+returns control on stop, error or signal. See docs/FAN.md.
 """
 from __future__ import annotations
 
@@ -247,6 +247,7 @@ class FanHelper:
             with open(temporary, "w", encoding="utf-8") as stream:
                 json.dump(payload, stream, indent=2, sort_keys=True)
                 stream.write("\n")
+            os.chmod(temporary, 0o644)   # --status works without root
             os.replace(temporary, self.state_path)
         except OSError as exc:
             self.log("cannot write state %s: %s" % (self.state_path, exc))
@@ -519,7 +520,7 @@ def status(state_path=DEFAULT_STATE, out=None, err=None):
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="fz-fan-helper",
-        description="Small experimental fan control helper for the Lenovo "
+        description="Fan control for the Lenovo "
                     "83N3 (see docs/FAN.md).")
     parser.add_argument("--status", action="store_true",
                         help="print running state, control, RPM, PWM and "

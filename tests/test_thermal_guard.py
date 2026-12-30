@@ -41,7 +41,8 @@ class Harness:
         self.lines = []
         self.poweroffs = []
         self.dry_run = dry_run
-        self.config = config or tg.Config()
+        # the behaviour tests use fixed limits, whatever the shipped ones are
+        self.config = config or tg.Config(stage1_temp_c=90.0, release_temp_c=82.0, fast_step_temp_c=93.0)
         self.guard = self.make_guard()
 
     def make_guard(self, **overrides):
@@ -208,7 +209,7 @@ class ThermalGuardRuntime(unittest.TestCase):
                             for line in self.h.lines))
 
     def test_stage1_waits_for_the_configured_sample_count(self):
-        self.h.config = tg.Config(stage1_samples=4)
+        self.h.config = tg.Config(stage1_samples=4, stage1_temp_c=90.0, release_temp_c=82.0, fast_step_temp_c=93.0)
         self.h.reset()
         self.h.zone(0, "cpuss0-btm-thermal", 92.0)
         self.h.policy(0, 2600000, 300000,
@@ -622,7 +623,7 @@ class ThermalGuardRuntime(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("outside the safe range", result.stdout)
         self.assertIn("using built-in defaults", result.stdout)
-        self.assertIn("stage 1 90 C", result.stdout)
+        self.assertIn("stage 1 83 C", result.stdout)
 
     def test_pmic_zone_never_throttles_but_counts_for_stage2(self):
         self.h.zone(0, "pm8550-thermal", 96.0)
@@ -748,18 +749,18 @@ class ThermalGuardConfig(unittest.TestCase):
 
     def test_new_defaults_are_gradual(self):
         config = tg.Config()
-        self.assertEqual(config.stage1_temp_c, 90.0)
+        self.assertEqual(config.stage1_temp_c, 83.0)
         self.assertEqual(config.stage1_samples, 2)
-        self.assertEqual(config.release_temp_c, 82.0)
+        self.assertEqual(config.release_temp_c, 76.0)
         self.assertEqual(config.release_seconds, 20)
-        self.assertEqual(config.fast_step_temp_c, 93.0)
+        self.assertEqual(config.fast_step_temp_c, 88.0)
         self.assertEqual(config.fast_step_levels, 4)
         self.assertEqual(config.poll_seconds, 2)
         self.assertEqual(config.stage2_temp_c, 105.0)
         self.assertEqual(config.stage2_samples, 3)
 
     def test_fast_step_settings_are_validated(self):
-        for text in ("fast_step_temp_c = 90\n", "fast_step_temp_c = 89\n"):
+        for text in ("fast_step_temp_c = 83\n", "fast_step_temp_c = 82\n"):
             with self.assertRaises(tg.ConfigError):
                 self.load(text)
         for text in ("fast_step_temp_c = 98\n", "fast_step_temp_c = 99\n"):

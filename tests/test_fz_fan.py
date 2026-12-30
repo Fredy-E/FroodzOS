@@ -10,6 +10,7 @@ import io
 import json
 import os
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -734,6 +735,59 @@ class FanRelease(unittest.TestCase):
             self.assertIn("refused", h.err.getvalue())
 
 
+class FakeSystemctl:
+    def __init__(self, active, start_code=0):
+        self.active, self.start_code, self.calls = active, start_code, []
+
+    def __call__(self, argv, **_):
+        self.calls.append(argv[1:])
+        code = {"is-active": 0 if self.active else 3, "start": self.start_code}.get(argv[1], 0)
+        return subprocess.CompletedProcess(argv, code, "active\n" if self.active else "inactive\n", "")
+
+
+class FanHelperPause(unittest.TestCase):
+    UNIT = "fz-fan-helper.service"
+
+    def run_pause(self, runner, **options):
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            with fz.HelperPause(systemctl="systemctl", runner=runner, **options):
+                runner.calls.append("work")
+        return errors.getvalue()
+
+    def test_stops_a_running_service_and_starts_it_again(self):
+        runner = FakeSystemctl(True)
+        self.run_pause(runner)
+        self.assertEqual([["is-active", self.UNIT], ["stop", self.UNIT], "work", ["start", self.UNIT]], runner.calls)
+
+    def test_leaves_a_stopped_service_alone(self):
+        runner = FakeSystemctl(False)
+        self.run_pause(runner)
+        self.assertEqual([["is-active", self.UNIT], "work"], runner.calls)
+
+    def test_release_keeps_it_stopped_and_a_failed_start_is_loud(self):
+        runner = FakeSystemctl(True)
+        self.run_pause(runner, restart=False)
+        self.assertNotIn(["start", self.UNIT], runner.calls)
+        self.assertIn("ALARM", self.run_pause(FakeSystemctl(True, start_code=1)))
+
+    def test_no_systemctl_is_no_error(self):
+        def missing(*_, **__):
+            raise FileNotFoundError("systemctl")
+        with contextlib.redirect_stderr(io.StringIO()), fz.HelperPause(systemctl="x", runner=missing) as pause:
+            self.assertFalse(pause.paused)
+
+
+@unittest.skipIf(sys.platform == "win32", "fake sysfs tests need a POSIX host")
+class FanSupported(unittest.TestCase):
+    def test_only_this_laptop_and_no_word_to_the_controller(self):
+        for model, code in ((None, 0), ("Lenovo ThinkPad T14s Gen 6", 1)):
+            with tempfile.TemporaryDirectory(prefix="fz-fan-") as directory:
+                h = Harness(directory) if model is None else Harness(directory, dt_model=model)
+                self.assertEqual(code, h.tool().supported())
+                self.assertEqual([], h.bus.transfers)
+
+
 class FanWiring(unittest.TestCase):
     def test_script_is_stdlib_only_spdx_lf_and_uses_direct_i2c_rdwr(self):
         data = SCRIPT.read_bytes()
@@ -765,13 +819,13 @@ class FanWiring(unittest.TestCase):
         text = DOC.read_text(encoding="utf-8")
         self.assertNotIn("\r", text)
         self.assertLessEqual(len(text.splitlines()), 140)
-        self.assertIn("not yet run on the laptop", text.lower())
+        self.assertIn("not yet proven on the laptop", text.lower())
         for needle in (
                 "0x22", "0x30", "0x20", "0x23", "0x28", "0x82", "0x76",
                 "I2C_RDWR", "/sys/bus/i2c/devices",
                 "/geniqup@bc0000/i2c@b94000", "fz-thermal-guard",
                 "release", "Ctrl-C", "SIGTERM", "SIGHUP", "78", "70",
-                "75", "160", "fz-fan-helper", "fz_fan=1", "54", "--dry-run",
+                "75", "160", "fz-fan-helper", "fz_fan=0", "54", "--dry-run",
                 "--status", "WatchdogSec", "ExecStopPost",
                 "https://gitlab.com/openresearchtools/omarchy-slim3x/-/raw/"
                 "main/packages/fan/fan-daemon.py",

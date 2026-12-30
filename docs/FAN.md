@@ -3,7 +3,7 @@
 `fz-fan` is a standard-library Python tool for exactly one laptop: the Lenovo
 IdeaPad Slim 3 15Q8X10 (model 83N3, EC firmware 1.24.0). Fan reading has worked
 on the laptop (1,758 RPM at 35 C), and so has one bounded test that sets it.
-The helper, which controls it all the time, is **not yet run on the laptop**.
+The helper controls it all the time and is **on by default** on this laptop: with the firmware in charge the fan stayed at 0 RPM through a whole load (below).
 
 ## Commands
 
@@ -21,10 +21,11 @@ The helper, which controls it all the time, is **not yet run on the laptop**.
   three times; if it still fails it prints a loud `ALARM` and the result is
   FAIL. It writes `/run/froodzos/fz-fan-test.json` (or `--result PATH`) and
   prints `PASS` or `FAIL` with reasons.
+- `fz-fan supported` exits 0 on this laptop and 1 on any other computer.
 - `sudo fz-fan release` is the recovery command. Root only and identity
   checked, it sends only the 0x30 give-back command.
 
-## Experimental helper (`fz-fan-helper`)
+## Automatic control (`fz-fan-helper`)
 
 `fz-fan-helper` is one standard-library Python file. It reuses `fz-fan`'s own
 identity check, bus search and write allow-list (not copied byte sequences).
@@ -41,26 +42,20 @@ It polls the hottest zone and RPM every 2 s.
 
 Control starts at 58 C and returns to firmware at 54 C or below: 4 C
 hysteresis. Each curve step also has 4 C hysteresis before it steps down, and
-no change is made more often than every 5 s. PWM never goes below 100 or above
-160 while the helper has control. It starts at 100 because
-the firmware already ran 1,758 RPM at 35 C, faster than PWM 75 (about 1,500 RPM). The battery/CPU thermal guard stays in
+no change is made more often than every 5 s. PWM never goes below 100 or above 160 while the helper has control. It starts at 100 because the firmware already ran 1,758 RPM at 35 C, faster than PWM 75 (about 1,500 RPM). The battery/CPU thermal guard stays in
 charge: the helper never replaces or weakens `fz-thermal-guard`.
 
 It fails safe and gives control back to the firmware on stop, on any
 exception, on SIGTERM, SIGINT or SIGHUP, when temperature or RPM cannot be
 read three times in a row, and when RPM stays 0 for 10 s while it has control.
 The systemd unit has `Type=notify`, a watchdog (`WatchdogSec=15`),
-`ExecStopPost=/usr/local/sbin/fz-fan release`, `Restart=no`, and `After` and
+`ExecStopPost=/usr/local/sbin/fz-fan release`, a new start 30 s after a failure (at most 5 in 10 min), and `After` and
 `Requires` on `fz-thermal-guard`. A hung helper is killed by the watchdog and
 released by `ExecStopPost`.
 
-The unit is **off by default**: it is not enabled in the image and has
-`ConditionKernelCommandLine=fz_fan=1`; a normal boot never starts it. Start it
-by hand with `sudo /usr/local/sbin/fz-fan-helper` (or enable the unit and boot
-with `fz_fan=1`). No menu entry changed. The 20 s queue item is `fantest`
-(`fz-fan test --yes --pwm 128 --seconds 20`), not the helper; its queue limit
-is 40 s and on timeout the queue sends SIGTERM, waits for the three give-back
-retries, then runs `fz-fan release` once and says so.
+The unit starts with the system. `ExecCondition=fz-fan supported` skips it on every other computer, and `fz_fan=0` on the kernel command
+line turns it off. `fz-fan test` and `fz-05-load --fan-compare` pause it and start it again afterwards; `fz-fan release` stops it until the
+next start. The queue item `fantest` is `fz-fan test --yes --pwm 128 --seconds 20`, limit 40 s, then release.
 
 - `sudo fz-fan-helper --status` prints whether it runs, who has control, RPM,
   PWM and temperature from `/run/froodzos/fz-fan-helper.state`.
@@ -124,14 +119,21 @@ verified on real hardware, and never goes above 160.
 
 ## Comparison under load
 
-**Not yet run on the laptop.** `sudo fz-05-load --fan-compare --minutes 6` (each phase 2 to 15 minutes, stop at 95 C) runs the same
+`sudo fz-05-load --fan-compare --minutes 6` (each phase 2 to 15 minutes, stop at 95 C) runs the same
 all-core load twice: first with the firmware's fan control, then, after cooling down to 55 C or 6 minutes, with `fz-fan-helper` as a child.
 Every 5 s it records the hottest CPU zone, the fan RPM and the CPU speed cap. The check `fan-compare` is PASS when both phases ran in full
 and the firmware has control again; it does not say which side was cooler, the numbers beside it do. The helper always ends with SIGTERM and
 20 s of grace, and `fz-fan release` follows in every case. From Windows: One-Shot switches `-Gate05 -FanCompare`.
 
+Result on the laptop, 2026-12-31, 6 minutes each, processor limit then at 90 C:
+
+| Control | Fan | Highest | Last minute | Processor speed (mean / lowest) |
+|---|---|---|---|---|
+| firmware | 0 RPM all the time | 90.7 C | 87.2 C, rising | 74 % / 65 % |
+| helper | about 3,150 RPM | 89.6 C | 84.2 C | 95 % / 88 % |
+
+Why the firmware does not start the fan is not known; it may wait for temperature reports that this tool does not send on purpose.
+
 ## Not yet proven on the laptop
 
-The bounded test passed on the laptop on 2026-12-30: 1,782 RPM rose to 2,802 RPM at PWM 128, then the firmware took over again. The helper,
-its curve, its watchdog and its fail-safes are unit-tested only against a simulated controller. The controller may ignore some PWM values,
-spin up slowly or report RPM late.
+The helper as a service from the start of the system, its watchdog and its fail-safes; and a full load below 85 C with the 83 C limit.
