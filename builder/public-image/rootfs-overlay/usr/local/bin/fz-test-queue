@@ -81,6 +81,8 @@ SOUND_TMP_ROOT = "/dev/shm"
 SOUND_RECORD_ARGS = ("--rate=48000", "--channels=1", "--format=s16")
 SOUND_VOLUME_TARGET = "@DEFAULT_AUDIO_SINK@"
 SOUND_TITLES = {"left": "Left speaker", "right": "Right speaker"}
+SOUND_PLAY_LIMIT_S = 10.0
+SPEAKER_BUS_POWER = "/sys/bus/platform/devices/6b10000.soundwire/power"
 SOUND_ITEM_TITLE = "Left and right speakers (tone recorded by the microphone)"
 FAN_TEST_ARGS = ("test", "--yes", "--pwm", "128", "--seconds", "20")
 FAN_TEST_TIMEOUT_S = 40.0
@@ -771,15 +773,30 @@ def _record_clip(session, path, play_path, deadline):
             if not player:
                 player_error = "pw-play is not installed"
             else:
-                rc, _out, timed_out = run_command(player, _remaining(deadline))
-                if timed_out:
+                left = _remaining(deadline)
+                rc, _out, timed_out = run_command(player, min(left, SOUND_PLAY_LIMIT_S))
+                if timed_out and left <= SOUND_PLAY_LIMIT_S:
                     raise _SoundTimeout()
-                if rc != 0:
+                if timed_out:   # the tone is much shorter: PipeWire waits for a sound card that does not open
+                    player_error = "playback did not start within %g s" % SOUND_PLAY_LIMIT_S
+                elif rc != 0:
                     player_error = "player exited %s" % rc
             _sleep_for(SOUND_TAIL_S, deadline)
     finally:
         _stop_process(recorder)
     return player_error
+
+
+def speaker_bus_text():
+    """Power state of the speaker amplifiers' bus (read-only), or an empty text where there is none."""
+    values = []
+    for name in ("control", "runtime_status"):
+        try:
+            with open(os.path.join(SPEAKER_BUS_POWER, name), encoding="ascii") as stream:
+                values.append(stream.read().strip())
+        except OSError:
+            return ""
+    return "; speaker bus power %s, %s" % tuple(values)
 
 
 def empty_sound_metrics():
@@ -845,12 +862,12 @@ def item_speakers(timeout):
         missing = [name for name, _f, _c in SOUND_TARGETS if not metrics[name]["heard"]]
         levels = side_levels_text(metrics)
         if not missing:
-            return "PASS", "both speakers heard: " + levels
+            return "PASS", "both speakers heard: " + levels + speaker_bus_text()
         reason = "%s not heard: %s" % (" and ".join(missing), levels)
         error_bits = ["%s %s" % (name, errors[name]) for name, _f, _c in SOUND_TARGETS if errors.get(name)]
         if error_bits:
             reason += "; " + "; ".join(error_bits)
-        return "FAIL", reason
+        return "FAIL", reason + speaker_bus_text()
     except _SoundTimeout:
         return "TIMEOUT", "timed out after %g s" % timeout
     except Exception as exc:  # noqa: BLE001 - one broken item must not hide the cleanup below
@@ -956,6 +973,8 @@ def item_openfiles(timeout):
     if result != expected:
         return "FAIL", "fz-open-test exit %s means %s but JSON result is %r" % (rc, expected, data["result"])
     reason = data["reason"].strip() or ("fz-open-test: " + expected.lower())
+    if str(data.get("picture_tool", "")).startswith("fz-screen"):
+        reason += "; pictures from " + str(data["picture_tool"])
     return expected, one_line(reason)
 
 

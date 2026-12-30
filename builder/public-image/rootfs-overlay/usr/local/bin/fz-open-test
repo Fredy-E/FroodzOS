@@ -10,7 +10,7 @@ process holding the file open), takes a screen picture with spectacle and judges
 and PDF samples must show four large colour fields; text, HTML, archive and other samples must
 show a non-blank changed area. A blank or single-colour window fails. Window titles come from a
 small temporary KWin script loaded through busctl and read from the user journal; screenshots
-use spectacle, both present in the image. Only the sample files are ever opened; Windows,
+use spectacle or, when that saves nothing, fz-screen; all are in the image. Only the sample files are ever opened; Windows,
 Android, AppImage and package files are never created or opened, and nothing uses the network.
 
 Exit codes: 0 PASS, 1 FAIL, 2 usage, 3 SKIP (no desktop session or no usable screenshot tool).
@@ -34,6 +34,7 @@ import zipfile
 import zlib
 from collections import namedtuple
 
+FZ_SCREEN = "/usr/local/sbin/fz-screen"
 Image = namedtuple("Image", "width height rgb")
 
 # No CSV or office file: without an office program fz-open hands those to a web page.
@@ -802,6 +803,7 @@ class RealBackend(object):
         self.close_scripts = []
         self.took_any = False
         self.shot_seconds = shot_seconds
+        self.picture_tool = "spectacle"
 
     def now(self):
         return time.monotonic()
@@ -886,6 +888,29 @@ class RealBackend(object):
         return rc
 
     def screenshot(self, path):
+        """The desktop's own program first; if it saves nothing, what the display driver shows (fz-screen) from then on."""
+        if self.picture_tool == "spectacle":
+            try:
+                return self.spectacle_picture(path)
+            except ScreenshotError as exc:
+                if not self.tools.get("fz_screen"):
+                    raise
+                data = self.driver_picture(str(exc))
+                self.picture_tool = "fz-screen (%s)" % exc
+                return data
+        return self.driver_picture("")
+
+    def driver_picture(self, before):
+        try:
+            res = subprocess.run(["sudo", "-n", self.tools["fz_screen"], "-"], env=self.env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=self.shot_seconds)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ScreenshotError("%s; fz-screen: %s" % (before, exc))
+        if res.returncode != 0 or not res.stdout:
+            raise ScreenshotError("%s; %s" % (before, " ".join(res.stderr.decode("utf-8", "replace").split())[:160]))
+        return res.stdout
+
+    def spectacle_picture(self, path):
         tool = self.tools["spectacle"]
         rc, out = self.run(screenshot_argv(tool, path), self.shot_seconds, capture=True)
         try:
@@ -1218,7 +1243,8 @@ def main(argv=None):
         emit(payload, opts["json"])
         return 3
     tools = {"fz_open": shutil.which("fz-open"), "spectacle": shutil.which("spectacle"),
-             "busctl": shutil.which("busctl"), "journalctl": shutil.which("journalctl")}
+             "busctl": shutil.which("busctl"), "journalctl": shutil.which("journalctl"),
+             "fz_screen": FZ_SCREEN if os.path.exists(FZ_SCREEN) else None}
     if not tools["spectacle"]:
         payload = {"result": "SKIP",
                    "reason": "no usable screenshot tool (spectacle not found)", "files": []}
@@ -1240,6 +1266,7 @@ def main(argv=None):
         backend.setup_watch()
         try:
             payload, code = run_suite(items, workspace, opts, backend)
+            payload["picture_tool"] = getattr(backend, "picture_tool", "")
         except ToolUnusable as exc:
             payload = {"result": "SKIP",
                        "reason": "no usable screenshot tool (%s)" % exc, "files": []}

@@ -575,6 +575,26 @@ class RuntimeTests(unittest.TestCase):
             backend.screenshot(path)
         self.assertFalse(os.path.exists(path))
 
+    def test_picture_from_the_display_driver_when_spectacle_saves_nothing(self):
+        workspace, _samples = self.make_workspace()
+        backend = M.RealBackend({"spectacle": "/usr/bin/spectacle", "fz_screen": "/usr/local/sbin/fz-screen"}, {}, workspace, "tok3")
+        spectacle, driver = [], []
+        backend.run = lambda argv, timeout=20, capture=False, env=None: (spectacle.append(argv), (0, ""))[1]
+        old = M.subprocess.run
+
+        def fake(argv, **_kw):
+            driver.append(argv)
+            return M.subprocess.CompletedProcess(argv, 0, b"PNG", b"")
+        M.subprocess.run = fake
+        try:
+            path = os.path.join(workspace, "shot.png")
+            self.assertEqual([backend.screenshot(path), backend.screenshot(path)], [b"PNG", b"PNG"])
+        finally:
+            M.subprocess.run = old
+        self.assertEqual(len(spectacle), 1)   # not tried again once it saved nothing
+        self.assertEqual(driver, [["sudo", "-n", "/usr/local/sbin/fz-screen", "-"]] * 2)
+        self.assertIn("spectacle wrote no picture", backend.picture_tool)
+
 
 if __name__ == "__main__":
     unittest.main()

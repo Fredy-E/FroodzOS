@@ -1,0 +1,147 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-screen: save exactly what the display shows as a PNG, without help from the desktop.
+
+Usage: sudo fz-screen FILE.png     (an existing file is never overwritten)
+       sudo fz-screen - > FILE.png
+
+It asks the display driver (DRM) for the picture that is on the screen now and only reads it.  This works on the software-rendered
+desktop, on the text console and when the desktop's own screenshot program saves nothing.  The mouse pointer may be missing.
+Exit codes: 0 saved, 1 no readable picture, 2 usage.
+"""
+import ctypes
+import glob
+import mmap
+import os
+import struct
+import sys
+import zlib
+
+try:
+    import fcntl
+except ImportError:   # Windows: only the tests of the picture functions run there
+    fcntl = None
+
+UNIVERSAL_PLANES = 2
+FB_MODIFIERS = 2
+RED_AT = {b"XR24": 2, b"AR24": 2, b"XB24": 0, b"AB24": 0}   # place of the red byte; green is always byte 1
+
+
+def code(number, size, direction=3):
+    return (direction << 30) | (size << 16) | (0x64 << 8) | number
+
+
+def planes(fd):
+    """Numbers of the framebuffers that are on a screen now."""
+    fcntl.ioctl(fd, code(0x0D, 16, 1), struct.pack("QQ", UNIVERSAL_PLANES, 1))
+    ids = (ctypes.c_uint32 * 256)()
+    ask = bytearray(struct.pack("QII", ctypes.addressof(ids), len(ids), 0))
+    fcntl.ioctl(fd, code(0xB5, 16), ask)
+    found = []
+    for plane in list(ids)[:min(struct.unpack("QII", ask)[1], len(ids))]:
+        one = bytearray(struct.pack("6IQ", plane, 0, 0, 0, 0, 0, 0))
+        fcntl.ioctl(fd, code(0xB6, 32), one)
+        _, crtc, picture = struct.unpack_from("3I", one)
+        if crtc and picture and picture not in found:
+            found.append(picture)
+    return found
+
+
+def describe(fd, picture):
+    info = bytearray(104)
+    struct.pack_into("I", info, 0, picture)
+    fcntl.ioctl(fd, code(0xCE, 104), info)
+    _, width, height, kind, flags = struct.unpack_from("5I", info)
+    return {"width": width, "height": height, "format": struct.pack("<I", kind), "handle": struct.unpack_from("I", info, 20)[0],
+            "pitch": struct.unpack_from("I", info, 36)[0], "offset": struct.unpack_from("I", info, 52)[0],
+            "modifier": struct.unpack_from("Q", info, 72)[0] if flags & FB_MODIFIERS else 0}
+
+
+def why_not(info):
+    """A reason why this framebuffer cannot be read as a plain picture, or an empty text."""
+    if info["format"] not in RED_AT:
+        return "picture format %r is not supported" % info["format"].decode("ascii", "replace")
+    if info["modifier"]:
+        return "the picture is stored in a graphics-chip layout"
+    if not info["handle"]:
+        return "the driver does not hand out the picture"
+    if not 0 < info["width"] <= 16384 or not 0 < info["height"] <= 16384 or info["pitch"] < info["width"] * 4:
+        return "impossible picture size"
+    return ""
+
+
+def to_rgb(row, red):
+    out = bytearray(len(row) // 4 * 3)
+    out[0::3], out[1::3], out[2::3] = row[red::4], row[1::4], row[2 - red::4]
+    return bytes(out)
+
+
+def png(width, height, rows):
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(b"\0" + row for row in rows), 6)) + chunk(b"IEND", b""))
+
+
+def read_picture(fd, info):
+    ask = bytearray(struct.pack("IIQ", info["handle"], 0, 0))
+    fcntl.ioctl(fd, code(0xB3, 16), ask)
+    size = info["offset"] + info["pitch"] * info["height"]
+    red, width = RED_AT[info["format"]], info["width"] * 4
+    with mmap.mmap(fd, size, mmap.MAP_SHARED, mmap.PROT_READ, offset=struct.unpack("IIQ", ask)[2]) as memory:
+        starts = range(info["offset"], size, info["pitch"])
+        return png(info["width"], info["height"], [to_rgb(memory[at:at + width], red) for at in starts])
+
+
+def grab(pattern="/dev/dri/card*"):
+    """(PNG bytes, "") of the largest picture on a screen, or (None, reason)."""
+    reasons = []
+    for card in sorted(glob.glob(pattern)):
+        try:
+            fd = os.open(card, os.O_RDWR | os.O_CLOEXEC)
+        except OSError as exc:
+            reasons.append("%s: %s" % (card, exc.strerror))
+            continue
+        try:
+            shown = sorted((describe(fd, picture) for picture in planes(fd)), key=lambda i: -i["width"] * i["height"])
+            for info in shown:
+                reason = why_not(info)
+                if not reason:
+                    return read_picture(fd, info), ""
+                reasons.append("%s: %s" % (card, reason))
+            if not shown:
+                reasons.append("%s: nothing is shown" % card)
+        except (OSError, ValueError) as exc:
+            reasons.append("%s: %s" % (card, exc))
+        finally:
+            os.close(fd)
+    return None, "; ".join(reasons) or "no display driver found"
+
+
+def main(argv):
+    if len(argv) != 1 or argv[0] in ("-h", "--help") or (argv[0].startswith("-") and argv[0] != "-"):
+        print(__doc__.strip(), file=sys.stderr)
+        return 0 if argv in (["-h"], ["--help"]) else 2
+    if os.geteuid() != 0:
+        print("fz-screen: run it with sudo", file=sys.stderr)
+        return 2
+    data, reason = grab()
+    if data is None:
+        print("fz-screen: " + reason, file=sys.stderr)
+        return 1
+    try:
+        if argv[0] == "-":
+            sys.stdout.buffer.write(data)
+            sys.stdout.buffer.flush()
+        else:
+            with open(argv[0], "xb") as out:
+                out.write(data)
+            print("saved " + argv[0], file=sys.stderr)
+    except OSError as exc:
+        print("fz-screen: %s" % exc, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
