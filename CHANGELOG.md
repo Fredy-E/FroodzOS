@@ -9,6 +9,9 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- 0.6: the start menu recognises a virtual machine and leaves out the four laptop options there. In every other case, also when the machine is
+  not recognised, the options stay as they were.
+- 0.9: `tools/make-sbom.py` (list of all contents), `tools/make-build-record.py` and `tools/compare-roots.py`. Not part of the build yet.
 - 0.6: `FZ_SLOTS=1` builds an image with room for the second system copy (off by default; the normal image does not change), and
   `tools/make-update.py` makes signed update folders. `fz-update` now checks the space first and replaces the unused copy; before, a second
   update would have run out of room. The real signing key is still an open choice of the owner.
