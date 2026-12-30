@@ -178,8 +178,8 @@ class EnduranceReportTests(unittest.TestCase):
             for index in range(10):
                 write_boot(mixed, "m%d" % index, [("fz-04-boot1-1.json", report(
                     utc="20260101T0000%02dZ" % index, build="one" if index < 6 else "two"))])
-            goal = goal_by_name(json_report(mixed)[1], "10 clean starts in a row")
-            self.assertEqual((goal["status"], goal["count"]), ("not met", 6))
+            row = goal_by_name(json_report(mixed)[1], "10 clean starts in a row")
+            self.assertEqual((row["status"], row["count"]), ("not met", 6))
             self.assertEqual(goal["count"], 10)
             self.assertEqual(goal["proof"], ["s%d" % i for i in range(10)])
     def test_exit_codes_and_no_files_written(self):
