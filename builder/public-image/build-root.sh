@@ -122,6 +122,11 @@ for u in fz-smartlog fz-record-journald fz-record-kernel; do sudo ln -sf ../$u.s
 # before systemd-udevd: the internal NVMe disk must be read-only before udev, udisks2 or a desktop can act on it
 sudo ln -sf ../fz-internal-disk-ro.service "$BASE/merged/etc/systemd/system/sysinit.target.wants/fz-internal-disk-ro.service"
 for u in fz-debug-boot fz-ui-capture fz-waydroid-logcat; do sudo ln -sf ../$u.service "$BASE/merged/etc/systemd/system/multi-user.target.wants/$u.service"; done
+# update slots (0.6): enable mark-good only for an image built with the two-slot switch (FZ_SLOTS=1)
+if [ "${FZ_SLOTS:-0}" = 1 ]; then
+  for u in fz-update-mark-good; do sudo ln -sf ../$u.service "$BASE/merged/etc/systemd/system/multi-user.target.wants/$u.service"; done
+  echo "update slots: fz-update-mark-good.service enabled"
+fi
 sudo ln -sf ../fz-ui-shots.timer "$BASE/merged/etc/systemd/system/timers.target.wants/fz-ui-shots.timer"
 # terminal recorder hook: Arch non-login interactive bash only reads /etc/bash.bashrc; the hook is a no-op without fz_record=full
 BR="$BASE/merged/etc/bash.bashrc"

@@ -32,6 +32,8 @@ KERNEL_DIR=${FZ_KERNEL_DIR:-$T/kernel-r53}
 NEXT_DIR=${FZ_NEXT_KERNEL_DIR:-$T/kernel-next}
 C=${FZ_CANDIDATE_DIR:-/mnt/d/FroodzOS-ARM64/maverick-dev-candidate-20261110}   # where qemu-public.py reads the menu and writes its logs
 VER=${CAND_VER:-0.5.0-dev.1}
+case "${FZ_SLOTS:-}" in ''|0|1) ;; *) echo "FZ_SLOTS must be 1 or unset" >&2; exit 2 ;; esac
+SLOTS=${FZ_SLOTS:-0}
 
 # pins
 LOWER_SFS=$B/airootfs-r46.sfs
@@ -75,6 +77,16 @@ REC=$W/record.txt
 export FZ_FONT_DIR=$B/fonts PYTHONDONTWRITEBYTECODE=1
 
 rec() { mkdir -p "$W"; echo "$*" >> "$REC"; }
+
+root_slots() {
+  if [ -f "$REC" ] && grep -qx 'slots 1' "$REC"; then echo 1; return; fi
+  if [ -f "$W/root-build.log" ] && grep -qF 'update slots: fz-update-mark-good.service enabled' "$W/root-build.log"; then echo 1; return; fi
+  echo 0
+}
+check_slots_match() {
+  built=$(root_slots)
+  [ "$built" = "$SLOTS" ] || die "root was built with FZ_SLOTS=$built but this stage has FZ_SLOTS=$SLOTS; rebuild the root with the same switch"
+}
 
 stage_check() {
   [ -e "$W" ] && [ -z "${CAND_RESUME:-}" ] && die "$W exists (a candidate name is used once; CAND_RESUME=1 to continue the same build)"
@@ -129,6 +141,7 @@ stage_root() {
   echo "extra packages: $pkgs"
   env LOWERSFS="$LOWER_SFS" PINSHA="$LOWER_SHA" FZ_ADD_ONLY=1 OUTNAME="$NAME" VER_ID="$VER" BUILD_ID="$CAND_BUILD_ID" \
       PKGS="$pkgs" OVL="$PI/rootfs-overlay" FZ_KERNEL_BACKSTOP_FILE="$pin" FZ_NEXT_KERNEL_DIR="$NEXT_DIR" FZ_NEXT_KERNEL_PIN="$npin" \
+      FZ_SLOTS="$SLOTS" \
       bash "$PI/build-root.sh" > "$W/root-build.log" 2>&1
   rc=$?
   tail -n 6 "$W/root-build.log"
@@ -136,6 +149,10 @@ stage_root() {
   grep -q "kernel backstop pin installed" "$W/root-build.log" || die "the kernel pin was not installed"
   grep -q "newer kernel $(next_value release) installed" "$W/root-build.log" || die "the newer kernel's modules were not installed"
   grep -q "bluetooth.service enabled" "$W/root-build.log" || die "bluetooth.service was not enabled (is bluez in the root?)"
+  if [ "$SLOTS" = 1 ]; then
+    grep -q "update slots: fz-update-mark-good.service enabled" "$W/root-build.log" || die "fz-update-mark-good.service was not enabled"
+    rec "slots 1"
+  fi
   sha256sum "$SFS" | tee "$SFS.sha256"
   rec "root $SFS sha256 $(sha "$SFS") size $(stat -c %s "$SFS")"
   rec "extra packages: $pkgs"
@@ -193,17 +210,32 @@ stage_uki() {
 }
 
 stage_menu() {
+  check_slots_match
   mkdir -p "$(dirname "$CFG")"
   [ -e "$CFG" ] && die "$CFG exists"
-  python3 -B "$PI/make-menu-release.py" --version "$VER" --next-kernel "$(next_value release | cut -d- -f1)" --out "$CFG" || die "menu generation failed"
+  if [ "$SLOTS" = 1 ]; then
+    python3 -B "$PI/make-menu-release.py" --version "$VER" --next-kernel "$(next_value release | cut -d- -f1)" --slots --out "$CFG" || die "menu generation failed"
+  else
+    python3 -B "$PI/make-menu-release.py" --version "$VER" --next-kernel "$(next_value release | cut -d- -f1)" --out "$CFG" || die "menu generation failed"
+  fi
   grub-script-check "$CFG" || die "grub-script-check failed on the menu"
   rec "menu $CFG sha256 $(sha "$CFG")"
   echo "MENU_OK"
 }
 
 stage_image() {
+  check_slots_match
   [ -e "$IMG" ] && die "$IMG exists"
-  bash "$PI/make-usb-image.sh" "$IMG" "$SFS" froodzos "$CFG" "$UKI1" "$UKI2" "$UKI3" > "$W/mkimg.out" 2>&1 || { tail -n 8 "$W/mkimg.out"; die "image build failed"; }
+  if [ "$SLOTS" = 1 ]; then
+    payload_mib=$(stat -c %s "$SFS" "$CFG" "$UKI1" "$UKI2" "$UKI3" | awk '{s+=$1} END {print int((s + 1048575) / 1048576)}')
+    grub_bytes=$(du -sb /usr/lib/grub/arm64-efi 2>/dev/null | cut -f1) || grub_bytes=0
+    grub_mib=$(( (${grub_bytes:-0} + 1048575) / 1048576 ))
+    slot_b_mib=$(( payload_mib + grub_mib + 8 + 64 ))
+    env FZ_SLOT_B_MIB="$slot_b_mib" bash "$PI/make-usb-image.sh" "$IMG" "$SFS" froodzos "$CFG" "$UKI1" "$UKI2" "$UKI3" > "$W/mkimg.out" 2>&1 || { tail -n 8 "$W/mkimg.out"; die "image build failed"; }
+    rec "slots 1 slot_b_mib $slot_b_mib"
+  else
+    env FZ_SLOT_B_MIB=0 bash "$PI/make-usb-image.sh" "$IMG" "$SFS" froodzos "$CFG" "$UKI1" "$UKI2" "$UKI3" > "$W/mkimg.out" 2>&1 || { tail -n 8 "$W/mkimg.out"; die "image build failed"; }
+  fi
   tail -n 4 "$W/mkimg.out"
   rec "image $IMG sha256 $(cat "$IMG.sha256") size $(stat -c %s "$IMG")"
   echo "IMAGE_OK"

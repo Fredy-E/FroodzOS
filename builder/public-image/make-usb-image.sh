@@ -8,6 +8,8 @@
 # Layout written:  /EFI/BOOT/BOOTAA64.EFI  /EFI/Linux/<uki>  /boot/grub/grub.cfg  /boot/grub/arm64-efi/*.mod
 #                  /<basedir>/aarch64/airootfs.sfs
 # Environment: FZ_FONT_DIR (optional dir of .pf2 fonts copied to /boot/grub/fonts).
+#              FZ_SLOT_B_MIB (optional whole MiB): add an empty FAT32 FROODZ_B partition after KESTREL_A64.
+#              FZ_GRUBDIR (optional, default /usr/lib/grub/arm64-efi) for the GRUB module directory.
 set -euo pipefail
 OUT=$1; SFS=$2; BASE=$3; CFG=$4; shift 4
 
@@ -23,7 +25,7 @@ done
 
 W=$(mktemp -d /tmp/mkimg.XXXXXX)
 trap 'rm -rf "$W"' EXIT
-GRUBDIR=/usr/lib/grub/arm64-efi
+GRUBDIR=${FZ_GRUBDIR:-/usr/lib/grub/arm64-efi}
 test -d "$GRUBDIR" || { echo "no $GRUBDIR (install the grub package)"; exit 2; }
 
 # embedded config: find the partition by label, then load the real menu from it
@@ -39,11 +41,36 @@ grub-mkstandalone -O arm64-efi -o "$W/BOOTAA64.EFI" --modules="$MODS" "boot/grub
 BYTES=$(stat -c %s "$SFS" "$CFG" "$W/BOOTAA64.EFI" "$@" | awk '{s+=$1} END {print s}')
 MOD_BYTES=$(du -sb "$GRUBDIR" | cut -f1)
 TOTAL=$(( (BYTES + MOD_BYTES) * 105 / 100 + 64*1024*1024 ))
-MIB=$(( (TOTAL + 1048575) / 1048576 + 2 + ${FZ_IMG_SLACK_MB:-0} ))   # FZ_IMG_SLACK_MB: extra free MiB (QEMU recorder tests need > 3 GB free on the stick)
-rm -f "$OUT"; truncate -s "${MIB}M" "$OUT"
-printf 'label: gpt\nstart=2048, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="KESTREL_A64"\n' | sfdisk --quiet "$OUT"
-PART_SECT=$(( (MIB * 2048) - 2048 - 2048 ))          # leave the GPT backup area at the end
-mkfs.vfat -F 32 -n KESTREL_A64 --offset 2048 "$OUT" $(( PART_SECT / 2 )) >/dev/null
+SLOT_B_MIB=${FZ_SLOT_B_MIB:-0}
+if [ -n "${FZ_SLOT_B_MIB:-}" ]; then
+  case "$FZ_SLOT_B_MIB" in
+    ''|*[!0-9]*) echo "FZ_SLOT_B_MIB must be a whole number of MiB (got: $FZ_SLOT_B_MIB)"; exit 2 ;;
+  esac
+  SLOT_B_MIB=$((10#$FZ_SLOT_B_MIB))
+fi
+SYS_BYTES=$(stat -c %s "$SFS" "$@" | awk '{s+=$1} END {print s}')
+MIN_SLOT_B_MIB=$(( (SYS_BYTES + 64*1024*1024 + 1048575) / 1048576 ))
+if [ "$SLOT_B_MIB" -ne 0 ] && [ "$SLOT_B_MIB" -lt "$MIN_SLOT_B_MIB" ]; then
+  echo "FZ_SLOT_B_MIB=$SLOT_B_MIB MiB is too small: this image's system files need at least ${MIN_SLOT_B_MIB} MiB (system files plus 64 MiB free)"
+  exit 2
+fi
+if [ "$SLOT_B_MIB" -eq 0 ]; then
+  MIB=$(( (TOTAL + 1048575) / 1048576 + 2 + ${FZ_IMG_SLACK_MB:-0} ))   # FZ_IMG_SLACK_MB: extra free MiB (QEMU recorder tests need > 3 GB free on the stick)
+  rm -f "$OUT"; truncate -s "${MIB}M" "$OUT"
+  printf 'label: gpt\nstart=2048, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="KESTREL_A64"\n' | sfdisk --quiet "$OUT"
+  PART_SECT=$(( (MIB * 2048) - 2048 - 2048 ))          # leave the GPT backup area at the end
+  mkfs.vfat -F 32 -n KESTREL_A64 --offset 2048 "$OUT" $(( PART_SECT / 2 )) >/dev/null
+else
+  A_MIB=$(( (TOTAL + 1048575) / 1048576 + 2 + ${FZ_IMG_SLACK_MB:-0} ))
+  MIB=$(( A_MIB + SLOT_B_MIB ))
+  PART_SECT=$(( (A_MIB - 2) * 2048 ))                   # KESTREL_A64 ends 1 MiB before the old end, on a 1 MiB boundary
+  B_START=$(( 2048 + PART_SECT ))                       # directly after KESTREL_A64, aligned to 1 MiB
+  B_SECT=$(( SLOT_B_MIB * 2048 ))
+  rm -f "$OUT"; truncate -s "${MIB}M" "$OUT"
+  printf 'label: gpt\nstart=2048, size=%d, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="KESTREL_A64"\nstart=%d, size=%d, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="FROODZ_B"\n' "$PART_SECT" "$B_START" "$B_SECT" | sfdisk --quiet "$OUT"
+  mkfs.vfat -F 32 -n KESTREL_A64 --offset 2048 "$OUT" $(( PART_SECT / 2 )) >/dev/null
+  mkfs.vfat -F 32 -n FROODZ_B --offset "$B_START" "$OUT" $(( B_SECT / 2 )) >/dev/null
+fi
 MNT=$(mktemp -d /tmp/mkimg-mnt.XXXXXX)
 sudo mount -t vfat -o loop,offset=1048576,uid="$(id -u)",gid="$(id -g)",umask=022 "$OUT" "$MNT"
 trap 'sudo umount "$MNT" 2>/dev/null || true; rm -rf "$W" "$MNT"' EXIT
