@@ -174,7 +174,7 @@ state and powers off after 30 s (only when the summary was saved to the stick).
   cannot be set, there is no extra restart: the summary records the recovery check as not run
   and the run still ends as asked. A malformed or older-than-6-hours request is refused and set
   aside, so a hang or power-off cannot loop it.
-- `--extra fan,bluetooth,audio` (or the request field `"extra"`) runs the small extra tests through
+- `--extra fan,bluetooth,audio,speakers` (or the request field `"extra"`) runs the small extra tests through
   `fz-test-queue` after boot 2 and its optional legs, before a recovery hand-over and before the ending.
   The list is kept in the persistent state across the restart and validated when read back; one summary
   row per item is added. A `FAIL`, `TIMEOUT` or `HUNG` item makes the overall verdict not `PASS`; `SKIP`
@@ -189,15 +189,31 @@ state and powers off after 30 s (only when the summary was saved to the stick).
 
 `fz-test-queue --list` shows the known test ids, a fixed table in the tool: `fan` (`fz-fan status --json`,
 read-only), `bluetooth` (adapter present in `/sys/class/bluetooth`, then a scan of at most 10 s with
-`bluetoothctl`; never pairs) and `audio` (sound card in `/proc/asound/cards` and `amixer -c N controls`,
-read-only; plays nothing and records nothing). `sudo fz-test-queue --items fan,bluetooth,audio --request-id ID`
-runs them in the order given; an unknown or repeated id is refused before anything runs, and no command
-text, path or argument comes from the request. Each item has its own time limit in the table; on timeout
-the whole process group is killed. Before an item starts its state `running` with the boot id is written
-atomically with fsync to `accept/fz-test-queue.json` on the persistent partition; afterwards `PASS`, `FAIL`,
-`SKIP` or `TIMEOUT` with a one-line reason and duration. A failed or timed-out item never stops the next
-one. An item left `running` by an earlier boot id for the same request id is recorded as `HUNG` and not
-run again; finished items are not run twice for the same request id. `--status` shows the saved results.
+`bluetoothctl`; never pairs), `audio` (sound card in `/proc/asound/cards` and `amixer -c N controls`,
+read-only; plays nothing and records nothing) and `speakers` (left and right speaker check with its own
+limit of 50 s). `sudo fz-test-queue --items fan,bluetooth,audio --request-id ID` runs them in the order
+given; an unknown or repeated id is refused before anything runs, and no command text, path or argument
+comes from the request. Each item has its own time limit in the table; on timeout the whole process group
+is killed. Before an item starts its state `running` with the boot id is written atomically with fsync to
+`accept/fz-test-queue.json` on the persistent partition; afterwards `PASS`, `FAIL`, `SKIP` or `TIMEOUT`
+with a one-line reason and duration. A failed or timed-out item never stops the next one. An item left
+`running` by an earlier boot id for the same request id is recorded as `HUNG` and not run again; finished
+items are not run twice for the same request id. `--status` shows the saved results.
+
+`speakers` proves that each speaker makes sound without a person listening. In the live user's PipeWire
+session it records about 1.5 s of background, then for each side records while playing a 1.5 s sine tone
+on that channel only (1000 Hz left, 1500 Hz right) at digital amplitude 0.20 of full scale with a soft
+fade in and out, and compares the Goertzel energy at that frequency with the background and with a
+neighbouring frequency (written in plain Python). `PASS` needs both tones clearly found (at least 10 dB
+above both the background and the neighbour and above -75 dBFS); a failure names the side not heard and
+prints the levels in dB for both sides. If the microphone records only digital zeros or nothing can be
+recorded, the item fails with `microphone recorded nothing` and never passes. Missing tools or no desktop
+PipeWire session give `SKIP` with the reason. The system volume is set to a fixed moderate value through
+`wpctl` only when `wpctl` works, and the old volume and mute state are put back in every case (also on
+failure or timeout); no amplifier or mixer control is touched and no driver is unloaded or rebound. The
+tones and recordings stay in a private temporary folder in memory (`/dev/shm`) and are always deleted;
+they are never saved and never logged. A speaker that is swapped left/right cannot be detected by this
+method: the test only shows that the left and the right channel each reach a speaker.
 
 ## Hands-off from Windows and back (`fz-04-autorun`, `tools/fz-stick-test.ps1`)
 
@@ -226,7 +242,7 @@ create itself. `tools/fz-stick-test.ps1` (elevated PowerShell) does, and only fo
 |---|---|
 | `Status` | shows the stick, the menu support, the firmware entry, a pending request; changes nothing |
 | `Setup -Yes` | creates ONE firmware entry `FroodzOS test stick (one-shot)` for `\EFI\BOOT\BOOTAA64.EFI` on the stick (`bcdedit /copy {bootmgr}`); it is not added to the normal boot order |
-| `Run -Yes [-Load] [-Recovery] [-Minutes N] [-Then windows, poweroff or stay] [-Restart] [-Extra fan,bluetooth,audio]` | sets the stick's one-shot menu entry (`next_entry=fz_selftest` when the menu has that entry, otherwise it clears it), writes `FroodzOS-autorun\request.json` on the stick and sets a one-shot start (`bootsequence`) of that entry; with `-Restart` restarts after `-Delay` seconds (`shutdown /a` cancels); `-SignIn` makes that a restart after which Windows signs the last user in and locks the screen (its own restart sign-on; not yet proven with the stick start in between). `-Recovery` (default off) adds the B3 leg described above; `-Extra` (default off) adds the extra tests described above and writes the field `extra` only when used |
+| `Run -Yes [-Load] [-Recovery] [-Minutes N] [-Then windows, poweroff or stay] [-Restart] [-Extra fan,bluetooth,audio,speakers]` | sets the stick's one-shot menu entry (`next_entry=fz_selftest` when the menu has that entry, otherwise it clears it), writes `FroodzOS-autorun\request.json` on the stick and sets a one-shot start (`bootsequence`) of that entry; with `-Restart` restarts after `-Delay` seconds (`shutdown /a` cancels); `-SignIn` makes that a restart after which Windows signs the last user in and locks the screen (its own restart sign-on; not yet proven with the stick start in between). `-Recovery` (default off) adds the B3 leg described above; `-Extra` (default off) adds the extra tests described above and writes the field `extra` only when used |
 | `OneShot -Yes [same options as Run]` | `Setup` (only when the entry is missing) and `Run` in one go; the stick is checked first, so nothing is created for a stick that is not ready. `tools/one-shot-bootnext.cmd` (copied to `FroodzOS-autorun\One-Shot BootNext.cmd` on the stick) asks for Administrator rights, shows what it will do, waits for a key press and runs `OneShot -Yes -Then windows -Restart -Delay 60` |
 | `Cancel` | withdraws the request and the one-shot start |
 | `Report` | prints the latest `fz-04-all-*.txt` summary from the stick |

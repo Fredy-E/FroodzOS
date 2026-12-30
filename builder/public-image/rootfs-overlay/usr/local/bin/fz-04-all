@@ -100,7 +100,8 @@ RUN_STAMP_RE = re.compile(r"^\d{8}T\d{6}Z$")
 RECOVERY_KEYS = frozenset(("version", "id", "created_epoch", "then", "rearm", "load_requested", "gate05",
                            "stamp", "started_epoch", "boot1", "boot2", "load", "android_before", "android_after",
                            "extra_tests", "dirs"))
-EXTRA_TEST_IDS = ("fan", "bluetooth", "audio")
+EXTRA_TEST_IDS = ("fan", "bluetooth", "audio", "speakers")
+EXTRA_TEST_LIMITS = {"fan": 15.0, "bluetooth": 20.0, "audio": 10.0, "speakers": 50.0}
 MAX_EXTRA_TESTS = 8
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 
@@ -329,7 +330,8 @@ def add_extra_results(results, records):
                   "HUNG": fz_diag.FAIL, "SKIP": fz_diag.SKIP}
     titles = {"fan": "Fan status (fz-fan status --json)",
               "bluetooth": "Bluetooth adapter and bounded scan",
-              "audio": "Sound card and controls (read-only)"}
+              "audio": "Sound card and controls (read-only)",
+              "speakers": "Left and right speakers (tone recorded by the microphone)"}
     for record in records:
         item = record.get("id")
         if item not in EXTRA_TEST_IDS:
@@ -368,11 +370,16 @@ def load_queue_state(request_id):
     return rows
 
 
+def extra_queue_timeout(extra):
+    """Bounded enough for the queue's own per-item limits, plus room to start and save."""
+    return 30 + sum(EXTRA_TEST_LIMITS.get(item, 60.0) for item in extra)
+
+
 def run_extra_tests(extra, request_id, results):
     """Run the extra tests through fz-test-queue, add one summary row per item and return the records."""
     tool = test_queue_tool()
     argv = ["--items", ",".join(extra), "--request-id", request_id]
-    rc, text = run_tool(tool, argv, 30 + 30 * len(extra))
+    rc, text = run_tool(tool, argv, extra_queue_timeout(extra))
     rows = load_queue_state(request_id)
     records = []
     for item in extra:
@@ -1480,7 +1487,7 @@ def main(argv=None):
                         help="after the second half, restart once into the text-console recovery entry and run "
                         "fz-04-recovery by itself (B3); the recovery entry still saves nothing")
     parser.add_argument("--extra", default="",
-                        help="comma-separated extra tests to run after the second half (fan, bluetooth, audio)")
+                        help="comma-separated extra tests to run after the second half (fan, bluetooth, audio, speakers)")
     parser.add_argument("--request-id", default="", help=argparse.SUPPRESS)
     parser.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)  # started by fz-04-autorun
     parser.add_argument("--delay", type=int, default=20, help="seconds before the restart (default 20)")
