@@ -1,0 +1,411 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-private: private files in a LUKS2 container file on the keep-files partition (0.9).
+
+Commands: status [--json] | create --size-mib N | open | close
+The container is an ext4 filesystem in a LUKS2 file on the FROODZ_PERSIST
+partition mounted at /run/fz-persist.  The passphrase is typed straight into
+cryptsetup's own terminal prompt; it is never an argument, an environment
+variable, a file, a log line or a Python variable.  Root is needed for create,
+open and close; status needs no root.  Paths are module constants so tests can
+override them; nothing is read from the environment.
+"""
+import argparse
+import glob
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+PERSIST_DIR = "/run/fz-persist"
+CONTAINER_NAME = "private.luks"
+# Not below /home/live: a program of the user could swap a folder there for a link while root mounts.
+MOUNT_POINT = "/run/fz-private"
+MAPPING_NAME = "fz-private"
+OWNER = "live"
+MOUNTS = "/proc/mounts"
+MAPPER_DIR = "/dev/mapper"
+DM_CONTROL = "/dev/mapper/control"
+LOOP_CONTROL = "/dev/loop-control"
+PROC_MODULES = "/proc/modules"
+SYS_MODULE_DM_CRYPT = "/sys/module/dm_crypt"
+MODULES_DIRS = ("/lib/modules", "/usr/lib/modules")
+MIB = 1024 * 1024
+MIN_MIB = 64
+KEEP_FREE = 512 * MIB
+ARGON2_MEMORY_KB = 1048576
+
+
+class PrivateError(Exception):
+    pass
+
+
+def container_path():
+    return os.path.join(PERSIST_DIR, CONTAINER_NAME)
+
+
+def mapper_path():
+    return os.path.join(MAPPER_DIR, MAPPING_NAME)
+
+
+def say(text, err=False):
+    print("fz-private: %s" % text, file=sys.stderr if err else sys.stdout)
+
+
+def run_command(argv, interactive=False, timeout=300):
+    """The only place an external program is started."""
+    try:
+        if interactive:
+            return subprocess.run(argv)
+        return subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, errors="replace", timeout=timeout)
+    except KeyboardInterrupt:
+        raise PrivateError("stopped with Ctrl+C during %s" % argv[0])
+    except FileNotFoundError:
+        raise PrivateError("program not found: %s" % argv[0])
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise PrivateError("cannot run %s: %s" % (argv[0], exc))
+
+
+def run_checked(argv, interactive=False):
+    proc = run_command(argv, interactive=interactive)
+    if proc.returncode != 0:
+        detail = (getattr(proc, "stderr", "") or getattr(proc, "stdout", "") or "").strip()
+        raise PrivateError("%s failed (exit %s)%s"
+                           % (argv[0], proc.returncode, ": " + detail if detail else ""))
+    return proc
+
+
+def am_root():
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+def require_root():
+    if not am_root():
+        raise PrivateError("must be run as root (use sudo)")
+
+
+def has_terminal():
+    """cryptsetup reads a piped passphrase without asking, so its input itself must be a terminal."""
+    return os.name == "posix" and sys.stdin is not None and sys.stdin.isatty()
+
+
+def require_terminal():
+    if not has_terminal():
+        raise PrivateError("no terminal: a passphrase must be typed at cryptsetup's prompt; refused")
+
+
+def find_program(name):
+    return shutil.which(name)
+
+
+def dm_crypt_available():
+    if os.path.isdir(SYS_MODULE_DM_CRYPT):
+        return True
+    try:
+        with open(PROC_MODULES, "r", errors="replace") as handle:
+            for line in handle:
+                parts = line.split()
+                if parts and parts[0] == "dm_crypt":
+                    return True
+    except OSError:
+        pass
+    try:
+        release = os.uname().release
+    except AttributeError:
+        return False
+    for base in MODULES_DIRS:
+        pattern = os.path.join(base, release, "kernel", "drivers", "md", "dm-crypt.ko*")
+        if glob.glob(pattern):
+            return True
+    return False
+
+
+def kernel_missing():
+    missing = []
+    if not os.path.exists(DM_CONTROL):
+        missing.append("device-mapper (%s)" % DM_CONTROL)
+    if not os.path.exists(LOOP_CONTROL):
+        missing.append("loop devices (%s)" % LOOP_CONTROL)
+    if not dm_crypt_available():
+        missing.append("dm-crypt kernel support")
+    return missing
+
+
+def check_support(programs):
+    missing = ["program " + name for name in programs if find_program(name) is None]
+    missing += kernel_missing()
+    if missing:
+        raise PrivateError("missing required support: " + ", ".join(missing))
+
+
+def read_mounts():
+    try:
+        with open(MOUNTS, "r", errors="replace") as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return []
+    rows = []
+    for line in lines:
+        fields = line.split()
+        if len(fields) >= 3:
+            rows.append((fields[0], fields[1], fields[2]))
+    return rows
+
+
+def same_path(a, b):
+    return os.path.normpath(a) == os.path.normpath(b)
+
+
+def is_mountpoint(path):
+    return any(same_path(mnt, path) for _src, mnt, _fstype in read_mounts())
+
+
+def persist_mounted():
+    for src, mnt, fstype in read_mounts():
+        if same_path(mnt, PERSIST_DIR):
+            return src.startswith("/dev/") and fstype == "ext4"
+    return False
+
+
+def mapping_active():
+    return os.path.exists(mapper_path())
+
+
+def free_bytes(path):
+    if hasattr(os, "statvfs"):
+        st = os.statvfs(path)
+        return st.f_bavail * st.f_frsize
+    return shutil.disk_usage(path).free
+
+
+def check_not_symlink(path, what):
+    if os.path.islink(path):
+        raise PrivateError("%s is a symlink, refused: %s" % (what, path))
+
+
+def check_mount_point():
+    check_not_symlink(MOUNT_POINT, "mount point")
+    if os.path.lexists(MOUNT_POINT) and not os.path.isdir(MOUNT_POINT):
+        raise PrivateError("mount point is not a directory: %s" % MOUNT_POINT)
+
+
+def remove_created_container(path):
+    try:
+        os.unlink(path)
+        return "removed the container file created by this run: %s" % path
+    except OSError as exc:
+        return "could not remove the container file created by this run (%s): %s" % (path, exc)
+
+
+def close_mapping_quiet():
+    try:
+        run_command(["cryptsetup", "close", MAPPING_NAME])
+    except PrivateError:
+        pass
+
+
+def cmd_status(args):
+    path = container_path()
+    check_not_symlink(path, "container path")
+    check_not_symlink(MOUNT_POINT, "mount point")
+    exists = os.path.isfile(path)
+    size = None
+    if exists:
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = None
+    mapped = mapping_active()
+    mounted = is_mountpoint(MOUNT_POINT)
+    data = {
+        "persist_mounted": persist_mounted(),
+        "container": path,
+        "container_exists": exists,
+        "container_size_bytes": size,
+        "mapping_active": mapped,
+        "mount_point": MOUNT_POINT,
+        "mounted": mounted,
+        "open": mapped and mounted,
+    }
+    if args.json:
+        print(json.dumps(data, sort_keys=True))
+        return 0
+    print("keep-files partition: %s"
+          % ("mounted at " + PERSIST_DIR if data["persist_mounted"]
+             else "not mounted at " + PERSIST_DIR))
+    if exists:
+        print("container: %s (%d bytes)" % (path, size or 0))
+    else:
+        print("container: %s (missing)" % path)
+    if data["open"]:
+        print("state: open at %s" % MOUNT_POINT)
+    elif mapped or mounted:
+        print("state: partly open (mapping active: %s, mounted: %s)"
+              % ("yes" if mapped else "no", "yes" if mounted else "no"))
+    else:
+        print("state: closed")
+    return 0
+
+
+def cmd_create(args):
+    require_root()
+    check_support(("cryptsetup", "fallocate", "mkfs.ext4"))
+    require_terminal()
+    if not persist_mounted():
+        raise PrivateError("keep-files partition is not mounted at %s (not the RAM overlay); refused"
+                           % PERSIST_DIR)
+    path = container_path()
+    check_not_symlink(path, "container path")
+    check_mount_point()
+    if os.path.lexists(path):
+        raise PrivateError("container file already exists, refused: %s" % path)
+    if mapping_active() or is_mountpoint(MOUNT_POINT):
+        raise PrivateError("something is already open as %s, refused" % MAPPING_NAME)
+    size_mib = args.size_mib
+    if size_mib < MIN_MIB:
+        raise PrivateError("size must be at least %d MiB, refused" % MIN_MIB)
+    size_bytes = size_mib * MIB
+    try:
+        free = free_bytes(PERSIST_DIR)
+    except OSError as exc:
+        raise PrivateError("cannot read free space on %s: %s" % (PERSIST_DIR, exc))
+    if free < size_bytes + KEEP_FREE:
+        raise PrivateError("not enough free space: %d MiB requested and %d MiB must stay free, "
+                           "only %d MiB free; refused"
+                           % (size_mib, KEEP_FREE // MIB, free // MIB))
+    created = False
+    mapping_open = False
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        created = True
+        os.close(fd)
+        os.chmod(path, 0o600)
+        run_checked(["fallocate", "-l", str(size_bytes), path])
+        run_checked(["cryptsetup", "luksFormat", "--type", "luks2", "--pbkdf", "argon2id",
+                     "--pbkdf-memory", str(ARGON2_MEMORY_KB), "--verify-passphrase", path],
+                    interactive=True)
+        mapping_open = True
+        run_checked(["cryptsetup", "open", "--type", "luks2", path, MAPPING_NAME], interactive=True)
+        run_checked(["mkfs.ext4", "-q", mapper_path()])
+        run_checked(["cryptsetup", "close", MAPPING_NAME])
+        mapping_open = False
+    except (PrivateError, OSError) as exc:
+        if mapping_open:
+            close_mapping_quiet()
+        note = remove_created_container(path) if created else ""
+        message = str(exc)
+        if note:
+            message += "; " + note
+        raise PrivateError(message)
+    say("created %d MiB container at %s; it is closed until opened" % (size_mib, path))
+    return 0
+
+
+def cmd_open(args):
+    require_root()
+    check_support(("cryptsetup",))
+    require_terminal()
+    path = container_path()
+    check_not_symlink(path, "container path")
+    check_mount_point()
+    mounted = is_mountpoint(MOUNT_POINT)
+    mapped = mapping_active()
+    if mounted and mapped:
+        say("already open at %s" % MOUNT_POINT)
+        return 0
+    if mounted or mapped:
+        raise PrivateError("container is partly open (mapping active: %s, mounted: %s); "
+                           "run fz-private close first"
+                           % ("yes" if mapped else "no", "yes" if mounted else "no"))
+    if not os.path.isfile(path):
+        raise PrivateError("container file not found, refused: %s" % path)
+    opened = False
+    mounted_now = False
+    made_dir = False
+    try:
+        opened = True
+        try:
+            run_checked(["cryptsetup", "open", "--type", "luks2", path, MAPPING_NAME],
+                        interactive=True)
+        except PrivateError as exc:
+            raise PrivateError("cannot open container (wrong passphrase or damaged header): %s"
+                               % exc)
+        if not os.path.isdir(MOUNT_POINT):
+            os.makedirs(MOUNT_POINT, mode=0o700)
+            made_dir = True
+        run_checked(["mount", "-o", "nosuid,nodev", mapper_path(), MOUNT_POINT])
+        mounted_now = True
+        run_checked(["chmod", "0700", MOUNT_POINT])
+        run_checked(["chown", "%s:%s" % (OWNER, OWNER), MOUNT_POINT])
+    except (PrivateError, OSError) as exc:
+        if mounted_now:
+            try:
+                run_command(["umount", MOUNT_POINT])
+            except PrivateError:
+                pass
+        if opened:
+            close_mapping_quiet()
+        if made_dir:
+            try:
+                os.rmdir(MOUNT_POINT)
+            except OSError:
+                pass
+        raise PrivateError(str(exc))
+    say("opened at %s (owned by %s, mode 0700)" % (MOUNT_POINT, OWNER))
+    return 0
+
+
+def cmd_close(args):
+    require_root()
+    check_support(("cryptsetup",))
+    path = container_path()
+    check_not_symlink(path, "container path")
+    check_mount_point()
+    mounted = is_mountpoint(MOUNT_POINT)
+    mapped = mapping_active()
+    if not mounted and not mapped:
+        say("not open")
+        return 0
+    if mounted:
+        proc = run_command(["umount", MOUNT_POINT])
+        if proc.returncode != 0:
+            detail = (getattr(proc, "stderr", "") or getattr(proc, "stdout", "") or "").strip()
+            raise PrivateError("cannot unmount %s (still in use)%s; container stays open"
+                               % (MOUNT_POINT, ": " + detail if detail else ""))
+    try:
+        run_checked(["cryptsetup", "close", MAPPING_NAME])
+    except PrivateError as exc:
+        raise PrivateError("cannot close mapping %s: %s; container stays open"
+                           % (MAPPING_NAME, exc))
+    say("closed")
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="fz-private",
+        description="Keep private files in an encrypted LUKS2 container file on the keep-files partition.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("status", help="show partition, container and open state")
+    p.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    p.set_defaults(func=cmd_status)
+    p = sub.add_parser("create", help="create a new LUKS2 container file")
+    p.add_argument("--size-mib", type=int, required=True, metavar="N",
+                   help="container size in MiB (at least 64)")
+    p.set_defaults(func=cmd_create)
+    p = sub.add_parser("open", help="open the container and mount it privately")
+    p.set_defaults(func=cmd_open)
+    p = sub.add_parser("close", help="unmount and close the container")
+    p.set_defaults(func=cmd_close)
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except PrivateError as exc:
+        say(str(exc), err=True)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
