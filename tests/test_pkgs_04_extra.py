@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = ROOT / "builder" / "public-image"
 LIST = PUBLIC / "pkgs-0.4-extra.txt"
 BUILD = PUBLIC / "build-root.sh"
-EXPECTED = ["bluez", "bluez-utils", "pdfarranger", "usbutils", "xournalpp"]
+EXPECTED = ["bluez", "bluez-utils", "pdfarranger", "poppler-qt6", "usbutils", "xournalpp"]
 NAME = re.compile(r"^[a-z0-9][a-z0-9@._+-]*$")
 
 
