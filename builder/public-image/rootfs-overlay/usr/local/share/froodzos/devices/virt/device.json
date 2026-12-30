@@ -1,0 +1,9 @@
+{
+  "id": "virt",
+  "name": "ARM64 virtual machine",
+  "match": [
+    {"dt_compatible": ["linux,dummy-virt", "qemu,virt"]},
+    {"dmi_vendor": "QEMU"}
+  ],
+  "features": []
+}

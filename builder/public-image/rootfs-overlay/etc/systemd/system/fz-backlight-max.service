@@ -4,6 +4,7 @@ After=systemd-udev-settle.service multi-user.target fz-persist.service
 
 [Service]
 Type=simple
+ExecCondition=/usr/local/sbin/fz-device has backlight
 ExecStart=/usr/local/sbin/fz-backlight-max
 Restart=no
 

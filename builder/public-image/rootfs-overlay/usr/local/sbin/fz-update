@@ -1,0 +1,953 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-update - signed updates for the two FroodzOS system slots (0.6).
+
+Usage: fz-update status | verify DIR | apply DIR --yes | mark-good | rollback --yes
+
+Slot A is the KESTREL_A64 partition (boot loader, menu, grubenv and system
+tree).  Slot B is a FROODZ_B partition on the same disk with EFI/Linux/*.efi
+and froodzos/aarch64/airootfs.sfs.  An update is verified against manifest.sig
+(Ed25519, /etc/froodzos/update.pub), checked against the manifest rules and
+source hashes, written to the unused slot under temporary names, fsynced, read
+back and compared, renamed, recorded in fz-slot.json and only then committed
+by setting fz_try in slot A's grubenv.  The slot in use is never written.
+FROODZ_PERSIST is never searched, mounted or written by this tool.
+
+Test hooks: FZ_UPDATE_BOOTMNT, FZ_UPDATE_SLOT_A, FZ_UPDATE_SLOT_B,
+FZ_UPDATE_BOOT_DEV, FZ_UPDATE_MOUNTS, FZ_UPDATE_LSBLK, FZ_UPDATE_LSBLK_OUTPUT,
+FZ_UPDATE_LSBLK_OUTPUT_FILE, FZ_UPDATE_GRUBENV, FZ_UPDATE_PUB,
+FZ_UPDATE_OS_RELEASE, FZ_UPDATE_VERSION, FZ_UPDATE_OPENSSL,
+FZ_UPDATE_STOP_AFTER (stop after N write steps, for power-cut tests).
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+for _lib in (os.path.normpath(os.path.join(HERE, "..", "lib", "fz-diag")), "/usr/local/lib/fz-diag"):
+    if os.path.isdir(_lib) and _lib not in sys.path:
+        sys.path.insert(0, _lib)
+import fz_diag  # noqa: E402
+
+SLOT_A_LABEL = "KESTREL_A64"
+SLOT_B_LABEL = "FROODZ_B"
+PERSIST_LABEL = "FROODZ_PERSIST"
+ALLOWED_TARGET_DIRS = ("EFI/Linux/", "froodzos/")
+SLOT_RECORD = "fz-slot.json"
+MAX_FILES = 64
+MAX_FILE_BYTES = 4 * 1024 * 1024 * 1024 - 1
+MAX_TOTAL_BYTES = 6 * 1024 * 1024 * 1024
+CHUNK = 1024 * 1024
+GRUBENV_SIZE = 1024
+REQUIRED_TARGETS = ("froodzos/aarch64/airootfs.sfs", "EFI/Linux/froodzos-next.efi")
+PLACEHOLDER_MARK = "no update key in this image"
+DEFAULT_PUB = "/etc/froodzos/update.pub"
+VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-(dev|alpha|beta|rc)(?:\.(\d+))?)?$")
+PRE_RANK = {"dev": 0, "alpha": 1, "beta": 2, "rc": 3}
+
+
+class UpdateError(Exception):
+    pass
+
+
+_WRITE_STEPS = 0
+
+
+def _stop_limit():
+    raw = os.environ.get("FZ_UPDATE_STOP_AFTER", "").strip()
+    return int(raw) if raw.isdigit() else None
+
+
+def write_step(label):
+    global _WRITE_STEPS
+    _WRITE_STEPS += 1
+    limit = _stop_limit()
+    if limit is not None and _WRITE_STEPS >= limit:
+        sys.stderr.write("fz-update: simulated power cut after write step %d (%s)\n" % (_WRITE_STEPS, label))
+        sys.stderr.flush()
+        os._exit(97)
+
+
+def fsync_dir(path):
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def version_key(value):
+    if not isinstance(value, str):
+        raise UpdateError("malformed version: %r" % (value,))
+    match = VERSION_RE.fullmatch(value)
+    if match is None:
+        raise UpdateError("malformed version: %s" % value)
+    main = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    if match.group(4) is None:
+        return (main, 1, (99, 0))
+    return (main, 0, (PRE_RANK[match.group(4)], int(match.group(5) or 0)))
+
+
+def check_plain_text(name, value, limit=200):
+    if not isinstance(value, str) or not value:
+        raise UpdateError("manifest %s must be a non-empty string" % name)
+    if len(value) > limit or not value.isascii() or any(ord(c) < 0x21 or ord(c) > 0x7e for c in value):
+        raise UpdateError("manifest %s must be printable ASCII without spaces" % name)
+
+
+def validate_target(value):
+    if not isinstance(value, str) or not value:
+        raise UpdateError("manifest target must be a non-empty string")
+    if len(value) > 240:
+        raise UpdateError("manifest target path is too long: %r" % value)
+    if not value.isascii() or any(ord(c) < 0x21 or ord(c) > 0x7e for c in value):
+        raise UpdateError("manifest target has invalid characters: %r" % value)
+    if value.startswith("/") or "\\" in value or ":" in value:
+        raise UpdateError("manifest target is absolute or unsafe: %r" % value)
+    parts = value.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise UpdateError("manifest target contains an empty, dot or parent component: %r" % value)
+    if any(re.fullmatch(r"[A-Za-z0-9._+-]+", part) is None for part in parts):
+        raise UpdateError("manifest target has an invalid path component: %r" % value)
+    if not any(value.startswith(prefix) for prefix in ALLOWED_TARGET_DIRS):
+        raise UpdateError("manifest target is outside the allowed folders (EFI/Linux/, froodzos/): %r" % value)
+    return value
+
+
+def parse_manifest(raw):
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise UpdateError("manifest.json is not valid JSON: %s" % exc)
+    if not isinstance(data, dict):
+        raise UpdateError("manifest.json must be a JSON object")
+    version = data.get("version")
+    build_id = data.get("build_id", data.get("build"))
+    min_version = data.get("min_version", data.get("minimum_version"))
+    check_plain_text("version", version, 64)
+    version_key(version)
+    check_plain_text("build_id", build_id, 128)
+    check_plain_text("min_version", min_version, 64)
+    version_key(min_version)
+    files = data.get("files")
+    if not isinstance(files, list) or not files:
+        raise UpdateError("manifest files must be a non-empty list")
+    if len(files) > MAX_FILES:
+        raise UpdateError("manifest lists too many files (limit %d)" % MAX_FILES)
+    parsed = []
+    seen = set()
+    total = 0
+    for item in files:
+        if not isinstance(item, dict):
+            raise UpdateError("manifest file entry must be an object")
+        target = validate_target(item.get("target", item.get("path")))
+        size = item.get("size")
+        digest = item.get("sha256")
+        if isinstance(size, bool) or not isinstance(size, int):
+            raise UpdateError("manifest size for %s must be an integer" % target)
+        if size < 0 or size > MAX_FILE_BYTES:
+            raise UpdateError("manifest size for %s is outside the allowed limit" % target)
+        if not isinstance(digest, str) or re.fullmatch(r"[0-9a-fA-F]{64}", digest) is None:
+            raise UpdateError("manifest sha256 for %s must be 64 hex characters" % target)
+        folded = target.casefold()
+        if folded in seen:
+            raise UpdateError("manifest has duplicate target: %s" % target)
+        seen.add(folded)
+        total += size
+        if total > MAX_TOTAL_BYTES:
+            raise UpdateError("manifest total size is above the allowed limit")
+        parsed.append({"target": target, "size": size, "sha256": digest.lower()})
+    for target in REQUIRED_TARGETS:      # never a new system with the kernel of an older one, or the other way round
+        if target not in [item["target"] for item in parsed]:
+            raise UpdateError("not a complete system: the manifest has no %s" % target)
+    return {"version": version, "build_id": build_id, "min_version": min_version, "files": parsed}
+
+
+def key_status(pub_path=None):
+    path = pub_path or os.environ.get("FZ_UPDATE_PUB", DEFAULT_PUB)
+    try:
+        with open(path, "rb") as handle:
+            text = handle.read().decode("utf-8", "replace")
+    except OSError:
+        return False, "no update key in this image"
+    if PLACEHOLDER_MARK in text or "BEGIN PUBLIC KEY" not in text:
+        return False, "no update key in this image"
+    return True, path
+
+
+def openssl_command():
+    found = os.environ.get("FZ_UPDATE_OPENSSL") or shutil.which("openssl")
+    if not found:
+        raise UpdateError("openssl not found; cannot verify the update signature")
+    return found
+
+
+def verify_signature(raw, sig_path):
+    """Check the signature over exactly these bytes, the ones that are parsed afterwards."""
+    ok, detail = key_status()
+    if not ok:
+        raise UpdateError(detail)
+    if os.path.islink(sig_path) or not os.path.isfile(sig_path):
+        raise UpdateError("unsigned update: manifest.sig is missing")
+    folder = tempfile.mkdtemp(prefix="fz-update-sig-")
+    try:
+        checked = os.path.join(folder, "manifest.json")
+        with open(checked, "wb") as handle:
+            handle.write(raw)
+        result = subprocess.run(
+            [openssl_command(), "pkeyutl", "-verify", "-pubin", "-inkey",
+             os.environ.get("FZ_UPDATE_PUB", DEFAULT_PUB), "-rawin", "-in", checked,
+             "-sigfile", sig_path],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise UpdateError("cannot run openssl: %s" % exc)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    if result.returncode != 0:
+        raise UpdateError("signature verification failed (changed manifest, wrong key or unsigned)")
+
+
+def read_running_version():
+    forced = os.environ.get("FZ_UPDATE_VERSION", "").strip()
+    if forced:
+        return forced
+    path = os.environ.get("FZ_UPDATE_OS_RELEASE", "/etc/os-release")
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise UpdateError("cannot read the running version from %s: %s" % (path, exc))
+    for line in text.splitlines():
+        if line.startswith("VERSION_ID="):
+            value = line.split("=", 1)[1].strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            if value:
+                return value
+    raise UpdateError("no VERSION_ID in %s" % path)
+
+
+def check_version_rules(manifest, allow_older):
+    running = read_running_version()
+    running_key = version_key(running)
+    if version_key(manifest["version"]) < running_key and not allow_older:
+        raise UpdateError("older version %s refused (running %s); use --allow-older by hand"
+                          % (manifest["version"], running))
+    if running_key < version_key(manifest["min_version"]):
+        raise UpdateError("running version %s is older than the minimum allowed version %s"
+                          % (running, manifest["min_version"]))
+
+
+def source_path(folder, target):
+    base = os.path.abspath(str(folder))
+    path = os.path.join(base, *target.split("/"))
+    if os.path.commonpath([base, os.path.abspath(path)]) != base:
+        raise UpdateError("update source escapes the update folder: %s" % target)
+    return path
+
+
+def hash_file(path):
+    digest = hashlib.sha256()
+    size = 0
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(CHUNK)
+            if not chunk:
+                break
+            size += len(chunk)
+            digest.update(chunk)
+    return size, digest.hexdigest()
+
+
+def verify_sources(folder, manifest):
+    for entry in manifest["files"]:
+        target = entry["target"]
+        path = source_path(folder, target)
+        if os.path.islink(path) or not os.path.isfile(path):
+            raise UpdateError("missing update file: %s" % target)
+        try:
+            size, digest = hash_file(path)
+        except OSError as exc:
+            raise UpdateError("cannot read update file %s: %s" % (target, exc))
+        if size != entry["size"]:
+            raise UpdateError("size mismatch for %s: manifest %d, file %d" % (target, entry["size"], size))
+        if digest != entry["sha256"]:
+            raise UpdateError("SHA-256 mismatch for %s" % target)
+
+
+def verify_update(folder, allow_older=False):
+    root = Path(folder)
+    if not root.is_dir():
+        raise UpdateError("update folder not found: %s" % folder)
+    manifest_path = root / "manifest.json"
+    if os.path.islink(manifest_path) or not manifest_path.is_file():
+        raise UpdateError("manifest.json not found in %s" % folder)
+    try:
+        raw = manifest_path.read_bytes()
+    except OSError as exc:
+        raise UpdateError("cannot read manifest.json: %s" % exc)
+    verify_signature(raw, str(root / "manifest.sig"))
+    manifest = parse_manifest(raw)
+    check_version_rules(manifest, allow_older)
+    verify_sources(root, manifest)
+    return manifest
+
+
+def norm_dev(value):
+    return value[5:] if value.startswith("/dev/") else value
+
+
+def parse_lsblk(text):
+    rows = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        fields = {}
+        for match in re.finditer(r'([A-Z0-9_]+)="([^"]*)"', line):
+            fields[match.group(1)] = match.group(2)
+        if "NAME" in fields:
+            rows.append({"name": fields.get("NAME", ""), "pkname": fields.get("PKNAME", ""),
+                         "label": fields.get("LABEL", ""), "uuid": fields.get("UUID", "")})
+    return rows
+
+
+def read_lsblk():
+    inline = os.environ.get("FZ_UPDATE_LSBLK_OUTPUT")
+    if inline is not None:
+        return parse_lsblk(inline)
+    path = os.environ.get("FZ_UPDATE_LSBLK_OUTPUT_FILE")
+    if path:
+        try:
+            return parse_lsblk(Path(path).read_text(encoding="utf-8", errors="replace"))
+        except OSError as exc:
+            raise UpdateError("cannot read lsblk output file: %s" % exc)
+    command = os.environ.get("FZ_UPDATE_LSBLK", "lsblk")
+    try:
+        result = subprocess.run([command, "-P", "-p", "-n", "-o", "NAME,PKNAME,LABEL,UUID"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise UpdateError("cannot run lsblk: %s" % exc)
+    if result.returncode != 0:
+        raise UpdateError("lsblk failed: %s" % (result.stderr or result.stdout).strip())
+    return parse_lsblk(result.stdout)
+
+
+def boot_device(bootmnt):
+    forced = os.environ.get("FZ_UPDATE_BOOT_DEV")
+    if forced:
+        return forced
+    mounts = os.environ.get("FZ_UPDATE_MOUNTS", "/proc/mounts")
+    try:
+        text = Path(mounts).read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise UpdateError("cannot read %s: %s" % (mounts, exc))
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) < 2:
+            continue
+        if os.path.normpath(fields[1]) != os.path.normpath(bootmnt):
+            continue
+        source = fields[0]
+        if os.path.islink(source):
+            source = os.path.realpath(source)
+        if not source.startswith("/dev/"):
+            raise UpdateError("boot medium source %s is not a block device" % source)
+        return source
+    raise UpdateError("the boot medium is not mounted at %s" % bootmnt)
+
+
+def internal_disk(disk):
+    return re.fullmatch(r"(nvme\d+n\d+|mmcblk\d+|loop\d+|ram\d+|zram\d+)", disk) is not None
+
+
+def discover():
+    bootmnt = os.environ.get("FZ_UPDATE_BOOTMNT", "/run/archiso/bootmnt")
+    if not os.path.isdir(bootmnt):
+        raise UpdateError("boot medium directory not found: %s" % bootmnt)
+    boot_dev = boot_device(bootmnt)
+    rows = read_lsblk()
+    by_name = {norm_dev(row["name"]): row for row in rows}
+    boot_rec = by_name.get(norm_dev(boot_dev))
+    if boot_rec is None:
+        raise UpdateError("boot medium device %s is not listed by lsblk" % boot_dev)
+    boot_disk = norm_dev(boot_rec["pkname"]) or norm_dev(boot_rec["name"])
+    if boot_rec["label"] == SLOT_A_LABEL:
+        active = "a"
+    elif boot_rec["label"] == SLOT_B_LABEL:
+        active = "b"
+    else:
+        raise UpdateError("running boot partition has label %r, expected %s or %s"
+                          % (boot_rec["label"], SLOT_A_LABEL, SLOT_B_LABEL))
+    slot_recs = {}
+    slot_errors = {}
+    for slot, wanted in (("a", SLOT_A_LABEL), ("b", SLOT_B_LABEL)):
+        same = []
+        other = []
+        for row in rows:
+            if row["label"] != wanted:
+                continue
+            disk = norm_dev(row["pkname"]) or norm_dev(row["name"])
+            if disk == boot_disk:
+                same.append(row)
+            else:
+                other.append(disk)
+        if len(same) > 1:
+            slot_errors[slot] = "more than one partition labelled %s on the boot disk" % wanted
+        elif same:
+            slot_recs[slot] = same[0]
+        elif other:
+            slot_errors[slot] = ("partition labelled %s is on another disk (%s), not the boot stick disk; refused"
+                                 % (wanted, other[0]))
+        else:
+            slot_errors[slot] = "no partition with exact label %s on the boot disk" % wanted
+    if (active in slot_recs
+            and norm_dev(slot_recs[active]["name"]) != norm_dev(boot_dev)):
+        slot_errors[active] = "running boot device %s does not match the active slot partition" % boot_dev
+        slot_recs.pop(active, None)
+    return {"bootmnt": bootmnt, "boot_dev": boot_dev, "boot_disk": boot_disk, "active": active,
+            "slot_recs": slot_recs, "slot_errors": slot_errors}
+
+
+def remount_rw(path):
+    try:
+        result = subprocess.run(["mount", "-o", "remount,rw", path], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise UpdateError("cannot make %s writable: %s" % (path, exc))
+    if result.returncode != 0:
+        raise UpdateError("cannot make %s writable: %s" % (path, (result.stderr or result.stdout).strip()))
+
+
+def path_writable(path):
+    try:
+        if hasattr(os, "statvfs") and os.statvfs(path).f_flag & os.ST_RDONLY:
+            return False
+    except OSError:
+        pass
+    return os.access(path, os.W_OK)
+
+
+class SlotMounts:
+    def __init__(self, info):
+        self.info = info
+        self.dirs = {}
+        self.ro_slots = set()
+        self.mounted = []
+        self.opened = []        # running copy made writable here; locked again in close()
+
+    def path(self, slot, rw=False):
+        override = os.environ.get("FZ_UPDATE_SLOT_%s" % slot.upper())
+        if override:
+            path = os.path.abspath(override)
+            if not os.path.isdir(path):
+                raise UpdateError("slot %s directory not found: %s" % (slot, override))
+            self.dirs[slot] = path
+            return path
+        if slot == self.info["active"]:
+            path = self.info["bootmnt"]
+            if not os.path.isdir(path):
+                raise UpdateError("slot %s directory not found: %s" % (slot, path))
+            if rw and not path_writable(path):
+                remount_rw(path)
+                self.opened.append(path)
+            self.dirs[slot] = path
+            return path
+        if slot in self.dirs:
+            if rw and slot in self.ro_slots:
+                remount_rw(self.dirs[slot])
+                self.ro_slots.discard(slot)
+            return self.dirs[slot]
+        record = self.info["slot_recs"].get(slot)
+        if record is None:
+            raise UpdateError(self.info["slot_errors"].get(slot, "slot %s not found" % slot))
+        disk = norm_dev(record["pkname"]) or norm_dev(record["name"])
+        if internal_disk(disk):
+            raise UpdateError("slot %s is on an internal disk (%s); refused" % (slot, disk))
+        mountpoint = tempfile.mkdtemp(prefix="fz-update-%s-" % slot)
+        options = "noatime" if rw else "noatime,ro"
+        try:
+            result = subprocess.run(["mount", "-o", options, record["name"], mountpoint],
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    errors="replace", timeout=60)
+        except (OSError, subprocess.SubprocessError) as exc:
+            shutil.rmtree(mountpoint, ignore_errors=True)
+            raise UpdateError("cannot mount slot %s (%s): %s" % (slot, record["name"], exc))
+        if result.returncode != 0:
+            shutil.rmtree(mountpoint, ignore_errors=True)
+            raise UpdateError("cannot mount slot %s (%s): %s"
+                              % (slot, record["name"], (result.stderr or result.stdout).strip()))
+        self.mounted.append((mountpoint, slot))
+        self.dirs[slot] = mountpoint
+        if not rw:
+            self.ro_slots.add(slot)
+        return mountpoint
+
+    def close(self):
+        sync = getattr(os, "sync", None)
+        if sync:
+            try:
+                sync()
+            except OSError:
+                pass
+        while self.opened:
+            path = self.opened.pop()
+            try:
+                locked = subprocess.run(["mount", "-o", "remount,ro", path], stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, timeout=60).returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                locked = False
+            if not locked:
+                sys.stderr.write("fz-update: warning: %s stays writable\n" % path)
+        while self.mounted:
+            mountpoint, _slot = self.mounted.pop()
+            try:
+                result = subprocess.run(["umount", mountpoint], stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, text=True, errors="replace", timeout=60)
+            except (OSError, subprocess.SubprocessError):
+                result = None
+            if result is not None and result.returncode == 0:
+                try:
+                    os.rmdir(mountpoint)
+                except OSError:
+                    pass
+            else:
+                sys.stderr.write("fz-update: warning: could not unmount %s\n" % mountpoint)
+
+
+def read_grubenv(path):
+    if not os.path.exists(path):
+        return {}
+    try:
+        data = Path(path).read_bytes()
+    except OSError as exc:
+        raise UpdateError("cannot read grubenv %s: %s" % (path, exc))
+    decoded = fz_diag.grubenv_decode(data)
+    return decoded if decoded is not None else {}
+
+
+def effective_slot(variables):
+    value = variables.get("fz_slot", "")
+    return value if value in ("a", "b") else "a"
+
+
+def effective_try(variables):
+    value = variables.get("fz_try", "")
+    return value if value in ("a", "b") else None
+
+
+def grubenv_path(mounts, rw=False):
+    override = os.environ.get("FZ_UPDATE_GRUBENV")
+    if override:
+        return os.path.abspath(override)
+    slot_a = mounts.path("a", rw=rw)
+    return os.path.join(slot_a, "boot", "grub", "grubenv")
+
+
+def unlink_quiet(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def update_grubenv(path, change):
+    variables = read_grubenv(path)
+    change(variables)
+    try:
+        block = fz_diag.grubenv_encode(variables)
+    except ValueError as exc:
+        raise UpdateError("cannot encode grubenv: %s" % exc)
+    if len(block) != GRUBENV_SIZE:
+        raise UpdateError("grubenv block is not %d bytes" % GRUBENV_SIZE)
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    if os.path.isfile(path) and os.path.getsize(path) == GRUBENV_SIZE:
+        # same size: only the file's own two sectors change, no FAT table and no folder entry
+        with open(path, "r+b") as handle:
+            handle.write(block)
+            handle.flush()
+            os.fsync(handle.fileno())
+        write_step("grubenv")
+        with open(path, "rb") as handle:
+            if handle.read() != block:
+                raise UpdateError("grubenv did not read back as written")
+        return
+    temporary = path + ".fz-tmp"
+    with open(temporary, "wb") as handle:
+        handle.write(block)
+        handle.flush()
+        os.fsync(handle.fileno())
+    write_step("grubenv-temp")
+    with open(temporary, "rb") as handle:
+        check = handle.read()
+    if len(check) != GRUBENV_SIZE or fz_diag.grubenv_decode(check) != variables:
+        unlink_quiet(temporary)
+        raise UpdateError("grubenv temporary file did not read back as written")
+    os.replace(temporary, path)
+    fsync_dir(directory)
+    with open(path, "rb") as handle:
+        final = handle.read()
+    if len(final) != GRUBENV_SIZE or fz_diag.grubenv_decode(final) != variables:
+        raise UpdateError("grubenv did not read back as written")
+
+
+def prepare_target(target_dir, target):
+    root = os.path.abspath(target_dir)
+    parts = target.split("/")
+    current = root
+    for part in parts[:-1]:
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            raise UpdateError("target path uses a symlink: %s" % target)
+        if not os.path.exists(current):
+            os.makedirs(current)
+            write_step("mkdir")
+        elif not os.path.isdir(current):
+            raise UpdateError("target parent is not a directory: %s" % target)
+    final = os.path.join(current, parts[-1])
+    if os.path.islink(final):
+        raise UpdateError("target path is a symlink: %s" % target)
+    return final
+
+
+def copy_target(folder, entry, target_dir):
+    target = entry["target"]
+    source = source_path(folder, target)
+    if os.path.islink(source) or not os.path.isfile(source):
+        raise UpdateError("missing update file: %s" % target)
+    final = prepare_target(target_dir, target)
+    temporary = final + ".fz-tmp"
+    parent = os.path.dirname(final)
+    digest = hashlib.sha256()
+    written = 0
+    try:
+        with open(source, "rb") as src:
+            with open(temporary, "wb") as out:
+                write_step("create-temp")
+                while True:
+                    chunk = src.read(CHUNK)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    written += len(chunk)
+                    digest.update(chunk)
+                    out.flush()
+                    write_step("write-temp")
+                out.flush()
+                os.fsync(out.fileno())
+                write_step("fsync-temp")
+        if written != entry["size"] or digest.hexdigest() != entry["sha256"]:
+            unlink_quiet(temporary)
+            raise UpdateError("source changed while copying: %s" % target)
+        try:
+            read_size, read_digest = hash_file(temporary)
+        except OSError as exc:
+            unlink_quiet(temporary)
+            raise UpdateError("cannot read back %s: %s" % (target, exc))
+        if read_size != entry["size"] or read_digest != entry["sha256"]:
+            unlink_quiet(temporary)
+            raise UpdateError("written file did not match the manifest hash: %s" % target)
+        write_step("verify-temp")
+        os.replace(temporary, final)
+        fsync_dir(parent)
+        write_step("rename")
+    except OSError as exc:
+        unlink_quiet(temporary)
+        raise UpdateError("cannot write %s: %s" % (target, exc))
+
+
+def write_slot_record(target_dir, slot, manifest):
+    record = {
+        "slot": slot,
+        "version": manifest["version"],
+        "build_id": manifest["build_id"],
+        "files": [{"target": item["target"], "size": item["size"], "sha256": item["sha256"]}
+                  for item in manifest["files"]],
+    }
+    payload = (json.dumps(record, sort_keys=True, indent=1, ensure_ascii=True) + "\n").encode("ascii")
+    final = os.path.join(target_dir, SLOT_RECORD)
+    temporary = final + ".fz-tmp"
+    try:
+        with open(temporary, "wb") as out:
+            write_step("record-create")
+            out.write(payload)
+            out.flush()
+            os.fsync(out.fileno())
+            write_step("record-fsync")
+        with open(temporary, "rb") as check:
+            if check.read() != payload:
+                unlink_quiet(temporary)
+                raise UpdateError("slot record did not read back as written")
+        write_step("record-verify")
+        os.replace(temporary, final)
+        fsync_dir(target_dir)
+        write_step("record-rename")
+    except OSError as exc:
+        unlink_quiet(temporary)
+        raise UpdateError("cannot write slot record: %s" % exc)
+
+
+def read_slot_record(slot_dir):
+    path = os.path.join(slot_dir, SLOT_RECORD)
+    try:
+        data = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    try:
+        record = json.loads(data)
+    except ValueError:
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def remove_slot_record(slot_dir):
+    path = os.path.join(slot_dir, SLOT_RECORD)
+    if os.path.lexists(path):
+        os.unlink(path)
+        fsync_dir(slot_dir)
+        write_step("record-remove")
+
+
+def desktop_running(proc="/proc"):
+    """True when both the window manager and the Plasma shell run."""
+    names = set()
+    for entry in os.listdir(proc):
+        if entry.isdigit():
+            try:
+                names.add(Path(proc, entry, "comm").read_text(errors="replace").strip())
+            except OSError:
+                pass
+    return "plasmashell" in names and any(name.startswith("kwin_wayland") for name in names)
+
+
+def wait_for_desktop(limit, steady=60, running=desktop_running, now=time.monotonic, sleep=time.sleep):
+    """True once the desktop has run for `steady` seconds without a gap; False when the limit ends first."""
+    end, since = now() + limit, None
+    while now() < end:
+        if not running():
+            since = None
+        elif since is None:
+            since = now()
+        elif now() - since >= steady:
+            return True
+        sleep(5)
+    return False
+
+
+def slot_has_system(slot_dir):
+    root_image = os.path.join(slot_dir, "froodzos", "aarch64", "airootfs.sfs")
+    linux_dir = os.path.join(slot_dir, "EFI", "Linux")
+    try:
+        has_uki = any(name.lower().endswith(".efi")
+                      for name in os.listdir(linux_dir)
+                      if os.path.isfile(os.path.join(linux_dir, name)))
+    except OSError:
+        return False
+    return os.path.isfile(root_image) and has_uki
+
+
+def target_slot_for(active):
+    return "b" if active == "a" else "a"
+
+
+def check_target(info, target):
+    if target == info["active"]:
+        raise UpdateError("refusing to write the slot in use (%s)" % target)
+    record = info["slot_recs"].get(target)
+    if record is None:
+        raise UpdateError("target slot %s: %s"
+                          % (target, info["slot_errors"].get(target, "not found")))
+    expected = SLOT_B_LABEL if target == "b" else SLOT_A_LABEL
+    if record["label"] != expected:
+        raise UpdateError("target partition label is %r; expected exact label %s" % (record["label"], expected))
+    disk = norm_dev(record["pkname"]) or norm_dev(record["name"])
+    if disk != info["boot_disk"]:
+        raise UpdateError("target partition is on disk %s, not the boot stick disk %s; refused"
+                          % (disk, info["boot_disk"]))
+    if internal_disk(disk):
+        raise UpdateError("target partition is on internal disk %s; refused" % disk)
+    if norm_dev(record["name"]) == norm_dev(info["boot_dev"]):
+        raise UpdateError("target partition is the running boot device; refused")
+    return record
+
+
+def cmd_verify(args):
+    manifest = verify_update(args.dir, allow_older=args.allow_older)
+    print("fz-update: verified version %s (build %s): %d file(s)"
+          % (manifest["version"], manifest["build_id"], len(manifest["files"])))
+    return 0
+
+
+def cmd_apply(args):
+    if not args.yes:
+        raise UpdateError("apply needs --yes")
+    folder = Path(args.dir)
+    manifest = verify_update(folder, allow_older=args.allow_older)
+    info = discover()
+    target = target_slot_for(info["active"])
+    check_target(info, target)
+    mounts = SlotMounts(info)
+    try:
+        active_dir = mounts.path(info["active"])
+        target_dir = mounts.path(target, rw=True)
+        if os.path.realpath(active_dir) == os.path.realpath(target_dir):
+            raise UpdateError("target slot directory is the slot in use; refused")
+        gpath = grubenv_path(mounts, rw=False)
+        variables = read_grubenv(gpath)
+        known = effective_slot(variables)
+        if known != info["active"]:
+            # the running copy is still on trial, so the other one is the last known-good system
+            raise UpdateError("slot %s is the known-good copy and slot %s is still on trial; "
+                              "run mark-good or restart first" % (known, info["active"]))
+        if variables.get("fz_try"):      # a leftover trial must never start a half-written copy
+            gpath = grubenv_path(mounts, rw=True)
+            update_grubenv(gpath, lambda current: current.pop("fz_try", None))
+        remove_slot_record(target_dir)
+        for entry in manifest["files"]:
+            copy_target(folder, entry, target_dir)
+        write_slot_record(target_dir, target, manifest)
+        gpath = grubenv_path(mounts, rw=True)
+        update_grubenv(gpath, lambda variables: variables.__setitem__("fz_try", target))
+    finally:
+        mounts.close()
+    print("fz-update: applied version %s (build %s) to slot %s; next start tries slot %s"
+          % (manifest["version"], manifest["build_id"], target, target))
+    return 0
+
+
+def cmd_mark_good(args):
+    if args.wait_desktop and not wait_for_desktop(args.wait_desktop):
+        raise UpdateError("the desktop did not run for 60 seconds; this copy is not marked good")
+    info = discover()
+    mounts = SlotMounts(info)
+    try:
+        gpath = grubenv_path(mounts, rw=False)
+        variables = read_grubenv(gpath)
+        known = effective_slot(variables)
+        active = info["active"]
+        if active == known:
+            print("fz-update: slot %s is already the known-good slot" % active)
+            return 0
+        gpath = grubenv_path(mounts, rw=True)
+        update_grubenv(gpath, lambda current: current.__setitem__("fz_slot", active))
+    finally:
+        mounts.close()
+    print("fz-update: slot %s marked good" % active)
+    return 0
+
+
+def cmd_rollback(args):
+    if not args.yes:
+        raise UpdateError("rollback needs --yes")
+    info = discover()
+    target = target_slot_for(info["active"])
+    check_target(info, target)
+    mounts = SlotMounts(info)
+    try:
+        target_dir = mounts.path(target, rw=False)
+        if not slot_has_system(target_dir):
+            raise UpdateError("slot %s has no complete system to roll back to" % target)
+        gpath = grubenv_path(mounts, rw=True)
+        update_grubenv(gpath, lambda variables: variables.__setitem__("fz_try", target))
+    finally:
+        mounts.close()
+    print("fz-update: rollback staged: next start tries slot %s" % target)
+    return 0
+
+
+def cmd_status(args):
+    try:
+        info = discover()
+    except UpdateError as exc:
+        print("running slot: unknown (%s)" % exc)
+        ok, detail = key_status()
+        print("update key: %s" % ("present" if ok else "placeholder (%s)" % detail))
+        return 1
+    mounts = SlotMounts(info)
+    try:
+        print("running slot: %s" % info["active"])
+        try:
+            gpath = grubenv_path(mounts, rw=False)
+            variables = read_grubenv(gpath)
+            print("known-good slot (fz_slot): %s" % effective_slot(variables))
+            print("one-shot slot (fz_try): %s" % (effective_try(variables) or "none"))
+        except UpdateError as exc:
+            print("grubenv: unavailable (%s)" % exc)
+        for slot in ("a", "b"):
+            record = info["slot_recs"].get(slot)
+            if record is None:
+                print("slot %s: missing (%s)"
+                      % (slot, info["slot_errors"].get(slot, "not found")))
+                continue
+            line = "slot %s: label %s device %s" % (slot, record["label"], record["name"])
+            try:
+                slot_dir = mounts.path(slot, rw=False)
+                saved = read_slot_record(slot_dir)
+                if saved and saved.get("version"):
+                    line += " version %s build %s" % (saved.get("version"), saved.get("build_id", "?"))
+                elif slot_has_system(slot_dir):
+                    line += " system present, no slot record"
+                else:
+                    line += " no system tree"
+            except UpdateError as exc:
+                line += " unavailable (%s)" % exc
+            print(line)
+        ok, detail = key_status()
+        print("update key: %s" % ("present" if ok else "placeholder (%s)" % detail))
+    finally:
+        mounts.close()
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="fz-update",
+        description="Verify and apply signed FroodzOS updates to the unused system slot.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("status", help="show slots, grubenv state and update key state")
+    p.set_defaults(func=cmd_status)
+    p = sub.add_parser("verify", help="verify an update folder without writing anything")
+    p.add_argument("dir")
+    p.add_argument("--allow-older", action="store_true", dest="allow_older",
+                   help="allow a manifest version older than the running version")
+    p.set_defaults(func=cmd_verify)
+    p = sub.add_parser("apply", help="write a verified update to the unused slot")
+    p.add_argument("dir")
+    p.add_argument("--yes", action="store_true", help="confirm writing the unused slot")
+    p.add_argument("--allow-older", action="store_true", dest="allow_older",
+                   help="allow a manifest version older than the running version")
+    p.set_defaults(func=cmd_apply)
+    p = sub.add_parser("mark-good", help="mark the tried running slot as the known-good slot")
+    p.add_argument("--wait-desktop", type=int, default=0, metavar="SECONDS",
+                   help="first wait up to SECONDS until the desktop has run for 60 seconds; without it nothing is marked")
+    p.set_defaults(func=cmd_mark_good)
+    p = sub.add_parser("rollback", help="stage the other slot to be tried once at the next start")
+    p.add_argument("--yes", action="store_true", help="confirm the rollback")
+    p.set_defaults(func=cmd_rollback)
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except UpdateError as exc:
+        print("fz-update: %s" % exc, file=sys.stderr, flush=True)
+        return 1
+    except OSError as exc:
+        print("fz-update: %s" % exc, file=sys.stderr, flush=True)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

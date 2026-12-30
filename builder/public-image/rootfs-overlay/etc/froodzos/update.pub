@@ -1,0 +1,3 @@
+# FroodzOS update key placeholder: no update key in this image.
+# Replace this file in a release image with the public Ed25519 update key
+# (an OpenSSL PEM public key). Without a real key every update is refused.

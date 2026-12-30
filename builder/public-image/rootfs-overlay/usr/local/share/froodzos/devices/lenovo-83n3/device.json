@@ -1,0 +1,8 @@
+{
+  "id": "lenovo-83n3",
+  "name": "Lenovo IdeaPad Slim 3 15Q8X10 (83N3)",
+  "match": [
+    {"dmi_vendor": "LENOVO", "dmi_product": "83N3"}
+  ],
+  "features": ["fan", "backlight", "dsp-sound", "touchpad-setup"]
+}

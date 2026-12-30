@@ -239,5 +239,84 @@ class MenuRelease(unittest.TestCase):
                 self.assertFalse(out.exists())
 
 
+class MenuReleaseSlots(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(prefix='menu-slots-')
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.out = Path(cls.tmp.name) / 'grub-slots.cfg'
+        result = run_script('--version', VERSION, '--slots', '--out', str(cls.out))
+        assert result.returncode == 0, result.stderr
+        cls.raw = cls.out.read_bytes()
+        cls.text = cls.raw.decode('ascii')
+        cls.entries = parse_entries(cls.text)
+
+    def test_slots_menu_loads_clears_and_saves_try_before_any_entry(self):
+        for needle in ('load_env fz_slot fz_try', 'if [ -n "$fz_try" ]; then',
+                       'set fz_try=', 'if save_env fz_try; then',
+                       'if search --no-floppy --label FROODZ_B --set=fz_b_root; then',
+                       'set fz_uki_root="($fz_b_root)"', 'set fz_archisolabel=FROODZ_B',
+                       'set fz_uki_root=', 'set fz_archisolabel=KESTREL_A64'):
+            self.assertIn(needle + '\n', self.text)
+        first_entry = self.text.index('menuentry ')
+        self.assertLess(self.text.index('if [ -n "$fz_try" ]; then'), first_entry)
+        self.assertLess(self.text.index('save_env fz_try'), first_entry)
+        self.assertLess(self.text.index('search --no-floppy --label FROODZ_B'), first_entry)
+
+    def test_every_normal_entry_uses_the_selected_slot_and_label(self):
+        linux_entries = [item for item in self.entries if any(line.startswith('    linux ') for line in item[2])]
+        self.assertEqual(6, len(linux_entries))
+        for title, _, body in linux_entries:
+            with self.subTest(title=title):
+                lines = [line for line in body if line.startswith('    linux ')]
+                self.assertEqual(1, len(lines))
+                self.assertEqual(body.index('    fz_pick_slot') + 1, body.index(lines[0]))
+                self.assertTrue(lines[0].startswith('    linux $fz_uki_root/EFI/Linux/'), lines[0])
+                self.assertIn('archisolabel=$fz_archisolabel', lines[0])
+                self.assertNotIn('archisolabel=KESTREL_A64', lines[0])
+        self.assertEqual(1 + 6, self.text.count('fz_pick_slot'))      # Windows and the firmware menu keep the trial
+        self.assertEqual(WINDOWS_BLOCK, '\n'.join(
+            ["menuentry 'Windows (internal disk)' --id fz_windows {"] + self.entries[-2][2] + ['}']))
+
+    def test_slots_work_with_next_kernel_entries_too(self):
+        out = Path(self.tmp.name) / 'grub-slots-next.cfg'
+        result = run_script('--version', VERSION, '--next-kernel', '7.3.10', '--slots', '--out', str(out))
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = out.read_text('ascii')
+        entries = parse_entries(text)
+        linux_entries = [item for item in entries if any(line.startswith('    linux ') for line in item[2])]
+        self.assertEqual(8, len(linux_entries))
+        for title, _, body in linux_entries:
+            with self.subTest(title=title):
+                line = [line for line in body if line.startswith('    linux ')][0]
+                self.assertIn('    linux $fz_uki_root/EFI/Linux/', line)
+                self.assertIn('archisolabel=$fz_archisolabel', line)
+        self.assertIn('--id fz_selftest_prev {', text)
+
+    def test_without_slots_the_output_is_still_the_old_menu(self):
+        out = Path(self.tmp.name) / 'grub-default.cfg'
+        result = run_script('--version', VERSION, '--out', str(out))
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = out.read_text('ascii')
+        for needle in ('fz_slot', 'fz_try', 'fz_uki_root', 'fz_archisolabel', 'FROODZ_B'):
+            self.assertNotIn(needle, text)
+        self.assertIn('    linux /EFI/Linux/%s %s' % (MAIN_UKI, DESKTOP), text)
+        self.assertEqual(6, text.count('    linux '))
+
+    def test_grub_script_check_accepts_the_slots_menu(self):
+        checker = shutil.which('grub-script-check')
+        if not checker:
+            self.skipTest('grub-script-check is not on PATH')
+        result = subprocess.run([checker, str(self.out)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, result.returncode, result.stderr + result.stdout)
+
+    def test_slots_menu_is_ascii_lf_only_and_deterministic(self):
+        self.assertNotIn(b'\r', self.raw)
+        second = Path(self.tmp.name) / 'second-slots.cfg'
+        result = run_script('--version', VERSION, '--slots', '--out', str(second))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(self.raw, second.read_bytes())
+
+
 if __name__ == '__main__':
     unittest.main()

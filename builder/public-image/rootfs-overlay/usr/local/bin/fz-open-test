@@ -790,7 +790,7 @@ def terminate_pids(pids):
 
 
 class RealBackend(object):
-    def __init__(self, tools, env, workspace, token):
+    def __init__(self, tools, env, workspace, token, shot_seconds=30.0):
         self.tools = tools
         self.env = dict(env)
         self.workspace = workspace
@@ -801,6 +801,7 @@ class RealBackend(object):
         self.close_seq = 0
         self.close_scripts = []
         self.took_any = False
+        self.shot_seconds = shot_seconds
 
     def now(self):
         return time.monotonic()
@@ -886,10 +887,10 @@ class RealBackend(object):
 
     def screenshot(self, path):
         tool = self.tools["spectacle"]
-        rc, out = self.run(screenshot_argv(tool, path), 30, capture=True)
+        rc, out = self.run(screenshot_argv(tool, path), self.shot_seconds, capture=True)
         try:
             if rc != 0:
-                raise ScreenshotError("spectacle exit %d" % rc)
+                raise ScreenshotError("spectacle exit %d%s" % (rc, ": " + " ".join(out.split())[:120] if out else ""))
             if not os.path.isfile(path) or os.path.getsize(path) <= 0:
                 raise ScreenshotError("spectacle wrote no picture")
             with open(path, "rb") as fh:
@@ -1235,7 +1236,7 @@ def main(argv=None):
         items = select_items(samples, opts["only"])
         env = dict(os.environ)
         env.update(found)
-        backend = RealBackend(tools, env, workspace, token)
+        backend = RealBackend(tools, env, workspace, token, max(30.0, opts["wait"]))
         backend.setup_watch()
         try:
             payload, code = run_suite(items, workspace, opts, backend)
