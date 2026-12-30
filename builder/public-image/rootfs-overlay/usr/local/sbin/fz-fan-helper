@@ -1,0 +1,547 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-fan-helper: small experimental fan control helper for the Lenovo 83N3.
+
+It reads the hottest thermal zone and fan RPM every 2 s. Below 55 C it leaves
+the fan to the firmware; from 58 C upward it takes control and sets PWM on a
+small curve, returning control at 54 C or below (4 C hysteresis). It always
+returns control on stop, error or signal. Off by default; see docs/FAN.md.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import signal
+import socket
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+DEFAULT_STATE = "/run/froodzos/fz-fan-helper.state"
+READ_PERIOD_S = 2.0
+CONTROL_ON_C = 58.0
+CONTROL_OFF_C = 54.0
+HYSTERESIS_C = 4.0
+MIN_CHANGE_S = 5.0
+# The firmware already ran 1,758 RPM at 35 C on the laptop; PWM 75 (about 1,500 RPM) would slow the fan down, so the curve starts at 100.
+CURVE = ((58.0, 100), (63.0, 115), (68.0, 130), (73.0, 145), (78.0, 160))
+READ_FAIL_LIMIT = 3
+ZERO_RPM_SECONDS = 10.0
+GIVE_BACK_SLEEP_S = 0.2
+
+
+def _load_fz_fan():
+    if "fz_fan" in sys.modules:
+        module = sys.modules["fz_fan"]
+        if getattr(module, "EC", None) is not None:
+            return module
+    path = os.path.join(HERE, "fz-fan")
+    loader = importlib.machinery.SourceFileLoader("fz_fan", path)
+    spec = importlib.util.spec_from_loader("fz_fan", loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["fz_fan"] = module
+    loader.exec_module(module)
+    return module
+
+
+fz = _load_fz_fan()
+
+
+class FailSafe(RuntimeError):
+    pass
+
+
+def sd_notify(message):
+    address = os.environ.get("NOTIFY_SOCKET")
+    if not address:
+        return False
+    if address.startswith("@"):
+        address = "\0" + address[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.connect(address)
+            sock.sendall(message.encode("utf-8"))
+        return True
+    except OSError:
+        return False
+
+
+class FanCurve:
+    """Pure control state: firmware or helper, PWM steps, hysteresis, rate limit."""
+
+    def __init__(self):
+        self.in_control = False
+        self.pwm = None
+        self.last_change = None
+
+    @staticmethod
+    def threshold_for(pwm):
+        for threshold, value in CURVE:
+            if value == pwm:
+                return threshold
+        return None
+
+    @staticmethod
+    def target_pwm(temp_c):
+        target = CURVE[0][1]
+        for threshold, value in CURVE:
+            if temp_c >= threshold:
+                target = value
+            else:
+                break
+        return target
+
+    def _allowed(self, now):
+        return self.last_change is None or now - self.last_change >= MIN_CHANGE_S
+
+    def observe(self, temp_c, now):
+        """Return None, ("set", pwm) or ("release", None), updating state."""
+        action = None
+        if not self.in_control:
+            if temp_c >= CONTROL_ON_C and self._allowed(now):
+                target = self.target_pwm(temp_c)
+                self.in_control = True
+                self.pwm = target
+                self.last_change = now
+                action = ("set", target)
+        elif temp_c <= CONTROL_OFF_C:
+            if self._allowed(now):
+                self.in_control = False
+                self.pwm = None
+                self.last_change = now
+                action = ("release", None)
+        else:
+            target = self.target_pwm(temp_c)
+            if target != self.pwm:
+                allowed = target > self.pwm
+                if not allowed:
+                    current_threshold = self.threshold_for(self.pwm)
+                    allowed = (current_threshold is not None
+                               and temp_c <= current_threshold - HYSTERESIS_C)
+                if allowed and self._allowed(now):
+                    self.pwm = target
+                    self.last_change = now
+                    action = ("set", target)
+        return action
+
+
+class FanHelper:
+    def __init__(self, fz_module=None, sys_root="/sys",
+                 dt_root="/sys/firmware/devicetree/base", dev_dir="/dev",
+                 ec=None, dry_run=False, state_path=DEFAULT_STATE,
+                 clock=time.monotonic, sleep=time.sleep, out=None, err=None,
+                 euid=None, guard_checker=None, bus_factory=None,
+                 interval=READ_PERIOD_S):
+        self.fz = fz_module or fz
+        self.sys_root = sys_root
+        self.dt_root = dt_root
+        self.dev_dir = dev_dir
+        self.ec = ec
+        self._own_ec = ec is None
+        self._bus = None
+        self._bus_factory = bus_factory
+        self._euid = euid
+        self._guard_checker = guard_checker
+        self.dry_run = dry_run
+        self.state_path = state_path
+        self.clock = clock
+        self.sleep = sleep
+        self.interval = interval
+        self.out = out or sys.stdout
+        self.err = err or sys.stderr
+        self.curve = FanCurve()
+        self.running = False
+        self.control_owned = False
+        self.give_back_failed = False
+        self.temp_fail = 0
+        self.rpm_fail = 0
+        self.zero_since = None
+        self.temp_zone = None
+        self.rpm = None
+        self.reason = ""
+        self.stop_event = threading.Event()
+        self.stop_signal = None
+        self._previous_handlers = {}
+        self.bus_number = None
+        self.dev_path = None
+
+    def euid(self):
+        if self._euid is not None:
+            return self._euid() if callable(self._euid) else self._euid
+        if hasattr(os, "geteuid"):
+            return os.geteuid()
+        return None
+
+    def log(self, text):
+        print("fz-fan-helper: %s" % text, file=self.out, flush=True)
+
+    def alarm(self, text):
+        print("!!! fz-fan-helper: ALARM: %s" % text, file=self.err, flush=True)
+
+    def guard_status(self):
+        if self._guard_checker is not None:
+            result = self._guard_checker()
+            if isinstance(result, tuple):
+                return bool(result[0]), str(result[1])
+            return bool(result), "fz-thermal-guard"
+        return self.fz.check_thermal_guard()
+
+    def resolve(self):
+        self.fz.identity_check(self.sys_root, self.dt_root)
+        number, _ = self.fz.find_ec_bus(self.sys_root)
+        self.bus_number = number
+        self.dev_path = os.path.join(self.dev_dir, "i2c-%d" % number)
+        if self.dry_run:
+            return
+        if self.ec is None:
+            factory = self._bus_factory or self.fz.I2CBus
+            self._bus = factory(self.dev_path, sleep=self.sleep)
+            self.ec = self.fz.EC(self._bus)
+        if self.ec is None:
+            raise RuntimeError("no EC controller")
+
+    def close(self):
+        bus = self._bus
+        self._bus = None
+        if self._own_ec:
+            self.ec = None
+        if bus is not None:
+            try:
+                bus.close()
+            except OSError:
+                pass
+
+    def state_payload(self, running=None, control=None, reason=None):
+        zone = self.temp_zone
+        rpm = self.rpm
+        pwm = self.curve.pwm
+        return {
+            "version": 1,
+            "running": self.running if running is None else bool(running),
+            "control": control or ("helper" if self.curve.in_control
+                                   else "firmware"),
+            "rpm": rpm,
+            "pwm": pwm,
+            "temp_c": (None if zone is None
+                       else round(zone.temp_mc / 1000.0, 1)),
+            "zone": None if zone is None else zone.name,
+            "zone_type": None if zone is None else zone.zone_type,
+            "pid": os.getpid(),
+            "reason": self.reason if reason is None else reason,
+            "updated_epoch": int(time.time()),
+        }
+
+    def write_state(self, running=None, control=None, reason=None):
+        if self.dry_run or not self.state_path:
+            return
+        payload = self.state_payload(running, control, reason)
+        directory = os.path.dirname(self.state_path)
+        try:
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            temporary = "%s.tmp.%d" % (self.state_path, os.getpid())
+            with open(temporary, "w", encoding="utf-8") as stream:
+                json.dump(payload, stream, indent=2, sort_keys=True)
+                stream.write("\n")
+            os.replace(temporary, self.state_path)
+        except OSError as exc:
+            self.log("cannot write state %s: %s" % (self.state_path, exc))
+
+    def apply_action(self, action, temp_c):
+        kind, value = action
+        if kind == "release":
+            if self.dry_run:
+                self.log("dry run: %.1f C -> would return fan control to "
+                         "firmware" % temp_c)
+                return
+            self.log("%.1f C -> returning fan control to firmware" % temp_c)
+            ok = self.give_back()
+            if not ok:
+                self.give_back_failed = True
+                raise FailSafe("give-back to firmware failed")
+            self.control_owned = False
+        elif kind == "set":
+            if self.dry_run:
+                self.log("dry run: %.1f C -> would set PWM %d"
+                         % (temp_c, value))
+                return
+            self.control_owned = True
+            try:
+                self.ec.set_pwm(value)
+            except Exception as exc:
+                raise FailSafe("set PWM %d failed: %s" % (value, exc))
+            self.log("%.1f C -> PWM %d" % (temp_c, value))
+
+    def give_back(self):
+        attempts = getattr(self.fz, "GIVE_BACK_ATTEMPTS", 3)
+        for attempt in range(1, attempts + 1):
+            try:
+                self.ec.give_back()
+                self.give_back_failed = False
+                self.log("returned fan control to firmware (attempt %d/%d)"
+                         % (attempt, attempts))
+                return True
+            except Exception as exc:
+                self.alarm("failed to return fan control to firmware "
+                           "(attempt %d/%d): %s" % (attempt, attempts, exc))
+                if attempt < attempts:
+                    self.sleep(GIVE_BACK_SLEEP_S)
+        self.give_back_failed = True
+        self.alarm("FAN CONTROL NOT RETURNED TO FIRMWARE; run "
+                   "'fz-fan release' as root and check the fan")
+        return False
+
+    def step(self, now=None):
+        now = self.clock() if now is None else now
+        temp_zone = None
+        try:
+            temp_zone = self.fz.hottest_zone(self.sys_root)
+            self.temp_zone = temp_zone
+            self.temp_fail = 0
+        except Exception as exc:
+            self.temp_fail += 1
+            self.log("temperature read failed (%d/%d): %s"
+                     % (self.temp_fail, READ_FAIL_LIMIT, exc))
+            if self.temp_fail >= READ_FAIL_LIMIT:
+                raise FailSafe("temperature could not be read %d times in a "
+                               "row: %s" % (READ_FAIL_LIMIT, exc))
+        rpm = None
+        if not self.dry_run:
+            try:
+                rpm = self.ec.read_rpm()
+                self.rpm = rpm
+                self.rpm_fail = 0
+            except Exception as exc:
+                self.rpm_fail += 1
+                self.log("fan RPM read failed (%d/%d): %s"
+                         % (self.rpm_fail, READ_FAIL_LIMIT, exc))
+                if self.rpm_fail >= READ_FAIL_LIMIT:
+                    raise FailSafe("fan RPM could not be read %d times in a "
+                                   "row: %s" % (READ_FAIL_LIMIT, exc))
+        action = None
+        if temp_zone is not None:
+            temp_c = temp_zone.temp_mc / 1000.0
+            action = self.curve.observe(temp_c, now)
+            if action is not None:
+                self.apply_action(action, temp_c)
+            elif self.dry_run:
+                if self.curve.in_control:
+                    self.log("dry run: %.1f C -> keep PWM %d"
+                             % (temp_c, self.curve.pwm))
+                else:
+                    self.log("dry run: %.1f C -> firmware control" % temp_c)
+        if rpm is not None:
+            if self.curve.in_control and rpm == 0:
+                if self.zero_since is None:
+                    self.zero_since = now
+                elif now - self.zero_since >= ZERO_RPM_SECONDS:
+                    raise FailSafe("fan reported 0 RPM for %g s while helper "
+                                   "had control" % ZERO_RPM_SECONDS)
+            else:
+                self.zero_since = None
+
+    def install_signals(self):
+        for name in ("SIGTERM", "SIGINT", "SIGHUP"):
+            signum = getattr(signal, name, None)
+            if signum is None:
+                continue
+            try:
+                self._previous_handlers[signum] = signal.getsignal(signum)
+                signal.signal(signum, self._on_signal)
+            except (OSError, ValueError):
+                pass
+
+    def restore_signals(self):
+        for signum, handler in self._previous_handlers.items():
+            try:
+                signal.signal(signum, handler)
+            except (OSError, ValueError):
+                pass
+        self._previous_handlers = {}
+
+    def _on_signal(self, signum, frame):
+        self.stop_signal = signum
+        self.stop_event.set()
+
+    def finish(self, reason):
+        if not self.dry_run and self.ec is not None and self.control_owned:
+            ok = self.give_back()
+            self.control_owned = False
+            if not ok:
+                self.give_back_failed = True
+        self.running = False
+        self.reason = reason
+        self.curve.in_control = False
+        self.curve.pwm = None
+        if self.dry_run:
+            self.log("dry run stopped: %s" % reason)
+        else:
+            control = "unknown" if self.give_back_failed else "firmware"
+            self.write_state(running=False, control=control, reason=reason)
+        self.close()
+        return not self.give_back_failed
+
+    def run(self, max_ticks=None):
+        if not self.dry_run and self.euid() != 0:
+            print("fz-fan-helper: refused: fan control requires root",
+                  file=self.err)
+            return 2
+        result = 0
+        reason = "stopped"
+        self.install_signals()
+        try:
+            try:
+                self.resolve()
+                if not self.dry_run:
+                    active, detail = self.guard_status()
+                    if not active:
+                        raise self.fz.Refusal(
+                            detail or "fz-thermal-guard is not active")
+            except (self.fz.Refusal, OSError, RuntimeError, ValueError) as exc:
+                reason = "refused: %s" % exc
+                print("fz-fan-helper: refused: %s" % exc, file=self.err)
+                result = 2
+            else:
+                self.running = True
+                self.reason = "running"
+                mode = " (dry run)" if self.dry_run else ""
+                self.log("starting: on %.0f C, off %.0f C, poll %g s%s"
+                         % (CONTROL_ON_C, CONTROL_OFF_C, self.interval, mode))
+                if not self.dry_run:
+                    self.write_state()
+                    sd_notify("READY=1")
+                ticks = 0
+                while not self.stop_event.is_set():
+                    sd_notify("WATCHDOG=1")
+                    self.step()
+                    self.write_state()
+                    ticks += 1
+                    if max_ticks is not None and ticks >= max_ticks:
+                        break
+                    self.stop_event.wait(self.interval)
+                if self.stop_signal is not None:
+                    reason = ("stopped by %s"
+                              % signal.Signals(self.stop_signal).name)
+                elif max_ticks is not None and not self.stop_event.is_set():
+                    reason = "stopped after %d step(s)" % ticks
+                else:
+                    reason = "stopped"
+        except FailSafe as exc:
+            reason = str(exc)
+            result = 1
+            self.alarm("fail-safe: %s" % exc)
+        except Exception as exc:
+            reason = "error: %s" % exc
+            result = 1
+            self.alarm("unexpected error: %s" % exc)
+        finally:
+            self.restore_signals()
+            try:
+                if not self.finish(reason) and result == 0:
+                    result = 1
+            except Exception as exc:
+                self.alarm("finish error: %s" % exc)
+                if result == 0:
+                    result = 1
+            sd_notify("STOPPING=1")
+        return result
+
+
+def pid_alive(pid):
+    if os.name != "posix":
+        return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def status(state_path=DEFAULT_STATE, out=None, err=None):
+    out = out or sys.stdout
+    err = err or sys.stderr
+    try:
+        with open(state_path, "r", encoding="utf-8") as stream:
+            data = json.load(stream)
+    except FileNotFoundError:
+        print("fz-fan-helper: not running (no state file at %s)"
+              % state_path, file=out)
+        return 0
+    except (OSError, ValueError) as exc:
+        print("fz-fan-helper: cannot read state %s: %s"
+              % (state_path, exc), file=err)
+        return 1
+    if not isinstance(data, dict):
+        print("fz-fan-helper: state file %s is not an object"
+              % state_path, file=err)
+        return 1
+    pid = data.get("pid")
+    running = bool(data.get("running"))
+    if running and isinstance(pid, int) and not isinstance(pid, bool) \
+            and pid > 0 and not pid_alive(pid):
+        running = False
+    suffix = ""
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+        suffix = " (pid %d)" % pid
+    print("fz-fan-helper: %s%s"
+          % ("running" if running else "not running", suffix), file=out)
+    print("control: %s" % data.get("control", "unknown"), file=out)
+    rpm = data.get("rpm")
+    if isinstance(rpm, int) and not isinstance(rpm, bool):
+        print("fan: %d RPM" % rpm, file=out)
+    else:
+        print("fan: unknown", file=out)
+    pwm = data.get("pwm")
+    if isinstance(pwm, int) and not isinstance(pwm, bool):
+        print("PWM: %d" % pwm, file=out)
+    else:
+        print("PWM: none (firmware control)", file=out)
+    temp_c = data.get("temp_c")
+    if isinstance(temp_c, (int, float)) and not isinstance(temp_c, bool):
+        line = "hottest temperature: %.1f C" % temp_c
+        zone = data.get("zone")
+        if isinstance(zone, str) and zone:
+            line += " at %s" % zone
+        print(line, file=out)
+    else:
+        print("hottest temperature: unknown", file=out)
+    if not running and data.get("reason"):
+        print("reason: %s" % data.get("reason"), file=out)
+    return 0
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="fz-fan-helper",
+        description="Small experimental fan control helper for the Lenovo "
+                    "83N3 (see docs/FAN.md).")
+    parser.add_argument("--status", action="store_true",
+                        help="print running state, control, RPM, PWM and "
+                             "temperature from the state file")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="show decisions without writing to the controller")
+    return parser
+
+
+def main(argv=None):
+    arguments = build_parser().parse_args(argv)
+    state = os.environ.get("FZ_FAN_HELPER_STATE", DEFAULT_STATE)
+    if arguments.status:
+        return status(state)
+    helper = FanHelper(
+        sys_root=os.environ.get("FZ_FAN_HELPER_SYSFS", "/sys"),
+        dt_root=os.environ.get("FZ_FAN_HELPER_DT",
+                               "/sys/firmware/devicetree/base"),
+        dev_dir=os.environ.get("FZ_FAN_HELPER_DEV", "/dev"),
+        dry_run=arguments.dry_run, state_path=state)
+    return helper.run()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -22,6 +22,8 @@
 # that UUID on any disk and refuses zero, two or a malformed value. No shipped menu entry sets it. Create the partition
 # once with:
 #   mkfs.ext4 -L FROODZ_PERSIST /dev/sdXN
+# --check-device <dev> asks the same parent-disk decision for one device, mounts nothing and writes nothing;
+# it exits 0 when fz-persist would accept that device and 1 when it refuses.
 # Test hooks (root service environment only): FZ_CMDLINE, FZ_PERSIST_DEV, FZ_PERSIST_MNT, FZ_PERSIST_DRY, FZ_PERSIST_USER,
 # FZ_PERSIST_HOME, FZ_PERSIST_MOUNTS, FZ_PERSIST_BOOTMNT, FZ_PERSIST_LSBLK and FZ_PERSIST_WAIT. FZ_PERSIST_DEV is a test
 # hook only; it is read from the environment of this root service, so a normal user cannot set it.
@@ -33,9 +35,23 @@ MOUNTS=${FZ_PERSIST_MOUNTS:-/proc/mounts}
 BOOTMNT=${FZ_PERSIST_BOOTMNT:-/run/archiso/bootmnt}
 LSBLK=${FZ_PERSIST_LSBLK:-lsblk}
 WAIT=${FZ_PERSIST_WAIT:-20}
+CHECK_DEV=
+if [ $# -eq 2 ] && [ "$1" = "--check-device" ]; then
+  case "$2" in
+    /dev/?*) CHECK_DEV=${2#/dev/} ;;
+    *) echo "usage: fz-persist [--check-device /dev/DEVICE]" >&2; exit 2 ;;
+  esac
+elif [ $# -ne 0 ]; then
+  echo "usage: fz-persist [--check-device /dev/DEVICE]" >&2
+  exit 2
+fi
 say() { echo "fz-persist: $*"; }
 run() { if [ -n "$FZ_PERSIST_DRY" ]; then echo "DRY $*"; else "$@"; fi; }
-grep -qw 'fz_persist=1' "$CMDLINE" || exit 0
+refuse() { say "$*"; if [ -n "$CHECK_DEV" ]; then exit 1; fi; exit 0; }
+if ! grep -qw 'fz_persist=1' "$CMDLINE" 2>/dev/null; then
+  [ -z "$CHECK_DEV" ] || refuse "fz_persist=1 is not on the kernel command line, session stays RAM-only"
+  exit 0
+fi
 case "$WAIT" in ''|*[!0-9]*) WAIT=20 ;; esac
 TRIES=$((WAIT * 2)); [ "$TRIES" -lt 1 ] && TRIES=1
 WANT_UUID=
@@ -52,14 +68,12 @@ for w in $CMDLINE_LINE; do
       case "$v" in *[0-9A-Fa-f]) ;; *) bad=1 ;; esac
       [ ${#v} -le 64 ] || bad=1
       if [ "$bad" = 1 ]; then
-        say "malformed fz_persist_uuid value; refusing, session stays RAM-only"
         set +f
-        exit 0
+        refuse "malformed fz_persist_uuid value; refusing, session stays RAM-only"
       fi
       if [ "$HAVE_UUID" = 1 ] && [ "$WANT_UUID" != "$v" ]; then
-        say "conflicting fz_persist_uuid values; refusing, session stays RAM-only"
         set +f
-        exit 0
+        refuse "conflicting fz_persist_uuid values; refusing, session stays RAM-only"
       fi
       WANT_UUID=$v
       HAVE_UUID=1
@@ -68,27 +82,26 @@ for w in $CMDLINE_LINE; do
 done
 set +f
 norm_dev() { case "$1" in /dev/*) printf '%s' "${1#/dev/}" ;; *) printf '%s' "$1" ;; esac; }
-if [ -n "$DEV" ]; then
+CHECK_N=$(norm_dev "$CHECK_DEV")
+if [ -n "$DEV" ] && [ -z "$CHECK_DEV" ]; then
   i=0
   while [ ! -e "$DEV" ] && [ "$i" -lt "$TRIES" ]; do sleep 0.5; i=$((i + 1)); done
-  [ -e "$DEV" ] || { say "no partition labelled FROODZ_PERSIST, session stays RAM-only"; exit 0; }
+  [ -e "$DEV" ] || refuse "no partition labelled FROODZ_PERSIST, session stays RAM-only"
 else
   SRC=$(awk -v m="$BOOTMNT" '$2 == m { print $1; exit }' "$MOUNTS" 2>/dev/null)
   if [ -z "$SRC" ]; then
-    say "boot medium is not mounted at $BOOTMNT; cannot find the boot disk, refusing, session stays RAM-only"
-    exit 0
+    refuse "boot medium is not mounted at $BOOTMNT; cannot find the boot disk, refusing, session stays RAM-only"
   fi
   case "$SRC" in
     /dev/*) ;;
-    *) say "boot medium source $SRC is not a block device; refusing, session stays RAM-only"; exit 0 ;;
+    *) refuse "boot medium source $SRC is not a block device; refusing, session stays RAM-only" ;;
   esac
   if [ -L "$SRC" ]; then
     RSRC=$(readlink -f "$SRC" 2>/dev/null) || RSRC=
     [ -n "$RSRC" ] && SRC=$RSRC
   fi
   if [ -e "$SRC" ] && [ ! -b "$SRC" ]; then
-    say "boot medium source $SRC is not a block device; refusing, session stays RAM-only"
-    exit 0
+    refuse "boot medium source $SRC is not a block device; refusing, session stays RAM-only"
   fi
   BOOT_N=$(norm_dev "$SRC")
   i=0
@@ -110,8 +123,7 @@ else
 $LINES
 EOF
     if [ "$BOOT_SEEN" -ne 1 ]; then
-      say "boot medium source $SRC is not a block device; refusing, session stays RAM-only"
-      exit 0
+      refuse "boot medium source $SRC is not a block device; refusing, session stays RAM-only"
     fi
     CAND=
     WRONG=
@@ -126,6 +138,7 @@ EOF
       rest=${line#* LABEL=\"}; lb=${rest%%\"*}
       rest=${line#* UUID=\"}; uu=${rest%%\"*}
       [ "$lb" = FROODZ_PERSIST ] || continue
+      if [ -n "$CHECK_N" ] && [ "$(norm_dev "$nm")" != "$CHECK_N" ]; then continue; fi
       LABEL_COUNT=$((LABEL_COUNT + 1))
       if [ "$HAVE_UUID" = 1 ]; then
         if [ "$uu" = "$WANT_UUID" ]; then
@@ -145,13 +158,13 @@ $LINES
 EOF
     if [ "$HAVE_UUID" = 1 ]; then
       if [ "$MATCH_COUNT" -gt 1 ]; then
-        say "fz_persist_uuid matches $MATCH_COUNT partitions; refusing, session stays RAM-only"
-        exit 0
+        refuse "fz_persist_uuid matches $MATCH_COUNT partitions; refusing, session stays RAM-only"
       fi
       if [ "$MATCH_COUNT" -eq 1 ]; then FOUND=$MATCH_DEV; break; fi
     else
       if [ -n "$CAND" ]; then FOUND=$CAND; break; fi
     fi
+    if [ -n "$CHECK_DEV" ] && [ -n "$WRONG" ]; then break; fi
     i=$((i + 1))
     [ "$i" -ge "$TRIES" ] && break
     sleep 0.5
@@ -159,15 +172,18 @@ EOF
   if [ -z "$FOUND" ]; then
     if [ "$HAVE_UUID" = 1 ]; then
       if [ "$LABEL_COUNT" -gt 0 ]; then
-        say "no partition labelled FROODZ_PERSIST matches fz_persist_uuid; refusing, session stays RAM-only"
+        refuse "no partition labelled FROODZ_PERSIST matches fz_persist_uuid; refusing, session stays RAM-only"
       else
-        say "no partition labelled FROODZ_PERSIST for fz_persist_uuid; refusing, session stays RAM-only"
+        refuse "no partition labelled FROODZ_PERSIST for fz_persist_uuid; refusing, session stays RAM-only"
       fi
     elif [ -n "$WRONG" ]; then
-      say "found FROODZ_PERSIST on another disk ($WRONG); refusing, session stays RAM-only"
+      refuse "found FROODZ_PERSIST on another disk ($WRONG); refusing, session stays RAM-only"
     else
-      say "no partition labelled FROODZ_PERSIST on the boot disk, session stays RAM-only"
+      refuse "no partition labelled FROODZ_PERSIST on the boot disk, session stays RAM-only"
     fi
+  fi
+  if [ -n "$CHECK_DEV" ]; then
+    say "device $FOUND would be accepted (FROODZ_PERSIST on the boot disk $BOOT_PARENT)"
     exit 0
   fi
   DEV=$FOUND

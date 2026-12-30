@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Experimental fan helper: OFF by default. It is not enabled in the image;
+# it runs only with fz_fan=1 on the kernel command line (when enabled) or by
+# hand. It never replaces fz-thermal-guard.
+[Unit]
+Description=FroodzOS: small experimental fan control helper (83N3, off by default)
+Documentation=file:/usr/local/sbin/fz-fan-helper
+ConditionKernelCommandLine=fz_fan=1
+After=fz-thermal-guard.service
+Requires=fz-thermal-guard.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+WatchdogSec=15
+ExecStart=/usr/local/sbin/fz-fan-helper
+ExecStopPost=/usr/local/sbin/fz-fan release
+Restart=no
+TimeoutStartSec=30
+TimeoutStopSec=20
+RuntimeDirectory=froodzos
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+UMask=0077
+
+# Hardening: keep /dev/i2c-* and /sys readable and /run/froodzos writable.
+# Do NOT add PrivateDevices=yes (the helper needs /dev/i2c-*).
+NoNewPrivileges=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ReadWritePaths=/run/froodzos
+
+[Install]
+WantedBy=multi-user.target

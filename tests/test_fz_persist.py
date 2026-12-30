@@ -155,6 +155,15 @@ class PersistDiskSelection(unittest.TestCase):
             env.update(extra)
         return subprocess.run([SH, str(PERSIST)], capture_output=True, text=True, env=env, timeout=120)
 
+    def run_check(self, dev, cmdline=None, extra=None):
+        if cmdline is not None:
+            self.write(self.cmdline, cmdline)
+        env = dict(self.env)
+        if extra:
+            env.update(extra)
+        return subprocess.run([SH, str(PERSIST), "--check-device", dev], capture_output=True, text=True,
+                              env=env, timeout=120)
+
     def assert_mounted(self, r, dev):
         self.assertEqual(r.returncode, 0, r.stderr)
         line = "DRY mount -o noatime,commit=30,errors=remount-ro %s %s" % (dev, self.posix(self.mnt))
@@ -308,6 +317,57 @@ class PersistDiskSelection(unittest.TestCase):
         r = self.run_persist()
         self.assert_mounted(r, "/dev/sdb1")
         self.assertNotIn("/dev/sdc", r.stdout)
+
+    def test_check_device_refuses_a_labelled_partition_on_another_disk_without_mounting(self):
+        self.set_lsblk(
+            self.line("/dev/sdb1", "sdb", "KESTREL_A64", ""),
+            self.line("/dev/sdb2", "sdb", "FROODZ_PERSIST", self.OTHER_UUID),
+            self.line("/dev/sdc1", "sdc", "FROODZ_PERSIST", self.UUID),
+        )
+        r = self.run_check("/dev/sdc1")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("found FROODZ_PERSIST on another disk", r.stdout)
+        self.assertIn("device /dev/sdc1 labelled FROODZ_PERSIST is on disk sdc, not on the boot disk sdb", r.stdout)
+        self.assertIn("refusing, session stays RAM-only", r.stdout)
+        self.assertNotIn("DRY mount", r.stdout)
+        self.assertNotIn("/dev/sdb2", r.stdout)
+
+    def test_check_device_accepts_the_partition_on_the_boot_disk_without_mounting(self):
+        self.set_lsblk(
+            self.line("/dev/sdb1", "sdb", "KESTREL_A64", ""),
+            self.line("/dev/sdb2", "sdb", "FROODZ_PERSIST", self.OTHER_UUID),
+            self.line("/dev/sdc1", "sdc", "FROODZ_PERSIST", self.UUID),
+            self.line("/dev/sdb", "", "", ""),
+        )
+        r = self.run_check("/dev/sdb2")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("device /dev/sdb2 would be accepted", r.stdout)
+        self.assertIn("on the boot disk sdb", r.stdout)
+        self.assertNotIn("DRY mount", r.stdout)
+        self.assertNotIn("refusing", r.stdout)
+        self.assertNotIn("/dev/sdc1", r.stdout)
+
+    def test_check_device_ignores_the_dev_override_and_refuses_an_unlabelled_device(self):
+        self.set_lsblk(
+            self.line("/dev/sdb1", "sdb", "KESTREL_A64", ""),
+            self.line("/dev/sdb2", "sdb", "FROODZ_PERSIST", self.OTHER_UUID),
+        )
+        r = self.run_check("/dev/sdb2", extra={"FZ_PERSIST_DEV": "/dev/sdc9"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("would be accepted", r.stdout)
+        r = self.run_check("/dev/sdc9")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("no partition labelled FROODZ_PERSIST", r.stdout)
+        self.assertNotIn("DRY mount", r.stdout)
+
+    def test_check_device_needs_the_flag_and_a_device_path(self):
+        r = self.run_check("/dev/sdb2", cmdline="BOOT_IMAGE=/vmlinuz quiet\n")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("fz_persist=1 is not on the kernel command line", r.stdout)
+        r = subprocess.run([SH, str(PERSIST), "--check-device"], capture_output=True, text=True,
+                           env=self.env, timeout=120)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("usage: fz-persist", r.stderr)
 
 
 if __name__ == "__main__":

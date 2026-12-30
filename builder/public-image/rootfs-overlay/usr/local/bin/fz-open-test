@@ -1,0 +1,1255 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-open-test: prove that files opened with fz-open really show their content.
+
+Usage: fz-open-test [--json] [--seconds N] [--only a,b] [--list] [--keep-pictures DIR]
+
+The test creates small sample files at run time in a private temporary folder, opens each one
+through fz-open as the live user, waits for a new window titled with the file name (or a new
+process holding the file open), takes a screen picture with spectacle and judges it: image, SVG
+and PDF samples must show four large colour fields; text, HTML, archive and other samples must
+show a non-blank changed area. A blank or single-colour window fails. Window titles come from a
+small temporary KWin script loaded through busctl and read from the user journal; screenshots
+use spectacle, both present in the image. Only the sample files are ever opened; Windows,
+Android, AppImage and package files are never created or opened, and nothing uses the network.
+
+Exit codes: 0 PASS, 1 FAIL, 2 usage, 3 SKIP (no desktop session or no usable screenshot tool).
+"""
+import io
+import json
+import math
+import os
+import re
+import secrets
+import shlex
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import zipfile
+import zlib
+from collections import namedtuple
+
+Image = namedtuple("Image", "width height rgb")
+
+# No CSV or office file: without an office program fz-open hands those to a web page.
+SAMPLES = (
+    {"id": "png", "ext": ".png", "kind": "image", "expect": "pattern"},
+    {"id": "bmp", "ext": ".bmp", "kind": "image", "expect": "pattern"},
+    {"id": "svg", "ext": ".svg", "kind": "image", "expect": "pattern"},
+    {"id": "pdf", "ext": ".pdf", "kind": "pdf", "expect": "pattern"},
+    {"id": "txt", "ext": ".txt", "kind": "text", "expect": "content"},
+    {"id": "md", "ext": ".md", "kind": "text", "expect": "content"},
+    {"id": "html", "ext": ".html", "kind": "web", "expect": "content"},
+    {"id": "json", "ext": ".json", "kind": "text", "expect": "content"},
+    {"id": "zip", "ext": ".zip", "kind": "archive", "expect": "content"},
+    {"id": "targz", "ext": ".tar.gz", "kind": "archive", "expect": "content"},
+    {"id": "wav", "ext": ".wav", "kind": "media", "expect": "content"},
+    {"id": "epub", "ext": ".epub", "kind": "pdf", "expect": "content"},
+)
+
+FORBIDDEN_SUFFIXES = (
+    ".exe", ".msi", ".lnk", ".bat", ".cmd", ".apk", ".appimage", ".deb", ".rpm",
+    ".flatpak", ".flatpakref", ".flatpakrepo",
+)
+
+PATTERN_SIZE = (320, 240)
+PATTERN_COLOURS = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0))
+MIN_FIELD_FRACTION = 0.002
+FIELD_BLOCK = 8            # pixels; a colour field is counted in whole blocks of one colour
+MIN_CHANGED_FRACTION = 0.001
+MIN_CHANGED_PIXELS = 400
+MIN_INNER_COLOURS = 3
+MIN_INNER_NON_DOMINANT_FRACTION = 0.01
+WINDOW_WAIT_SECONDS = 20.0
+SETTLE_SECONDS = 1.2
+POLL_SECONDS = 0.4
+
+
+def sample_filename(spec, token):
+    name = "fz-open-test-%s-%s%s" % (token, spec["id"], spec["ext"])
+    if any(name.lower().endswith(bad) for bad in FORBIDDEN_SUFFIXES):
+        raise ValueError("refusing forbidden sample name %s" % name)
+    return name
+
+
+def quadrant_rgb(width, height):
+    """RGB bytes with four equal colour fields: red, green, blue, yellow."""
+    out = bytearray(width * height * 3)
+    red, green, blue, yellow = PATTERN_COLOURS
+    for y in range(height):
+        left, right = (red if y < height // 2 else blue), (green if y < height // 2 else yellow)
+        row = bytearray()
+        for x in range(width):
+            row.extend(left if x < width // 2 else right)
+        out[y * width * 3:(y + 1) * width * 3] = row
+    return bytes(out)
+
+
+def png_chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+
+
+def encode_png(width, height, rgb):
+    """Encode RGB bytes as an 8-bit non-interlaced truecolour PNG."""
+    rows = bytearray()
+    stride = width * 3
+    for y in range(height):
+        rows.append(0)
+        rows.extend(rgb[y * stride:(y + 1) * stride])
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", ihdr)
+            + png_chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + png_chunk(b"IEND", b""))
+
+
+def _paeth(a, b, c):
+    p = a + b - c
+    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    return b if pb <= pc else c
+
+
+def decode_png(data):
+    """Decode an 8-bit PNG (grey, RGB, palette, grey+alpha, RGBA) to Image RGB bytes."""
+    if not isinstance(data, (bytes, bytearray)) or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("not a PNG file")
+    pos = 8
+    width = height = depth = colour = interlace = None
+    palette = None
+    idat = bytearray()
+    while pos + 8 <= len(data):
+        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        pos += 8
+        if pos + length + 4 > len(data):
+            raise ValueError("truncated PNG chunk")
+        chunk = data[pos:pos + length]
+        pos += length + 4
+        if kind == b"IHDR":
+            if length != 13:
+                raise ValueError("bad PNG header")
+            width, height, depth, colour, comp, flt, interlace = struct.unpack(">IIBBBBB", chunk)
+        elif kind == b"PLTE":
+            palette = [tuple(chunk[i:i + 3]) for i in range(0, len(chunk) - 2, 3)]
+        elif kind == b"IDAT":
+            idat.extend(chunk)
+        elif kind == b"IEND":
+            break
+    if not width or not height or depth != 8 or interlace != 0:
+        raise ValueError("unsupported PNG (need 8-bit non-interlaced)")
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(colour)
+    if channels is None:
+        raise ValueError("unsupported PNG colour type")
+    raw = zlib.decompress(bytes(idat))
+    stride = width * channels
+    if len(raw) < height * (stride + 1):
+        raise ValueError("truncated PNG data")
+    previous = bytearray(stride)
+    out = bytearray(width * height * 3)
+    offset = 0
+    for y in range(height):
+        flt = raw[offset]
+        offset += 1
+        row = bytearray(raw[offset:offset + stride])
+        offset += stride
+        if flt == 1:
+            for i in range(channels, stride):
+                row[i] = (row[i] + row[i - channels]) & 255
+        elif flt == 2:
+            for i in range(stride):
+                row[i] = (row[i] + previous[i]) & 255
+        elif flt == 3:
+            for i in range(stride):
+                left = row[i - channels] if i >= channels else 0
+                row[i] = (row[i] + ((left + previous[i]) >> 1)) & 255
+        elif flt == 4:
+            for i in range(stride):
+                left = row[i - channels] if i >= channels else 0
+                up = previous[i]
+                upleft = previous[i - channels] if i >= channels else 0
+                row[i] = (row[i] + _paeth(left, up, upleft)) & 255
+        elif flt != 0:
+            raise ValueError("bad PNG filter %d" % flt)
+        previous = row
+        base = y * width * 3
+        if colour == 2:
+            out[base:base + width * 3] = row
+        elif colour == 6:
+            for x in range(width):
+                out[base + x * 3:base + x * 3 + 3] = row[x * 4:x * 4 + 3]
+        elif colour == 0:
+            for x in range(width):
+                v = row[x]
+                out[base + x * 3:base + x * 3 + 3] = bytes((v, v, v))
+        elif colour == 4:
+            for x in range(width):
+                v = row[x * 2]
+                out[base + x * 3:base + x * 3 + 3] = bytes((v, v, v))
+        else:
+            if palette is None:
+                raise ValueError("PNG palette missing")
+            for x in range(width):
+                v = palette[row[x]]
+                out[base + x * 3:base + x * 3 + 3] = bytes(v)
+    return Image(width, height, bytes(out))
+
+
+def bmp_sample(width=PATTERN_SIZE[0], height=PATTERN_SIZE[1]):
+    rgb = quadrant_rgb(width, height)
+    pad = (-width * 3) % 4
+    data = bytearray()
+    for y in range(height - 1, -1, -1):
+        row = rgb[y * width * 3:(y + 1) * width * 3]
+        for x in range(0, len(row), 3):
+            data.extend((row[x + 2], row[x + 1], row[x]))
+        data.extend(b"\0" * pad)
+    offset = 54
+    header = b"BM" + struct.pack("<IHHI", offset + len(data), 0, 0, offset)
+    dib = struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, len(data), 2835, 2835, 0, 0)
+    return header + dib + bytes(data)
+
+
+def svg_sample(name):
+    return (b'<?xml version="1.0" encoding="UTF-8"?>\n'
+            b'<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300">\n'
+            b'<title>' + name.encode("utf-8") + b'</title>\n'
+            b'<rect x="0" y="0" width="200" height="150" fill="#ff0000"/>\n'
+            b'<rect x="200" y="0" width="200" height="150" fill="#00ff00"/>\n'
+            b'<rect x="0" y="150" width="200" height="150" fill="#0000ff"/>\n'
+            b'<rect x="200" y="150" width="200" height="150" fill="#ffff00"/>\n'
+            b'</svg>\n')
+
+
+def pdf_sample(name):
+    """Minimal valid one-page PDF with four colour fields and a correct xref table."""
+    del name
+    stream = (b"q\n1 0 0 rg 0 150 200 150 re f\n0 1 0 rg 200 150 200 150 re f\n"
+              b"0 0 1 rg 0 0 200 150 re f\n1 1 0 rg 200 0 200 150 re f\nQ\n")
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 4 0 R /Resources << >> >>",
+        b"<< /Length " + str(len(stream)).encode("ascii") + b" >>\nstream\n" + stream + b"endstream",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out.extend(b"%d 0 obj\n" % number + body + b"\nendobj\n")
+    xref = len(out)
+    out.extend(b"xref\n0 %d\n" % (len(objects) + 1))
+    out.extend(b"0000000000 65535 f \n")
+    for off in offsets:
+        out.extend(b"%010d 00000 n \n" % off)
+    out.extend(b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n"
+               % (len(objects) + 1, xref))
+    return bytes(out)
+
+
+def large_text(name, count=80):
+    lines = ["Sample file %s for the FroodzOS file-opening test." % name]
+    for n in range(1, count + 1):
+        lines.append("Line %03d: The quick brown fox jumps over the lazy dog while the window shows this text." % n)
+    return "\n".join(lines) + "\n"
+
+
+def html_sample(name):
+    paragraphs = "\n".join("<p>Paragraph %d for %s: the opened window must show readable text.</p>" % (n, name)
+                           for n in range(1, 61))
+    return ("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>%s</title></head>\n"
+            "<body><h1>File opening test</h1>\n%s\n</body></html>\n" % (name, paragraphs))
+
+
+def json_sample(name):
+    data = {"file": name, "purpose": "file opening test", "items": [
+        {"n": n, "text": "The window must show this text, item %d" % n} for n in range(1, 81)]}
+    return json.dumps(data, indent=2) + "\n"
+
+
+
+def zip_sample(name):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for entry, text in (("hello.txt", large_text(name, 30)), ("notes/readme.txt", large_text(name, 10))):
+            info = zipfile.ZipInfo(entry, (2020, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(info, text)
+    return buf.getvalue()
+
+
+def targz_sample(name):
+    raw = io.BytesIO()
+    with gzip_writer(raw) as gz:
+        with tarfile.open(fileobj=gz, mode="w") as tf:
+            for entry, text in (("hello.txt", large_text(name, 30)), ("notes/readme.txt", large_text(name, 10))):
+                data = text.encode("utf-8")
+                info = tarfile.TarInfo(entry)
+                info.size = len(data)
+                info.mtime = 0
+                info.uid = info.gid = 0
+                tf.addfile(info, io.BytesIO(data))
+    return raw.getvalue()
+
+
+class gzip_writer(object):
+    def __init__(self, fileobj):
+        self.fileobj = fileobj
+        self.gz = None
+
+    def __enter__(self):
+        import gzip
+        self.gz = gzip.GzipFile(fileobj=self.fileobj, mode="wb", mtime=0)
+        return self.gz
+
+    def __exit__(self, *exc):
+        self.gz.close()
+        return False
+
+
+def wav_sample():
+    rate = 16000
+    samples = rate // 2
+    data = bytearray()
+    for n in range(samples):
+        value = int(12000 * math.sin(2 * math.pi * 440 * n / rate))
+        data.extend(struct.pack("<h", value))
+    fmt = struct.pack("<HHIIHH", 1, 1, rate, rate * 2, 2, 16)
+    body = b"WAVE" + b"fmt " + struct.pack("<I", len(fmt)) + fmt + b"data" + struct.pack("<I", len(data)) + bytes(data)
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def epub_sample(name):
+    chapter = ("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+               "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>%s</title></head>"
+               "<body>%s</body></html>\n" % (name, "\n".join(
+                   "<p>Paragraph %d: the ebook window must show this text.</p>" % n for n in range(1, 61))))
+    container = ("<?xml version=\"1.0\"?><container version=\"1.0\" "
+                 "xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles>"
+                 "<rootfile full-path=\"OEBPS/content.opf\" "
+                 "media-type=\"application/oebps-package+xml\"/></rootfiles></container>\n")
+    opf = ("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+           "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"2.0\" unique-identifier=\"id\">"
+           "<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>%s</dc:title>"
+           "<dc:identifier id=\"id\">fz-open-test</dc:identifier><dc:language>en</dc:language></metadata>"
+           "<manifest><item id=\"ch\" href=\"chapter1.xhtml\" media-type=\"application/xhtml+xml\"/>"
+           "</manifest><spine><itemref idref=\"ch\"/></spine></package>\n" % name)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        info = zipfile.ZipInfo("mimetype", (2020, 1, 1, 0, 0, 0))
+        info.compress_type = zipfile.ZIP_STORED
+        zf.writestr(info, "application/epub+zip")
+        for entry, text in (("META-INF/container.xml", container),
+                            ("OEBPS/content.opf", opf), ("OEBPS/chapter1.xhtml", chapter)):
+            zf.writestr(zipfile.ZipInfo(entry, (2020, 1, 1, 0, 0, 0)), text)
+    return buf.getvalue()
+
+
+def sample_bytes(sample_id, name):
+    if sample_id == "png":
+        return encode_png(PATTERN_SIZE[0], PATTERN_SIZE[1], quadrant_rgb(*PATTERN_SIZE))
+    if sample_id == "bmp":
+        return bmp_sample()
+    if sample_id == "svg":
+        return svg_sample(name)
+    if sample_id == "pdf":
+        return pdf_sample(name)
+    if sample_id == "txt":
+        return large_text(name).encode("utf-8")
+    if sample_id == "md":
+        return ("# File opening test\n\n" + large_text(name)).encode("utf-8")
+    if sample_id == "html":
+        return html_sample(name).encode("utf-8")
+    if sample_id == "json":
+        return json_sample(name).encode("utf-8")
+    if sample_id == "zip":
+        return zip_sample(name)
+    if sample_id == "targz":
+        return targz_sample(name)
+    if sample_id == "wav":
+        return wav_sample()
+    if sample_id == "epub":
+        return epub_sample(name)
+    raise ValueError("unknown sample %s" % sample_id)
+
+
+def create_samples(directory, token):
+    """Write every sample into directory; return dicts with id, name, path, kind, expect."""
+    made = []
+    for spec in SAMPLES:
+        name = sample_filename(spec, token)
+        path = os.path.join(directory, name)
+        with open(path, "wb") as fh:
+            fh.write(sample_bytes(spec["id"], name))
+        entry = dict(spec)
+        entry.update({"name": name, "path": path})
+        made.append(entry)
+    return made
+
+
+def colour_name(r, g, b):
+    if r >= 170 and g <= 90 and b <= 90:
+        return "red"
+    if g >= 140 and r <= 90 and b <= 90:
+        return "green"
+    if b >= 140 and r <= 90 and g <= 90:
+        return "blue"
+    if r >= 170 and g >= 170 and b <= 100:
+        return "yellow"
+    return None
+
+
+def solid_blocks(image):
+    """{(column, row): colour name} of the blocks whose sampled pixels all have the same field colour."""
+    rgb, width = image.rgb, image.width
+    found = {}
+    offsets = [(y * width + x) * 3 for y in range(0, FIELD_BLOCK, 2) for x in range(0, FIELD_BLOCK, 2)]
+    for row in range(image.height // FIELD_BLOCK):
+        for column in range(width // FIELD_BLOCK):
+            start = (row * FIELD_BLOCK * width + column * FIELD_BLOCK) * 3
+            name = colour_name(*rgb[start:start + 3])
+            if name and all(colour_name(*rgb[start + o:start + o + 3]) == name for o in offsets):
+                found[(column, row)] = name
+    return found
+
+
+def detect_colour_fields(image, min_fraction=MIN_FIELD_FRACTION, before=None):
+    """Find the sample's four solid fields: red and green above blue and yellow, red and blue on the left.
+    Only whole blocks of one colour count, so scattered pixels do not; blocks that had the colour before do not either."""
+    blocks = solid_blocks(image)
+    if before is not None and (before.width, before.height) == (image.width, image.height):
+        old = solid_blocks(before)
+        blocks = {where: name for where, name in blocks.items() if old.get(where) != name}
+    places = {name: [where for where, found in blocks.items() if found == name]
+              for name in ("red", "green", "blue", "yellow")}
+    total = image.width * image.height
+    counts = {name: len(where) * FIELD_BLOCK * FIELD_BLOCK for name, where in places.items()}
+    fractions = {name: (count / total if total else 0.0) for name, count in counts.items()}
+    enough = total > 0 and all(value >= min_fraction for value in fractions.values())
+    arranged = False
+    if enough:
+        x, y = ({name: sum(where[axis] for where in found) / len(found) for name, found in places.items()}
+                for axis in (0, 1))
+        arranged = (max(x["red"], x["blue"]) < min(x["green"], x["yellow"])
+                    and max(y["red"], y["green"]) < min(y["blue"], y["yellow"]))
+    return {"counts": counts, "fractions": fractions, "ok": enough and arranged, "min_fraction": min_fraction}
+
+
+def change_stats(before, after):
+    """Changed-pixel count and bounding box between two same-sized images."""
+    if (before.width, before.height) != (after.width, after.height):
+        raise ValueError("image sizes differ")
+    width, height = before.width, before.height
+    a, b = before.rgb, after.rgb
+    changed = 0
+    minx, miny, maxx, maxy = width, height, -1, -1
+    for y in range(height):
+        row = y * width * 3
+        for x in range(width):
+            i = row + x * 3
+            if a[i:i + 3] != b[i:i + 3]:
+                changed += 1
+                if x < minx:
+                    minx = x
+                if x > maxx:
+                    maxx = x
+                if y < miny:
+                    miny = y
+                if y > maxy:
+                    maxy = y
+    bbox = (minx, miny, maxx, maxy) if changed else None
+    return {"changed": changed, "bbox": bbox, "total": width * height}
+
+
+def blank_window(before, after):
+    """True when the changed area looks blank: too few changed pixels or almost one colour."""
+    stats = change_stats(before, after)
+    minimum = max(MIN_CHANGED_PIXELS, int(stats["total"] * MIN_CHANGED_FRACTION))
+    if stats["changed"] < minimum:
+        return True
+    minx, miny, maxx, maxy = stats["bbox"]
+    bw, bh = maxx - minx + 1, maxy - miny + 1
+    if bw < 8 or bh < 8:
+        return True
+    left = minx + max(2, bw // 100)
+    right = maxx - max(2, bw // 100)
+    top = miny + max(6, bh // 10)
+    bottom = maxy - max(2, bh // 100)
+    if right <= left or bottom <= top:
+        return True
+    counts = {}
+    pixels = 0
+    width = after.width
+    for y in range(top, bottom + 1):
+        row = y * width * 3
+        for x in range(left, right + 1):
+            i = row + x * 3
+            r, g, b = after.rgb[i], after.rgb[i + 1], after.rgb[i + 2]
+            key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4)
+            counts[key] = counts.get(key, 0) + 1
+            pixels += 1
+    if pixels == 0:
+        return True
+    dominant = max(counts.values())
+    non_dominant = pixels - dominant
+    if len(counts) < MIN_INNER_COLOURS:
+        return True
+    return non_dominant < max(100, int(pixels * MIN_INNER_NON_DOMINANT_FRACTION))
+
+
+def judge_picture(expect, before, after):
+    """Return (ok, short reason) for an opened sample's before/after screenshots."""
+    try:
+        stats = change_stats(before, after)
+    except ValueError:
+        return False, "screen size changed"
+    if stats["changed"] < max(MIN_CHANGED_PIXELS, int(stats["total"] * MIN_CHANGED_FRACTION)):
+        return False, "no visible change"
+    if expect == "pattern":
+        fields = detect_colour_fields(after, before=before)
+        if fields["ok"]:
+            return True, "four colour fields shown"
+        missing = [k for k, f in sorted(fields["fractions"].items()) if f < fields["min_fraction"]]
+        return False, "pattern missing: " + ", ".join(missing) if missing else "colours in the wrong places"
+    if blank_window(before, after):
+        return False, "blank window"
+    return True, "content shown"
+
+
+def window_matches(windows, filename, pids_with_file=()):
+    """Find a window whose title contains filename, or whose pid holds the file open."""
+    pids = set(int(p) for p in pids_with_file)
+    for win in windows or ():
+        if not isinstance(win, dict):
+            continue
+        title = str(win.get("title", ""))
+        if filename and filename in title:
+            return win, "title"
+        try:
+            pid = int(win.get("pid", -1))
+        except (TypeError, ValueError):
+            pid = -1
+        if pid in pids:
+            return win, "process"
+    return None, None
+
+
+def kwin_window_script(marker):
+    marker_js = json.dumps(marker)
+    return (
+        "var seq = 0;\n"
+        "function snap() {\n"
+        "  var out = [];\n"
+        "  try {\n"
+        "    var list = workspace.windowList();\n"
+        "    for (var i = 0; i < list.length; i++) {\n"
+        "      var w = list[i];\n"
+        "      try {\n"
+        "        var g = w.frameGeometry;\n"
+        "        out.push({title: String(w.caption), pid: w.pid, cls: String(w.resourceClass),\n"
+        "                  active: w.active, min: w.minimized, x: g.x, y: g.y, w: g.width, h: g.height});\n"
+        "      } catch (e) {}\n"
+        "    }\n"
+        "  } catch (e) {}\n"
+        "  console.info(" + marker_js + " + JSON.stringify({seq: ++seq, windows: out}));\n"
+        "}\n"
+        "try { snap(); var timer = new QTimer(); timer.interval = 500;\n"
+        "  timer.timeout.connect(snap); timer.start();\n"
+        "  workspace.windowAdded.connect(function () { snap(); });\n"
+        "} catch (e) { console.info(" + marker_js + " + JSON.stringify({error: String(e)})); }\n")
+
+
+def kwin_close_script(title_part, pid):
+    return (
+        "var titlePart = " + json.dumps(title_part) + ";\n"
+        "var targetPid = " + str(int(pid or -1)) + ";\n"
+        "try {\n"
+        "  var list = workspace.windowList();\n"
+        "  var matched = false;\n"
+        "  var samePid = [];\n"
+        "  for (var i = 0; i < list.length; i++) {\n"
+        "    var w = list[i];\n"
+        "    try {\n"
+        "      if (titlePart && String(w.caption).indexOf(titlePart) !== -1) {\n"
+        "        w.close(); matched = true;\n"
+        "      } else if (targetPid > 0 && w.pid === targetPid) { samePid.push(w); }\n"
+        "    } catch (e) {}\n"
+        "  }\n"
+        "  if (!matched && targetPid > 0) {\n"
+        "    if (samePid.length === 1) { samePid[0].close(); }\n"
+        "    else {\n"
+        "      var active = workspace.activeWindow;\n"
+        "      if (active && active.pid === targetPid) { active.close(); }\n"
+        "    }\n"
+        "  }\n"
+        "} catch (e) {}\n")
+
+
+def parse_window_snapshot(output, marker):
+    """Return the newest window list from journalctl JSON/plain text records with marker."""
+    latest = None
+    latest_seq = -1
+    for line in (output or "").splitlines():
+        message = line
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict):
+            value = obj.get("MESSAGE")
+            if isinstance(value, list):
+                try:
+                    message = bytes(value).decode("utf-8", "replace")
+                except (TypeError, ValueError):
+                    message = str(value)
+            else:
+                message = "" if value is None else str(value)
+        pos = message.find(marker)
+        if pos < 0:
+            continue
+        rest = message[pos + len(marker):].strip()
+        try:
+            data = json.loads(rest)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and isinstance(data.get("windows"), list):
+            seq = data.get("seq", 0)
+            if isinstance(seq, int) and seq >= latest_seq:
+                latest_seq = seq
+                latest = [w for w in data["windows"] if isinstance(w, dict)]
+    return latest
+
+
+def fz_open_probe_argv(fz_open, path):
+    return [fz_open, "--json", path]
+
+
+def fz_open_argv(fz_open, path):
+    return [fz_open, path]
+
+
+def screenshot_argv(tool, path):
+    return [tool, "-b", "-n", "-f", "-o", path]
+
+
+def busctl_call_argv(busctl, method, signature=None, *args):
+    argv = [busctl, "--user", "call", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", method]
+    if signature:
+        argv.append(signature)
+        argv.extend(str(a) for a in args)
+    return argv
+
+
+def journal_argv(journalctl, user=True):
+    argv = [journalctl]
+    if user:
+        argv.append("--user")
+    argv.extend(["-b", "-q", "--no-pager", "-o", "json", "-n", "2000"])
+    return argv
+
+
+class ScreenshotError(Exception):
+    pass
+
+
+class ToolUnusable(Exception):
+    pass
+
+
+def desktop_env(base=None):
+    """Desktop display variables of this user, asking the user service manager if missing."""
+    env = dict(os.environ if base is None else base)
+    names = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY")
+    found = {k: env[k] for k in names if env.get(k)}
+    if found.get("DISPLAY") or found.get("WAYLAND_DISPLAY"):
+        return found
+    systemctl = shutil.which("systemctl")
+    if systemctl:
+        try:
+            res = subprocess.run([systemctl, "--user", "show-environment"], capture_output=True,
+                                 text=True, errors="replace", timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            res = None
+        if res is not None and res.returncode == 0:
+            for line in res.stdout.splitlines():
+                key, sep, value = line.partition("=")
+                if sep and key in names and re.fullmatch(r"[A-Za-z0-9_./:@+-]+", value):
+                    found[key] = value
+    if not (found.get("DISPLAY") or found.get("WAYLAND_DISPLAY")):
+        uid = getattr(os, "getuid", lambda: None)()
+        if uid is not None:
+            base_dir = "/run/user/%d" % uid
+            try:
+                for name in sorted(os.listdir(base_dir)):
+                    if name.startswith("wayland-") and not name.endswith(".lock"):
+                        found["WAYLAND_DISPLAY"] = name
+                        break
+            except OSError:
+                pass
+    return found if (found.get("DISPLAY") or found.get("WAYLAND_DISPLAY")) else None
+
+
+def desktop_user():
+    """(name, uid, home) of the live desktop user when running as root, else None."""
+    try:
+        import pwd
+    except ImportError:
+        return None
+    preferred = os.environ.get("SUDO_USER", "")
+    entries = sorted(pwd.getpwall(), key=lambda e: e.pw_uid)
+    candidates = ([e for e in entries if e.pw_name == preferred and preferred != "root"]
+                  if preferred else []) + [e for e in entries if 1000 <= e.pw_uid < 60000
+                                           and not e.pw_shell.endswith(("nologin", "false"))]
+    for entry in candidates:
+        if os.path.isdir("/run/user/%d" % entry.pw_uid) or entry.pw_name == preferred:
+            return entry.pw_name, entry.pw_uid, entry.pw_dir
+    return None
+
+
+def reexec_as_user(argv):
+    info = desktop_user()
+    runuser = shutil.which("runuser")
+    if not info or not runuser:
+        return False
+    name, uid, home = info
+    env = ["HOME=" + home, "USER=" + name, "LOGNAME=" + name,
+           "PATH=" + os.environ.get("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
+           "XDG_RUNTIME_DIR=/run/user/%d" % uid,
+           "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%d/bus" % uid]
+    os.execvp(runuser, [runuser, "-u", name, "--", "env"] + env
+              + [sys.executable, "-B", os.path.realpath(__file__)] + list(argv))
+    return True
+
+
+def snapshot_pids():
+    try:
+        return set(int(name) for name in os.listdir("/proc") if name.isdigit())
+    except OSError:
+        return set()
+
+
+def pid_has_path(pid, path):
+    real = os.path.realpath(path)
+    base = os.path.basename(path)
+    base_dir = "/proc/%d" % pid
+    try:
+        with open(base_dir + "/cmdline", "rb") as fh:
+            args = [a.decode("utf-8", "replace") for a in fh.read().split(b"\0") if a]
+        for arg in args:
+            if real in arg or base in arg:
+                return True
+    except OSError:
+        pass
+    try:
+        for name in os.listdir(base_dir + "/fd"):
+            try:
+                target = os.readlink(base_dir + "/fd/" + name)
+            except OSError:
+                continue
+            if target == real or target.endswith("/" + base):
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def new_file_pids(path, before):
+    found = set()
+    for pid in snapshot_pids() - set(before):
+        if pid_has_path(pid, path):
+            found.add(pid)
+    return found
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def terminate_pids(pids):
+    targets = sorted(set(int(p) for p in pids if p and int(p) > 0 and int(p) != os.getpid()))
+    for pid in targets:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    if targets:
+        time.sleep(0.4)
+    for pid in targets:
+        if pid_alive(pid):
+            try:
+                os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+            except OSError:
+                pass
+
+
+class RealBackend(object):
+    def __init__(self, tools, env, workspace, token):
+        self.tools = tools
+        self.env = dict(env)
+        self.workspace = workspace
+        self.marker = "[FZ-OPEN-TEST-%s]" % token
+        self.script_name = "fz-open-test-%s" % token
+        self.script_loaded = False
+        self.journal_user = True
+        self.close_seq = 0
+        self.close_scripts = []
+        self.took_any = False
+
+    def now(self):
+        return time.monotonic()
+
+    def sleep(self, seconds):
+        if seconds > 0:
+            time.sleep(seconds)
+
+    def run(self, argv, timeout=20, capture=False, env=None):
+        try:
+            res = subprocess.run(argv, env=env or self.env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, text=capture,
+                                 errors="replace" if capture else None, timeout=max(0.1, timeout))
+        except (OSError, subprocess.SubprocessError) as exc:
+            return 127, str(exc)
+        return res.returncode, (res.stdout or "") if capture else ""
+
+    def setup_watch(self):
+        busctl = self.tools.get("busctl")
+        if not busctl:
+            return False
+        path = os.path.join(self.workspace, "windows.js")
+        try:
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(kwin_window_script(self.marker))
+        except OSError:
+            return False
+        rc, _ = self.run(busctl_call_argv(busctl, "loadScript", "ss", path, self.script_name), 10)
+        if rc != 0:
+            return False
+        rc, _ = self.run(busctl_call_argv(busctl, "start"), 10)
+        self.script_loaded = rc == 0
+        return self.script_loaded
+
+    def list_windows(self):
+        if not self.script_loaded or not self.tools.get("journalctl"):
+            return None
+        tool = self.tools["journalctl"]
+        attempts = [self.journal_user, not self.journal_user]
+        any_ok = False
+        for user in attempts:
+            rc, out = self.run(journal_argv(tool, user), 10, capture=True)
+            if rc != 0:
+                continue
+            any_ok = True
+            snapshot = parse_window_snapshot(out, self.marker)
+            if snapshot is not None:
+                self.journal_user = user
+                return snapshot
+        return [] if any_ok else None
+
+    def probe_handler(self, item):
+        fz_open = self.tools.get("fz_open")
+        if not fz_open:
+            return item["kind"], None
+        rc, out = self.run(fz_open_probe_argv(fz_open, item["path"]), 10, capture=True)
+        if rc != 0:
+            return item["kind"], None
+        try:
+            data = json.loads(out)
+            entry = data["files"][0]
+        except (ValueError, KeyError, IndexError, TypeError):
+            return item["kind"], None
+        kind = entry.get("kind") or item["kind"]
+        handler = entry.get("handler")
+        short = None
+        if isinstance(handler, str) and handler.strip():
+            try:
+                tokens = shlex.split(handler)
+            except ValueError:
+                tokens = handler.split()
+            if tokens:
+                short = os.path.basename(tokens[0])
+        return kind, short
+
+    def open_file(self, path):
+        fz_open = self.tools["fz_open"]
+        env = dict(self.env)
+        env["FZ_OPEN_NOLOG"] = "1"
+        rc, _ = self.run(fz_open_argv(fz_open, path), 20, env=env)
+        return rc
+
+    def screenshot(self, path):
+        tool = self.tools["spectacle"]
+        rc, out = self.run(screenshot_argv(tool, path), 30, capture=True)
+        try:
+            if rc != 0:
+                raise ScreenshotError("spectacle exit %d" % rc)
+            if not os.path.isfile(path) or os.path.getsize(path) <= 0:
+                raise ScreenshotError("spectacle wrote no picture")
+            with open(path, "rb") as fh:
+                data = fh.read()
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        return data
+
+    def _load_script(self, path, name):
+        busctl = self.tools.get("busctl")
+        if not busctl:
+            return False
+        rc, _ = self.run(busctl_call_argv(busctl, "loadScript", "ss", path, name), 10)
+        if rc != 0:
+            return False
+        self.run(busctl_call_argv(busctl, "start"), 10)
+        self.close_scripts.append(name)
+        return True
+
+    def close_window(self, filename, pid):
+        if not self.script_loaded:
+            return
+        self.close_seq += 1
+        name = "%s-c%d" % (self.script_name, self.close_seq)
+        path = os.path.join(self.workspace, "close-%d.js" % self.close_seq)
+        try:
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(kwin_close_script(filename, pid or -1))
+            self._load_script(path, name)
+        except OSError:
+            pass
+
+    def close_and_cleanup(self, filename, pid, path, before_pids):
+        self.close_window(filename, pid)
+        deadline = self.now() + 1.5
+        while self.now() < deadline:
+            windows = self.list_windows()
+            gone = True
+            if windows is not None:
+                gone = window_matches(windows, filename, ())[0] is None
+                if gone and pid:
+                    gone = not any(int(w.get("pid", -1)) == int(pid) for w in windows
+                                   if isinstance(w, dict))
+            if gone:
+                break
+            self.sleep(0.25)
+        pids = new_file_pids(path, before_pids)
+        if pid and pid not in set(before_pids):
+            pids.add(int(pid))
+        if pids:
+            terminate_pids(pids)
+
+    def terminate_sample(self, path, before_pids):
+        pids = new_file_pids(path, before_pids)
+        if pids:
+            terminate_pids(pids)
+
+    def finish(self):
+        busctl = self.tools.get("busctl")
+        if busctl:
+            names = list(self.close_scripts)
+            if self.script_loaded:
+                names.append(self.script_name)
+            for name in names:
+                self.run(busctl_call_argv(busctl, "unloadScript", "s", name), 10)
+        self.close_scripts = []
+        self.script_loaded = False
+
+
+class UsageError(Exception):
+    pass
+
+
+USAGE = ("usage: fz-open-test [--json] [--seconds N] [--only a,b] [--list] [--wait N] [--keep-pictures DIR]\n"
+         "Opens small sample files with fz-open, screenshots them with spectacle and checks that "
+         "the window really shows the file. Exit: 0 PASS, 1 FAIL, 2 usage, 3 SKIP.")
+
+
+def parse_args(argv):
+    opts = {"json": False, "seconds": 240.0, "wait": WINDOW_WAIT_SECONDS, "only": None, "list": False,
+            "keep_pictures": None, "help": False}
+    args = list(argv)
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        index += 1
+        if arg == "--json":
+            opts["json"] = True
+        elif arg == "--list":
+            opts["list"] = True
+        elif arg in ("-h", "--help"):
+            opts["help"] = True
+        elif arg.split("=", 1)[0] in ("--seconds", "--wait"):
+            option = arg.split("=", 1)[0]
+            if "=" in arg:
+                value = arg.split("=", 1)[1]
+            elif index < len(args):
+                value = args[index]
+                index += 1
+            else:
+                raise UsageError("%s needs a value" % option)
+            try:
+                seconds = float(value)
+            except ValueError:
+                raise UsageError("%s needs a positive number" % option)
+            if not (seconds > 0) or math.isnan(seconds) or math.isinf(seconds):
+                raise UsageError("%s needs a positive number" % option)
+            opts[option[2:]] = seconds
+        elif arg == "--only" or arg.startswith("--only="):
+            if "=" in arg:
+                value = arg.split("=", 1)[1]
+            elif index < len(args):
+                value = args[index]
+                index += 1
+            else:
+                raise UsageError("--only needs a comma-separated list")
+            wanted = [item.strip() for item in value.split(",") if item.strip()]
+            if not wanted:
+                raise UsageError("--only needs at least one sample id")
+            known = set(spec["id"] for spec in SAMPLES)
+            unknown = [item for item in wanted if item not in known]
+            if unknown:
+                raise UsageError("unknown sample id(s): %s" % ", ".join(unknown))
+            opts["only"] = wanted
+        elif arg == "--keep-pictures" or arg.startswith("--keep-pictures="):
+            if "=" in arg:
+                value = arg.split("=", 1)[1]
+            elif index < len(args):
+                value = args[index]
+                index += 1
+            else:
+                raise UsageError("--keep-pictures needs a folder")
+            if not value:
+                raise UsageError("--keep-pictures needs a folder")
+            opts["keep_pictures"] = value
+        elif arg.startswith("-"):
+            raise UsageError("unknown option %s" % arg)
+        else:
+            raise UsageError("unexpected argument %s" % arg)
+    return opts
+
+
+def select_items(samples, only):
+    if only is None:
+        return list(samples)
+    wanted = set(only)
+    return [item for item in samples if item["id"] in wanted]
+
+
+def save_picture(directory, name, data):
+    try:
+        os.makedirs(directory, exist_ok=True)
+        path = os.path.join(directory, name)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        os.chmod(path, 0o600)
+        return True
+    except OSError:
+        return False
+
+
+def make_record(item, kind, handler, window_found, verdict, reason, seconds):
+    return {"name": item["name"], "kind": kind, "handler": handler,
+            "window_found": bool(window_found), "verdict": verdict,
+            "reason": reason, "seconds": round(float(seconds), 2)}
+
+
+def run_one(item, workspace, opts, backend, deadline):
+    started = backend.now()
+    kind, handler = backend.probe_handler(item)
+
+    def record(verdict, reason, window_found=False, k=None, h=None):
+        return make_record(item, k or kind, h or handler, window_found, verdict, reason,
+                           backend.now() - started)
+
+    before_pids = snapshot_pids()
+    before_path = os.path.join(workspace, "before-%s.png" % item["id"])
+    after_path = os.path.join(workspace, "after-%s.png" % item["id"])
+    try:
+        try:
+            before_png = backend.screenshot(before_path)
+            before_img = decode_png(before_png)
+        except (ScreenshotError, ValueError) as exc:
+            if not getattr(backend, "took_any", False):
+                raise ToolUnusable(str(exc))
+            return record("fail", "screenshot failed: %s" % exc)
+        backend.took_any = True
+        if backend.now() >= deadline:
+            return record("not run", "time limit")
+        rc = backend.open_file(item["path"])
+        if rc != 0:
+            backend.terminate_sample(item["path"], before_pids)
+            return record("fail", "no window (fz-open exit %d)" % rc)
+        open_time = backend.now()
+        window = None
+        while True:
+            if backend.now() >= deadline:
+                backend.terminate_sample(item["path"], before_pids)
+                return record("not run", "time limit")
+            windows = backend.list_windows()
+            file_pids = new_file_pids(item["path"], before_pids)
+            window, _how = window_matches(windows or [], item["name"], file_pids)
+            if window is None and windows is None and file_pids:
+                window = {"title": "", "pid": sorted(file_pids)[0]}
+            if window is not None:
+                break
+            per_limit = min(opts.get("wait", WINDOW_WAIT_SECONDS), max(0.0, deadline - open_time))
+            if backend.now() - open_time >= per_limit:
+                break
+            backend.sleep(min(POLL_SECONDS, max(0.01, deadline - backend.now())))
+        if window is None:
+            backend.terminate_sample(item["path"], before_pids)
+            return record("fail", "no window")
+        try:
+            target_pid = int(window.get("pid", 0) or 0) or None
+        except (TypeError, ValueError):
+            target_pid = None
+        if backend.now() >= deadline:
+            backend.close_and_cleanup(item["name"], target_pid, item["path"], before_pids)
+            return record("not run", "time limit", window_found=True)
+        backend.sleep(min(SETTLE_SECONDS, max(0.0, deadline - backend.now())))
+        if backend.now() >= deadline:
+            backend.close_and_cleanup(item["name"], target_pid, item["path"], before_pids)
+            return record("not run", "time limit", window_found=True)
+        try:
+            after_png = backend.screenshot(after_path)
+            after_img = decode_png(after_png)
+        except (ScreenshotError, ValueError) as exc:
+            backend.close_and_cleanup(item["name"], target_pid, item["path"], before_pids)
+            return record("fail", "screenshot failed: %s" % exc, window_found=True)
+        ok, detail = judge_picture(item["expect"], before_img, after_img)
+        if opts.get("keep_pictures"):
+            save_picture(opts["keep_pictures"], item["id"] + "-before.png", before_png)
+            save_picture(opts["keep_pictures"], item["id"] + "-after.png", after_png)
+        backend.close_and_cleanup(item["name"], target_pid, item["path"], before_pids)
+        return record("pass" if ok else "fail", detail, window_found=True)
+    finally:
+        for path in (before_path, after_path):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
+def run_suite(items, workspace, opts, backend):
+    started = backend.now()
+    limit = opts["seconds"]
+    deadline = started + limit
+    results = []
+    failures = []
+    timed_out = False
+    for index, item in enumerate(items):
+        if backend.now() >= deadline:
+            timed_out = True
+            for rest in items[index:]:
+                results.append(make_record(rest, rest["kind"], None, False, "not run",
+                                           "time limit", 0.0))
+            break
+        result = run_one(item, workspace, opts, backend, deadline)
+        results.append(result)
+        if result["verdict"] == "not run":
+            timed_out = True
+            for rest in items[index + 1:]:
+                results.append(make_record(rest, rest["kind"], None, False, "not run",
+                                           "time limit", 0.0))
+            break
+        if result["verdict"] != "pass":
+            failures.append(result)
+    shown = sum(1 for r in results if r["verdict"] == "pass")
+    total = len(items)
+    if timed_out:
+        not_run = [r["name"] for r in results if r["verdict"] == "not run"]
+        reason = "time limit %g s reached; %d of %d shown" % (limit, shown, total)
+        if not_run:
+            reason += "; not run: " + ", ".join(not_run)
+        return {"result": "FAIL", "reason": reason, "files": results}, 1
+    if failures:
+        parts = ["%s (%s)" % (r["name"], r["reason"]) for r in failures]
+        reason = "%d of %d shown; not shown: %s" % (shown, total, ", ".join(parts))
+        return {"result": "FAIL", "reason": reason, "files": results}, 1
+    return {"result": "PASS", "reason": "%d of %d shown" % (shown, total),
+            "files": results}, 0
+
+
+def emit(payload, json_mode):
+    if json_mode:
+        print(json.dumps(payload))
+    else:
+        print("%s: %s" % (payload["result"], payload["reason"]))
+
+
+def print_list():
+    print("id\tkind\texpected\text")
+    for spec in SAMPLES:
+        print("%s\t%s\t%s\t%s" % (spec["id"], spec["kind"], spec["expect"],
+                                   "x" + spec["ext"]))
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        opts = parse_args(argv)
+    except UsageError as exc:
+        sys.stderr.write("fz-open-test: %s\n%s\n" % (exc, USAGE))
+        return 2
+    if opts["help"]:
+        print(USAGE)
+        return 0
+    if opts["list"]:
+        print_list()
+        return 0
+    if getattr(os, "geteuid", lambda: 1)() == 0:
+        if not reexec_as_user(argv):
+            payload = {"result": "SKIP", "reason": "no desktop session (no live desktop user)",
+                       "files": []}
+            emit(payload, opts["json"])
+            return 3
+    found = desktop_env()
+    if not found:
+        payload = {"result": "SKIP",
+                   "reason": "no desktop session (no Wayland or X display)", "files": []}
+        emit(payload, opts["json"])
+        return 3
+    tools = {"fz_open": shutil.which("fz-open"), "spectacle": shutil.which("spectacle"),
+             "busctl": shutil.which("busctl"), "journalctl": shutil.which("journalctl")}
+    if not tools["spectacle"]:
+        payload = {"result": "SKIP",
+                   "reason": "no usable screenshot tool (spectacle not found)", "files": []}
+        emit(payload, opts["json"])
+        return 3
+    if not tools["fz_open"]:
+        payload = {"result": "FAIL", "reason": "fz-open not found", "files": []}
+        emit(payload, opts["json"])
+        return 1
+    workspace = tempfile.mkdtemp(prefix="fz-open-test-")
+    token = secrets.token_hex(4)
+    backend = None
+    try:
+        samples = create_samples(workspace, token)
+        items = select_items(samples, opts["only"])
+        env = dict(os.environ)
+        env.update(found)
+        backend = RealBackend(tools, env, workspace, token)
+        backend.setup_watch()
+        try:
+            payload, code = run_suite(items, workspace, opts, backend)
+        except ToolUnusable as exc:
+            payload = {"result": "SKIP",
+                       "reason": "no usable screenshot tool (%s)" % exc, "files": []}
+            code = 3
+    finally:
+        if backend is not None:
+            backend.finish()
+        shutil.rmtree(workspace, ignore_errors=True)
+    emit(payload, opts["json"])
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

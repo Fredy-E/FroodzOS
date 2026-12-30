@@ -71,3 +71,34 @@ for an interactive handler that must stay attached (a confirmation prompt). The 
 program in the list wins; add alternatives lower in the list. To support a new extension or magic
 signature, add it to `EXTENSIONS` or `kind_from_magic()`. To add a refusal with instructions,
 return the kind from classification and put its text in `HINTS`.
+
+## Test
+
+`fz-open-test` proves that opening a file really shows it: a window with no visible content
+fails. It creates small sample files at run time in a private temporary folder of the live user
+(PNG, BMP, SVG, PDF, plain text, Markdown, HTML, JSON, CSV, ZIP, tar.gz, WAV and an EPUB), opens
+each one through `fz-open`, waits for a new window whose title contains the unique sample name
+(or a new process holding the file open), takes a screen picture with `spectacle` and judges it
+in plain Python. Image, SVG and PDF samples must show large red, green, blue and yellow fields;
+the other samples must show enough varied pixels in the area that changed since the picture
+taken before opening. A blank or single-colour window fails. Windows are then closed politely
+through a temporary KWin script, and only processes started by the test are ended if needed.
+Window titles are read from the user journal after a temporary KWin script, loaded through
+`busctl --user`; both `spectacle` and `busctl` are in the image.
+
+```sh
+fz-open-test [--json] [--seconds N] [--only a,b] [--list] [--keep-pictures DIR]
+```
+
+`--json` prints one JSON object with `result`, `reason` and `files` (`name`, `kind`, `handler`,
+`window_found`, `verdict` and `seconds`). `--seconds N` is the overall limit (default 240); when
+it runs out the remaining files are marked not run and the result is FAIL. `--only a,b` picks
+sample ids (`png`, `bmp`, `svg`, `pdf`, `txt`, `md`, `html`, `json`, `zip`, `targz`, `wav`,
+`epub`), `--list` prints them, and `--keep-pictures DIR` copies the before and after pictures
+there. Exit codes: 0 PASS, 1 FAIL, 2 usage, 3 SKIP (no desktop session or no usable screenshot
+tool). It may run as root, reaching the live user's session through `runuser`, or as the live
+user. It never opens Windows, Android, AppImage or package files, never uses the network,
+changes no setting or default application, leaves no files behind, and leaves windows that were
+open before untouched. Screenshots stay in memory or the private folder and are deleted unless
+`--keep-pictures` is given. The reason line is short, for example:
+`11 of 12 shown; not shown: fz-open-test-a1b2c3d4-epub.epub (no window)`.

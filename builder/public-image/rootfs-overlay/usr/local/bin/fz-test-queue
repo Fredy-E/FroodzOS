@@ -6,19 +6,28 @@
     sudo fz-test-queue --items fan,audio --request-id ID   run them in that order
     sudo fz-test-queue --status                            show the saved results
 
-The known tests are a fixed table in this file: fan (read-only fz-fan status --json), bluetooth (adapter
-present in /sys/class/bluetooth, then a scan of at most 10 s with bluetoothctl; never pairs), audio
-(sound card and mixer controls present, read-only; plays nothing and records nothing) and speakers (plays
+The known tests are a fixed table in this file: fan (read-only fz-fan status --json), fantest (bounded
+fz-fan test --yes --pwm 128 --seconds 20; PASS only when the tool says PASS and its JSON shows give_back_ok;
+on its time limit the tool gets SIGTERM and time to return control, then fz-fan release is run once),
+bluetooth (adapter present in /sys/class/bluetooth, then a scan of at most 10 s with bluetoothctl; never pairs), audio
+(sound card and mixer controls present, read-only; plays nothing and records nothing), speakers (plays
 a short quiet left or right sine tone through PipeWire in the live user's session, records about 1.5 s
 with the laptop's own microphone, and looks for each tone frequency in the recording: 1000 Hz left,
 1500 Hz right; digital amplitude at most 0.25 of full scale with a soft fade in and out; system volume
 is set to a fixed moderate level through wpctl only when wpctl works and is put back afterwards in every
-case; no amplifier or mixer control is touched and no driver is unloaded or rebound).  The recordings
+case; no amplifier or mixer control is touched and no driver is unloaded or rebound), firewall (a
+temporary network namespace and veth pair prove with real TCP packets that incoming connections are
+refused and the drop counter rises, while outgoing connections and ping still work; the firewall is
+never changed), keepguard (a sparse 32 MB image in /dev/shm with a FROODZ_PERSIST filesystem is
+attached as a loop device and refused by fz-persist's own --check-device decision, while the real
+partition in use is accepted; mkfs runs only on the private image file) and openfiles (bounded
+fz-open-test --json --seconds N).  The recordings
 stay in a private temporary folder in memory (/dev/shm) and are always deleted; they are never saved and
 never logged.  A speaker that is swapped left/right cannot be detected by this method.  No command text,
 path or argument ever comes from the request.  An unknown or repeated id is refused before anything runs.
 
-Each item has its own time limit in ITEM_TABLE; on timeout the whole process group is killed.  Before an
+Each item has its own time limit in ITEM_TABLE; on timeout the whole process group is killed (fantest
+first gets SIGTERM and a grace period to give control back, then fz-fan release runs once).  Before an
 item starts, its state "running" with the boot id is written atomically with fsync to
 accept/fz-test-queue.json on the persistent partition; afterwards PASS, FAIL, SKIP or TIMEOUT with a
 one-line reason and duration.  A failed or timed-out item never stops the next one.  An item left "running"
@@ -33,6 +42,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -72,6 +82,34 @@ SOUND_RECORD_ARGS = ("--rate=48000", "--channels=1", "--format=s16")
 SOUND_VOLUME_TARGET = "@DEFAULT_AUDIO_SINK@"
 SOUND_TITLES = {"left": "Left speaker", "right": "Right speaker"}
 SOUND_ITEM_TITLE = "Left and right speakers (tone recorded by the microphone)"
+FAN_TEST_ARGS = ("test", "--yes", "--pwm", "128", "--seconds", "20")
+FAN_TEST_TIMEOUT_S = 40.0
+FAN_TEST_GRACE_S = 10.0
+FAN_RELEASE_TIMEOUT_S = 15.0
+FAN_TEST_RESULT_DEFAULT = "/run/froodzos/fz-fan-test.json"
+FAN_TEST_TITLE = "Bounded fan test (fz-fan test --yes --pwm 128 --seconds 20)"
+OPEN_TEST_PATH = "/usr/local/bin/fz-open-test"
+OPEN_TEST_TIMEOUT_S = 240.0
+OPEN_TEST_GRACE_S = 20
+FIREWALL_TIMEOUT_S = 40.0
+KEEPGUARD_TIMEOUT_S = 40.0
+FIREWALL_TITLE = "Firewall refuses incoming connections (veth test in a network namespace)"
+KEEPGUARD_TITLE = "Keep files refuses a FROODZ_PERSIST partition on another disk"
+OPENFILES_TITLE = "Open Anything check (fz-open-test --json)"
+FIREWALL_NS = "fztqfw"
+FIREWALL_HOST_VETH = "fztqfw0"
+FIREWALL_NS_VETH = "fztqfw1"
+FIREWALL_NS_PORT = 49300
+FIREWALL_CONNECT_TIMEOUT_S = 1.5
+FIREWALL_PING_TIMEOUT_S = 4.0
+FIREWALL_V4_BASES = tuple("10.251.%d" % number for number in range(0, 64, 4))
+FIREWALL_V6_BASES = tuple("fd5c:66f2:71a%x" % number for number in range(0, 16))
+KEEPGUARD_SHM = "/dev/shm"
+KEEPGUARD_DIR_NAME = "fz-keepguard"
+KEEPGUARD_IMAGE_BYTES = 32 * 1024 * 1024
+KEEPGUARD_LABEL = "FROODZ_PERSIST"
+PERSIST_MNT = "/run/fz-persist"
+PERSIST_MOUNTS = "/proc/mounts"
 
 
 def is_root():
@@ -185,9 +223,191 @@ def resolve_tool(name, env_name, fallback_dir=None):
     return None
 
 
+def fan_tool_path():
+    return resolve_tool("fz-fan", "FZ_TEST_QUEUE_FAN_TOOL", SBIN)
+
+
 def fan_command():
-    tool = resolve_tool("fz-fan", "FZ_TEST_QUEUE_FAN_TOOL", SBIN)
+    tool = fan_tool_path()
     return [tool, "status", "--json"] if tool else None
+
+
+def fan_test_command():
+    tool = fan_tool_path()
+    return [tool] + list(FAN_TEST_ARGS) if tool else None
+
+
+def fan_release_command():
+    tool = fan_tool_path()
+    return [tool, "release"] if tool else None
+
+
+def fan_result_path():
+    return os.environ.get("FZ_TEST_QUEUE_FAN_RESULT") or FAN_TEST_RESULT_DEFAULT
+
+
+def run_fan_test_tool(argv, timeout, grace):
+    """Run fantest; on timeout SIGTERM the group, wait grace for give-back, then SIGKILL if needed.
+
+    Returns (rc, output, timed_out, killed_after_grace).
+    """
+    kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "text": True, "errors": "replace"}
+    if os.name == "posix":
+        kwargs["start_new_session"] = True
+    try:
+        proc = subprocess.Popen(list(argv), **kwargs)
+    except OSError as exc:
+        return 127, str(exc), False, False
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        return proc.returncode, (out or "").strip(), False, False
+    except subprocess.TimeoutExpired as exc:
+        partial = exc.output or ""
+        if isinstance(partial, bytes):
+            partial = partial.decode("utf-8", "replace")
+        if os.name == "posix" and hasattr(os, "killpg"):
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except OSError:
+                pass
+        else:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        killed = False
+        try:
+            out, _ = proc.communicate(timeout=grace)
+        except subprocess.TimeoutExpired:
+            killed = True
+            if os.name == "posix" and hasattr(os, "killpg"):
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            else:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            try:
+                out, _ = proc.communicate(timeout=5)
+            except (subprocess.TimeoutExpired, OSError, ValueError):
+                out = partial
+        full = out if out is not None else partial
+        if partial and full and partial not in full:
+            full = partial + full
+        rc = proc.returncode if proc.returncode is not None else 124
+        return rc, (full or "").strip(), True, killed
+
+
+def _fan_said_pass(output):
+    for line in (output or "").splitlines():
+        line = line.strip()
+        if line == "PASS" or line.startswith("PASS:"):
+            return True
+    return False
+
+
+def _load_fan_result(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None, "no readable result JSON at %s" % path
+    if not isinstance(data, dict):
+        return None, "result JSON at %s is not an object" % path
+    return data, ""
+
+
+def _fan_stats(data):
+    """One-line RPM before, highest RPM during and hottest temperature."""
+    if not isinstance(data, dict):
+        return "RPM before ?, highest RPM during ?, hottest ? C"
+    samples = data.get("samples") if isinstance(data.get("samples"), list) else []
+    rpms = []
+    temps = []
+    for sample in samples:
+        if not isinstance(sample, dict):
+            continue
+        rpm = sample.get("rpm")
+        if isinstance(rpm, int) and not isinstance(rpm, bool):
+            rpms.append(rpm)
+        temp = sample.get("temp_c")
+        if isinstance(temp, (int, float)) and not isinstance(temp, bool):
+            temps.append(float(temp))
+    before = data.get("initial_rpm")
+    if not (isinstance(before, int) and not isinstance(before, bool)):
+        before = rpms[0] if rpms else None
+    highest = max(rpms) if rpms else before
+    hottest = max(temps) if temps else data.get("start_temp_c")
+    parts = ["RPM before %s" % (before if before is not None else "?"),
+             "highest RPM during %s" % (highest if highest is not None else "?")]
+    if isinstance(hottest, (int, float)) and not isinstance(hottest, bool):
+        parts.append("hottest %.1f C" % float(hottest))
+    else:
+        parts.append("hottest ? C")
+    return ", ".join(parts)
+
+
+def item_fantest(timeout):
+    cmd = fan_test_command()
+    if not cmd:
+        return "SKIP", "fz-fan is not installed"
+    result_path = fan_result_path()
+    try:
+        os.unlink(result_path)
+    except OSError:
+        pass
+    rc, out, timed_out, killed = run_fan_test_tool(cmd, timeout, FAN_TEST_GRACE_S)
+    if timed_out:
+        release = "fz-fan release not available"
+        release_cmd = fan_release_command()
+        if release_cmd:
+            rrc, rout, release_timeout = run_command(release_cmd, FAN_RELEASE_TIMEOUT_S)
+            if release_timeout:
+                release = "ran fz-fan release (timed out)"
+            elif rrc == 0:
+                release = "ran fz-fan release (ok)"
+            else:
+                release = "ran fz-fan release (exit %s%s)" % (
+                    rrc, ": " + one_line(rout, 80) if rout else "")
+        data, _why = _load_fan_result(result_path)
+        stats = _fan_stats(data)
+        head = "timed out after %g s; sent SIGTERM%s" % (
+            timeout, " then killed after grace" if killed else "")
+        reason = head + "; " + stats + "; " + release
+        return "TIMEOUT", one_line(reason)
+    data, why = _load_fan_result(result_path)
+    stats = _fan_stats(data)
+    if data is None:
+        tail = one_line(out, 120)
+        return "FAIL", one_line("%s; tool exit %s; %s%s"
+                                % (stats, rc, why,
+                                   "; " + tail if tail else ""))
+    tool_pass = _fan_said_pass(out)
+    json_pass = data.get("pass") is True
+    give_back = data.get("give_back_ok") is True
+    if rc == 0 and tool_pass and json_pass and give_back:
+        return "PASS", one_line(stats + "; fan control returned to firmware")
+    problems = []
+    if rc != 0:
+        problems.append("tool exit %s" % rc)
+    if not tool_pass:
+        problems.append("tool did not print PASS")
+    if not json_pass:
+        problems.append("result JSON pass is not true")
+    if not give_back:
+        problems.append("result JSON give_back_ok is not true")
+    details = ""
+    reasons = data.get("reasons")
+    if isinstance(reasons, list) and reasons:
+        details = "; " + one_line("; ".join(str(item) for item in reasons[:4]), 140)
+    elif isinstance(data.get("error"), str) and data.get("error"):
+        details = "; " + one_line(data["error"], 140)
+    elif out:
+        details = "; " + one_line(out, 140)
+    return "FAIL", one_line(stats + "; " + ", ".join(problems) + details)
 
 
 def bluetooth_root():
@@ -641,11 +861,602 @@ def item_speakers(timeout):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class _ItemTimeout(Exception):
+    pass
+
+
+_STOP_SIGNAL = [0]
+
+
+def _note_stop(signum, _frame):
+    _STOP_SIGNAL[0] = signum
+
+
+def _raise_if_stopped():
+    signum = _STOP_SIGNAL[0]
+    if signum:
+        _STOP_SIGNAL[0] = 0
+        raise SystemExit(128 + signum)
+
+
+def _install_stop_handlers():
+    _STOP_SIGNAL[0] = 0
+    if os.name != "posix":
+        return []
+    saved = []
+    for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        signum = getattr(signal, name, None)
+        if signum is None:
+            continue
+        try:
+            saved.append((signum, signal.getsignal(signum)))
+            signal.signal(signum, _note_stop)
+        except (OSError, ValueError):
+            pass
+    return saved
+
+
+def _restore_stop_handlers(saved):
+    for signum, handler in saved:
+        try:
+            signal.signal(signum, handler)
+        except (OSError, ValueError):
+            pass
+
+
+def _deadline_left(deadline):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise _ItemTimeout()
+    return left
+
+
+def _run_bounded(argv, deadline, cap):
+    rc, out, timed_out = run_command(argv, min(_deadline_left(deadline), cap))
+    _raise_if_stopped()
+    return rc, out, timed_out
+
+
+def open_test_tool():
+    override = os.environ.get("FZ_TEST_QUEUE_OPEN_TOOL")
+    if override:
+        return override if os.path.isfile(override) else None
+    if os.path.isfile(OPEN_TEST_PATH) and os.access(OPEN_TEST_PATH, os.X_OK):
+        return OPEN_TEST_PATH
+    return resolve_tool("fz-open-test", "FZ_TEST_QUEUE_OPEN_TOOL", HERE)
+
+
+def open_test_command(timeout):
+    tool = open_test_tool()
+    if not tool:
+        return None
+    seconds = max(1, int(float(timeout)) - OPEN_TEST_GRACE_S)
+    return [tool, "--json", "--seconds", str(seconds)]
+
+
+def item_openfiles(timeout):
+    cmd = open_test_command(timeout)
+    if not cmd:
+        return "SKIP", "fz-open-test is not installed"
+    rc, out, timed_out = run_command(cmd, timeout)
+    if timed_out:
+        return "TIMEOUT", "timed out after %g s" % timeout
+    if rc == 127:
+        return "SKIP", "fz-open-test could not start%s" % (": " + one_line(out, 120) if out else "")
+    if rc not in (0, 1, 3):
+        return "FAIL", "fz-open-test exited %s%s" % (rc, ": " + one_line(out) if out else "")
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return "FAIL", "fz-open-test did not print JSON"
+    if not isinstance(data, dict) or not isinstance(data.get("result"), str) or not isinstance(data.get("reason"), str):
+        return "FAIL", "fz-open-test JSON needs string fields result and reason"
+    expected = {0: "PASS", 1: "FAIL", 3: "SKIP"}[rc]
+    result = data["result"].strip().upper()
+    if result != expected:
+        return "FAIL", "fz-open-test exit %s means %s but JSON result is %r" % (rc, expected, data["result"])
+    reason = data["reason"].strip() or ("fz-open-test: " + expected.lower())
+    return expected, one_line(reason)
+
+
+def keepguard_real_device(mounts_path=None, mount_point=None):
+    path = mounts_path or PERSIST_MOUNTS
+    point = mount_point or PERSIST_MNT
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return ""
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == point and parts[0].startswith("/dev/"):
+            return parts[0]
+    return ""
+
+
+def keepguard_loop_record(folder):
+    try:
+        with open(os.path.join(folder, "loop"), encoding="utf-8") as fh:
+            value = fh.read().strip()
+    except OSError:
+        return ""
+    return value if re.fullmatch(r"/dev/loop[0-9]+", value) else ""
+
+
+def keepguard_backing_loop(folder):
+    image = os.path.join(folder, "image")
+    try:
+        real_image = os.path.realpath(image)
+    except OSError:
+        real_image = image
+    for path in sorted(glob.glob("/sys/block/loop*/loop/backing_file")):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                backing = fh.read().strip()
+        except OSError:
+            continue
+        if backing == image or backing == real_image:
+            name = os.path.basename(os.path.dirname(os.path.dirname(path)))
+            candidate = "/dev/" + name
+            if re.fullmatch(r"/dev/loop[0-9]+", candidate):
+                return candidate
+    return ""
+
+
+def keepguard_cleanup(losetup, folder, loop_dev=""):
+    found = loop_dev if re.fullmatch(r"/dev/loop[0-9]+", loop_dev or "") else keepguard_loop_record(folder)
+    if not found and folder:
+        found = keepguard_backing_loop(folder)
+    if found and losetup:
+        run_command([losetup, "-d", found], 5.0)
+    try:
+        if os.path.islink(folder) or os.path.isfile(folder):
+            os.unlink(folder)
+        else:
+            shutil.rmtree(folder, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def item_keepguard(timeout):
+    deadline = time.monotonic() + max(0.1, float(timeout))
+    mkfs = resolve_tool("mkfs.ext4", "FZ_TEST_QUEUE_MKFS")
+    losetup = resolve_tool("losetup", "FZ_TEST_QUEUE_LOSETUP")
+    persist = resolve_tool("fz-persist", "FZ_TEST_QUEUE_FZ_PERSIST", SBIN)
+    if not mkfs:
+        return "SKIP", "mkfs.ext4 is not installed"
+    if not losetup:
+        return "SKIP", "losetup is not installed"
+    if not persist:
+        return "SKIP", "fz-persist is not installed"
+    saved = _install_stop_handlers()
+    folder = os.path.join(KEEPGUARD_SHM, KEEPGUARD_DIR_NAME)
+    loop_dev = ""
+    try:
+        keepguard_cleanup(losetup, folder)
+        _raise_if_stopped()
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        os.chmod(folder, 0o700)
+        image = os.path.join(folder, "image")
+        with open(image, "wb") as fh:
+            fh.truncate(KEEPGUARD_IMAGE_BYTES)
+        rc, out, timed_out = _run_bounded([mkfs, "-F", "-L", KEEPGUARD_LABEL, image], deadline, 15.0)
+        if timed_out:
+            return "TIMEOUT", "mkfs.ext4 timed out on the private image"
+        if rc != 0:
+            return "FAIL", "mkfs.ext4 on the private image failed (exit %s%s)" % (
+                rc, ": " + one_line(out, 120) if out else "")
+        rc, out, timed_out = run_command([losetup, "--show", "-f", image],
+                                         min(_deadline_left(deadline), 10.0))
+        lines = [line.strip() for line in out.splitlines() if line.strip()]
+        loop_dev = lines[-1] if lines else ""
+        if re.fullmatch(r"/dev/loop[0-9]+", loop_dev):
+            try:
+                with open(os.path.join(folder, "loop"), "w", encoding="utf-8") as fh:
+                    fh.write(loop_dev + "\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            except OSError:
+                pass
+        _raise_if_stopped()
+        if timed_out:
+            return "TIMEOUT", "losetup timed out on the private image"
+        if rc != 0:
+            return "FAIL", "could not attach the private image to a loop device (exit %s%s)" % (
+                rc, ": " + one_line(out, 120) if out else "")
+        if not re.fullmatch(r"/dev/loop[0-9]+", loop_dev):
+            return "FAIL", "losetup did not return a loop device (%s)" % one_line(out, 80)
+        rc, out, timed_out = _run_bounded([persist, "--check-device", loop_dev], deadline, 10.0)
+        if timed_out:
+            return "TIMEOUT", "fz-persist --check-device timed out on the private image"
+        why = one_line(out, 180)
+        if rc == 0 or "would be accepted" in out:
+            return "FAIL", "fz-persist accepted the labelled image %s instead of refusing it" % loop_dev
+        if "another disk" not in out or "refusing" not in out:
+            return "FAIL", "fz-persist refused %s without its normal reason: %s" % (loop_dev, why or "no output")
+        real = keepguard_real_device()
+        if not real:
+            return "FAIL", "positive control: no persistent partition is mounted at %s" % PERSIST_MNT
+        rc, out, timed_out = _run_bounded([persist, "--check-device", real], deadline, 10.0)
+        if timed_out:
+            return "TIMEOUT", "fz-persist --check-device timed out on the partition in use"
+        if rc != 0 or "would be accepted" not in out:
+            return "FAIL", "positive control: fz-persist did not accept %s (%s)" % (
+                real, one_line(out, 140) or "exit %s" % rc)
+        _raise_if_stopped()
+        return "PASS", one_line("refused labelled %s with its normal reason; accepted %s" % (loop_dev, real))
+    except _ItemTimeout:
+        return "TIMEOUT", "timed out after %g s" % timeout
+    finally:
+        keepguard_cleanup(losetup, folder, loop_dev)
+        _restore_stop_handlers(saved)
+
+
+_FW_CONNECT_SCRIPT = (
+    "import socket, sys\n"
+    "host, port, timeout = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])\n"
+    "family = socket.AF_INET6 if ':' in host else socket.AF_INET\n"
+    "sock = socket.socket(family, socket.SOCK_STREAM)\n"
+    "sock.settimeout(timeout)\n"
+    "try:\n"
+    "    sock.connect((host, port))\n"
+    "except OSError as exc:\n"
+    "    print('not connected:', exc)\n"
+    "    sys.exit(1)\n"
+    "finally:\n"
+    "    sock.close()\n"
+    "print('connected')\n"
+)
+_FW_LISTEN_SCRIPT = (
+    "import socket, sys\n"
+    "host, port, timeout = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])\n"
+    "family = socket.AF_INET6 if ':' in host else socket.AF_INET\n"
+    "sock = socket.socket(family, socket.SOCK_STREAM)\n"
+    "sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
+    "sock.settimeout(timeout)\n"
+    "try:\n"
+    "    sock.bind((host, port))\n"
+    "    sock.listen(1)\n"
+    "    conn, _ = sock.accept()\n"
+    "    conn.close()\n"
+    "except OSError as exc:\n"
+    "    print('listener failed:', exc)\n"
+    "    sys.exit(1)\n"
+    "finally:\n"
+    "    sock.close()\n"
+    "print('accepted')\n"
+)
+
+
+def firewall_python_tool():
+    tool = resolve_tool("python3", "FZ_TEST_QUEUE_PYTHON")
+    if tool:
+        return tool
+    exe = sys.executable
+    return exe if exe and os.path.isfile(exe) else None
+
+
+def firewall_ns_command(ip, ns, python, script, args):
+    return [ip, "netns", "exec", ns, python, "-c", script] + list(args)
+
+
+def firewall_connect_command(ip, ns, python, address, port, timeout):
+    return firewall_ns_command(ip, ns, python, _FW_CONNECT_SCRIPT,
+                               [address, str(port), "%g" % timeout])
+
+
+def firewall_listen_command(ip, ns, python, address, port, timeout):
+    return firewall_ns_command(ip, ns, python, _FW_LISTEN_SCRIPT,
+                               [address, str(port), "%g" % timeout])
+
+
+def firewall_ping_command(ip, ns, ping, address, family):
+    argv = [ip, "netns", "exec", ns, ping]
+    if family == 6:
+        argv.append("-6")
+    argv += ["-c", "1", "-W", "2", "-w", "3", address]
+    return argv
+
+
+class _HostListener:
+    def __init__(self, sock, port):
+        self.sock = sock
+        self.port = port
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def firewall_open_host_listener(address, family):
+    af = socket.AF_INET6 if family == 6 else socket.AF_INET
+    sock = socket.socket(af, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((address, 0))
+    port = sock.getsockname()[1]
+    if port < 1024:
+        sock.close()
+        sock = socket.socket(af, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        for candidate in range(49152, 65536):
+            try:
+                sock.bind((address, candidate))
+                port = candidate
+                break
+            except OSError:
+                continue
+        else:
+            sock.close()
+            raise OSError("no free high port")
+    sock.listen(1)
+    return _HostListener(sock, port)
+
+
+def firewall_host_connect(address, port, family, timeout):
+    af = socket.AF_INET6 if family == 6 else socket.AF_INET
+    deadline = time.monotonic() + max(0.1, float(timeout))
+    last = ""
+    while time.monotonic() < deadline:
+        _raise_if_stopped()
+        sock = socket.socket(af, socket.SOCK_STREAM)
+        sock.settimeout(max(0.05, min(0.4, deadline - time.monotonic())))
+        try:
+            sock.connect((address, port))
+            sock.close()
+            return True, ""
+        except OSError as exc:
+            last = str(exc)
+            sock.close()
+            time.sleep(0.05)
+    return False, last or "timed out"
+
+
+def firewall_start_listener_proc(argv):
+    kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "text": True, "errors": "replace"}
+    if os.name == "posix":
+        kwargs["start_new_session"] = True
+    return subprocess.Popen(list(argv), **kwargs)
+
+
+def firewall_stop_proc(proc):
+    if proc is None:
+        return
+    if proc.poll() is None:
+        try:
+            if os.name == "posix":
+                os.killpg(proc.pid, signal.SIGTERM)
+            else:
+                proc.terminate()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=2.0)
+        except (subprocess.TimeoutExpired, OSError):
+            try:
+                if os.name == "posix":
+                    os.killpg(proc.pid, signal.SIGKILL)
+                else:
+                    proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=1.0)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+    try:
+        if proc.stdout:
+            proc.stdout.close()
+    except (OSError, ValueError):
+        pass
+
+
+def firewall_drop_counter(text):
+    for line in (text or "").splitlines():
+        if "counter" not in line or "drop" not in line:
+            continue
+        match = re.search(r"\bcounter\b(?:\s+packets\s+(\d+)\s+bytes\s+(\d+))?", line)
+        if match and re.search(r"\bdrop\b", line[match.end():]):
+            return int(match.group(1) or 0)
+    return None
+
+
+def firewall_addresses(v4_text, v6_text):
+    v4 = next((base for base in FIREWALL_V4_BASES if base not in v4_text), None)
+    v6 = next((base for base in FIREWALL_V6_BASES if base not in v6_text), None)
+    if not v4:
+        return None
+    if v6:
+        return v4 + ".1", v4 + ".2", v6 + "::1", v6 + "::2"
+    return v4 + ".1", v4 + ".2", "", ""
+
+
+def firewall_cleanup(ip):
+    for argv in ([ip, "netns", "del", FIREWALL_NS],
+                 [ip, "link", "del", FIREWALL_HOST_VETH],
+                 [ip, "link", "del", FIREWALL_NS_VETH]):
+        try:
+            run_command(argv, 3.0)
+        except OSError:
+            pass
+
+
+def firewall_nm_ignore(nmcli):
+    if not nmcli:
+        return
+    try:
+        run_command([nmcli, "device", "set", FIREWALL_HOST_VETH, "managed", "no"], 3.0)
+    except OSError:
+        pass
+
+
+def item_firewall(timeout):
+    deadline = time.monotonic() + max(0.1, float(timeout))
+    ip = resolve_tool("ip", "FZ_TEST_QUEUE_IP")
+    nft = resolve_tool("nft", "FZ_TEST_QUEUE_NFT")
+    ping = resolve_tool("ping", "FZ_TEST_QUEUE_PING")
+    python = firewall_python_tool()
+    if not ip:
+        return "SKIP", "ip is not installed"
+    if not nft:
+        return "SKIP", "nft is not installed"
+    if not ping:
+        return "SKIP", "ping is not installed"
+    if not python:
+        return "SKIP", "python3 is not installed"
+    saved = _install_stop_handlers()
+    listeners = []
+    procs = []
+    try:
+        firewall_cleanup(ip)
+        _raise_if_stopped()
+        rc, out, timed_out = _run_bounded([ip, "-o", "addr", "show"], deadline, 3.0)
+        if timed_out:
+            return "TIMEOUT", "reading addresses timed out"
+        if rc != 0:
+            return "FAIL", "could not read existing addresses (%s)" % (one_line(out) or "exit %s" % rc)
+        rc, out2, timed_out = _run_bounded([ip, "route", "show"], deadline, 3.0)
+        if timed_out:
+            return "TIMEOUT", "reading routes timed out"
+        if rc != 0:
+            return "FAIL", "could not read existing routes (%s)" % (one_line(out2) or "exit %s" % rc)
+        rc6a, out6a, timed_out = _run_bounded([ip, "-o", "-6", "addr", "show"], deadline, 3.0)
+        if timed_out:
+            return "TIMEOUT", "reading IPv6 addresses timed out"
+        rc6r, out6r, timed_out = _run_bounded([ip, "-6", "route", "show"], deadline, 3.0)
+        if timed_out:
+            return "TIMEOUT", "reading IPv6 routes timed out"
+        v6_text = (out6a if rc6a == 0 else "") + "\n" + (out6r if rc6r == 0 else "")
+        addrs = firewall_addresses(out + "\n" + out2, v6_text)
+        if addrs is None:
+            return "SKIP", "no unused private address range for the network namespace test"
+        host4, ns4, host6, ns6 = addrs
+        modprobe = resolve_tool("modprobe", "FZ_TEST_QUEUE_MODPROBE")
+        if modprobe:
+            _run_bounded([modprobe, "veth"], deadline, 5.0)
+            _raise_if_stopped()
+        rc, out, timed_out = _run_bounded([ip, "netns", "add", FIREWALL_NS], deadline, 5.0)
+        if timed_out:
+            return "TIMEOUT", "creating the network namespace timed out"
+        if rc != 0:
+            return "SKIP", "network namespace is not available (%s)" % (one_line(out) or "exit %s" % rc)
+        rc, out, timed_out = _run_bounded(
+            [ip, "link", "add", FIREWALL_HOST_VETH, "type", "veth", "peer", "name", FIREWALL_NS_VETH,
+             "netns", FIREWALL_NS], deadline, 5.0)
+        if timed_out:
+            return "TIMEOUT", "creating the veth pair timed out"
+        if rc != 0:
+            return "SKIP", "veth pair is not available (%s)" % (one_line(out) or "exit %s" % rc)
+        firewall_nm_ignore(resolve_tool("nmcli", "FZ_TEST_QUEUE_NMCLI"))
+        setup = (
+            [ip, "addr", "add", host4 + "/30", "dev", FIREWALL_HOST_VETH],
+            [ip, "link", "set", FIREWALL_HOST_VETH, "up"],
+            [ip, "-n", FIREWALL_NS, "addr", "add", ns4 + "/30", "dev", FIREWALL_NS_VETH],
+            [ip, "-n", FIREWALL_NS, "link", "set", FIREWALL_NS_VETH, "up"],
+        )
+        for argv in setup:
+            rc, out, timed_out = _run_bounded(argv, deadline, 4.0)
+            if timed_out:
+                return "TIMEOUT", "network namespace setup timed out"
+            if rc != 0:
+                return "FAIL", "network namespace setup failed (%s): %s" % (
+                    " ".join(argv[1:4]), one_line(out) or "exit %s" % rc)
+        use6 = bool(host6)
+        if use6:
+            # nodad: without it the address cannot be bound for about a second (duplicate address check)
+            for argv in ([ip, "addr", "add", host6 + "/64", "dev", FIREWALL_HOST_VETH, "nodad"],
+                         [ip, "-n", FIREWALL_NS, "addr", "add", ns6 + "/64", "dev", FIREWALL_NS_VETH, "nodad"]):
+                rc, out, timed_out = _run_bounded(argv, deadline, 4.0)
+                if timed_out:
+                    return "TIMEOUT", "IPv6 setup timed out"
+                if rc != 0:
+                    use6 = False
+                    break
+        families = [(4, host4, ns4)]
+        if use6:
+            families.append((6, host6, ns6))
+        notes = []
+        for family, host_addr, ns_addr in families:
+            rc, out, timed_out = _run_bounded([nft, "list", "table", "inet", "froodzos"], deadline, 5.0)
+            if timed_out:
+                return "TIMEOUT", "reading table inet froodzos timed out"
+            if rc != 0:
+                return "FAIL", "table inet froodzos is not loaded (%s)" % (one_line(out) or "exit %s" % rc)
+            before = firewall_drop_counter(out)
+            if before is None:
+                return "FAIL", "drop counter not found in table inet froodzos"
+            try:
+                listener = firewall_open_host_listener(host_addr, family)
+            except OSError as exc:
+                return "FAIL", "could not start the IPv%d host listener: %s" % (family, exc)
+            listeners.append(listener)
+            cmd = firewall_connect_command(ip, FIREWALL_NS, python, host_addr, listener.port,
+                                            FIREWALL_CONNECT_TIMEOUT_S)
+            rc, out, timed_out = _run_bounded(cmd, deadline, FIREWALL_CONNECT_TIMEOUT_S + 3.0)
+            if timed_out:
+                return "FAIL", "IPv%d namespace connect helper timed out" % family
+            if rc == 0 and "connected" in out and "not connected" not in out:
+                return "FAIL", "IPv%d incoming connection got through while the firewall is on" % family
+            if rc != 1 and not (rc == 0 and "not connected" in out):
+                return "FAIL", "IPv%d namespace connect helper failed (exit %s%s)" % (
+                    family, rc, ": " + one_line(out, 100) if out else "")
+            rc, out2, timed_out = _run_bounded([nft, "list", "table", "inet", "froodzos"], deadline, 5.0)
+            if timed_out:
+                return "TIMEOUT", "reading the drop counter timed out"
+            if rc != 0:
+                return "FAIL", "could not read the drop counter after the refusal (%s)" % (
+                    one_line(out2) or "exit %s" % rc)
+            after = firewall_drop_counter(out2)
+            if after is None:
+                return "FAIL", "drop counter missing after the refusal"
+            if after <= before:
+                return "FAIL", "IPv%d drop counter did not rise (before %d, after %d)" % (family, before, after)
+            listener.close()
+            listen_argv = firewall_listen_command(ip, FIREWALL_NS, python, ns_addr, FIREWALL_NS_PORT, 5.0)
+            try:
+                proc = firewall_start_listener_proc(listen_argv)
+            except OSError as exc:
+                return "FAIL", "positive control failed for IPv%d: could not start the namespace listener (%s)" % (
+                    family, exc)
+            procs.append(proc)
+            ok, why = firewall_host_connect(ns_addr, FIREWALL_NS_PORT, family, 2.0)
+            firewall_stop_proc(proc)
+            if not ok:
+                return "FAIL", "positive control failed for IPv%d: host could not connect out to the namespace " \
+                               "listener (%s)" % (family, why or "no reason")
+            ping_argv = firewall_ping_command(ip, FIREWALL_NS, ping, host_addr, family)
+            rc, out, timed_out = _run_bounded(ping_argv, deadline, FIREWALL_PING_TIMEOUT_S)
+            if timed_out:
+                return "FAIL", "positive control failed for IPv%d: ping from the namespace timed out" % family
+            if rc != 0:
+                return "FAIL", "positive control failed for IPv%d: ping from the namespace was not answered (%s)" % (
+                    family, one_line(out, 100) or "exit %s" % rc)
+            notes.append("IPv%d refused and counted (%d->%d), host-out and ping ok" % (family, before, after))
+        if not use6:
+            notes.append("IPv6 not set up")
+        _raise_if_stopped()
+        return "PASS", one_line("; ".join(notes))
+    except _ItemTimeout:
+        return "TIMEOUT", "timed out after %g s" % timeout
+    finally:
+        for listener in listeners:
+            listener.close()
+        for proc in procs:
+            firewall_stop_proc(proc)
+        firewall_cleanup(ip)
+        _restore_stop_handlers(saved)
+
+
 ITEM_TABLE = {
     "fan": {"title": "Fan status (fz-fan status --json)", "timeout": 15.0, "run": item_fan},
+    "fantest": {"title": FAN_TEST_TITLE, "timeout": FAN_TEST_TIMEOUT_S, "run": item_fantest},
     "bluetooth": {"title": "Bluetooth adapter and bounded scan", "timeout": 20.0, "run": item_bluetooth},
     "audio": {"title": "Sound card and controls (read-only)", "timeout": 10.0, "run": item_audio},
     "speakers": {"title": SOUND_ITEM_TITLE, "timeout": 50.0, "run": item_speakers},
+    "firewall": {"title": FIREWALL_TITLE, "timeout": FIREWALL_TIMEOUT_S, "run": item_firewall},
+    "keepguard": {"title": KEEPGUARD_TITLE, "timeout": KEEPGUARD_TIMEOUT_S, "run": item_keepguard},
+    "openfiles": {"title": OPENFILES_TITLE, "timeout": OPEN_TEST_TIMEOUT_S, "run": item_openfiles},
 }
 
 
