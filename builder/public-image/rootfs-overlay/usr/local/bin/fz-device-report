@@ -1,0 +1,819 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-device-report: read-only device report for owners of other ARM64 computers.
+
+Commands:
+  fz-device-report [--json] [--out FILE]   build a report (text or JSON)
+  fz-device-report --check FILE            check a report's structure
+
+Reads only allow-listed files below /proc, /sys and /etc. It writes only the
+file named by --out, uses no administrator rights, radios, sound, module
+loading or network tools. The only program it may run is the fixed read-only
+query systemctl --failed --no-legend --plain, unless FZ_REPORT_FAILED_UNITS
+points at a file.
+
+Test overrides: FZ_REPORT_PROC, FZ_REPORT_SYS, FZ_REPORT_ETC, FZ_REPORT_DMI,
+FZ_REPORT_DT, FZ_REPORT_OS_RELEASE and FZ_REPORT_FAILED_UNITS.
+
+Privacy: only fields named in this file reach the report. Device vendor,
+product, board and SoC names are copied after cleaning and shortening; log
+lines and disk contents are never read. Before writing, the finished text is
+checked with address and identifier patterns copied from tools/fz_redact.py
+(so the tool works on the stick without the repository) plus a UUID pattern.
+"""
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+
+SCHEMA_VERSION = 1
+MAX_REPORT_BYTES = 64 * 1024
+MAX_NAME = 80
+MAX_SENTENCE = 240
+SUPPORT_NOTE = "This report is not a proof of support."
+DEVICE_STATE = "reported"
+RESULTS = ("works", "not found", "problem", "not checked")
+
+RE_MAC = re.compile(
+    r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b|\b[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\b")
+RE_EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")
+RE_SERIAL = re.compile(
+    r"(?i)\b(?P<key>serial(?:\s*number)?|serialno|s/n|iserialnumber)\s*(?P<sep>[=:])\s*"
+    r"(?P<q>[\"']?)(?P<val>[^\"'\s]+)(?P=q)")
+RE_SERIAL_USB = re.compile(r"(?i)\b(?P<key>iserial)\s+\d+\s+(?P<val>\S+)")
+RE_IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+RE_IPV6 = re.compile(r"\b(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{0,4}\b")
+RE_UUID = re.compile(
+    r"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b")
+PRIVACY_PATTERNS = (RE_MAC, RE_EMAIL, RE_SERIAL, RE_SERIAL_USB, RE_IPV4, RE_IPV6, RE_UUID)
+
+CHECKS = (
+    ("processor", "Processor and core count"),
+    ("memory", "Memory size"),
+    ("start_kind", "Start kind"),
+    ("storage", "Storage controllers"),
+    ("internal_disks", "Internal disks read-only"),
+    ("screen", "Screen and drawing"),
+    ("input", "Keyboard and touchpad"),
+    ("wireless", "Wi-Fi and Bluetooth adapters"),
+    ("sound", "Sound cards"),
+    ("battery", "Battery"),
+    ("thermal", "Temperature sensors and limit"),
+    ("usb", "USB"),
+    ("camera", "Camera"),
+    ("failed_services", "Failed services"),
+    ("kernel_faults", "Kernel faults"),
+)
+CHECK_TITLES = dict(CHECKS)
+ALLOWED_TOP = {"schema_version", "build_version", "device_state", "support_note", "device", "checks"}
+ALLOWED_DEVICE = {"vendor", "product", "board", "soc"}
+ALLOWED_CHECK = {"id", "title", "result", "sentence"}
+SOC_VENDORS = {
+    "qcom", "mediatek", "rockchip", "apple", "amlogic", "samsung", "nvidia",
+    "marvell", "broadcom", "ti", "nxp", "google", "allwinner", "renesas",
+    "intel", "amd",
+}
+SKIP_BLOCK = ("loop", "ram", "zram", "dm-", "md", "sr", "mtdblock", "nbd", "fd")
+
+
+class Paths:
+    def __init__(self):
+        self.proc = os.environ.get("FZ_REPORT_PROC", "/proc")
+        self.sys = os.environ.get("FZ_REPORT_SYS", "/sys")
+        self.etc = os.environ.get("FZ_REPORT_ETC", "/etc")
+        self.dmi = os.environ.get("FZ_REPORT_DMI", os.path.join(self.sys, "class", "dmi", "id"))
+        self.dt = os.environ.get("FZ_REPORT_DT", os.path.join(self.proc, "device-tree"))
+        self.os_release = os.environ.get("FZ_REPORT_OS_RELEASE", os.path.join(self.etc, "os-release"))
+        self.failed_units = os.environ.get("FZ_REPORT_FAILED_UNITS")
+
+
+def read_bytes(path, limit=4096):
+    try:
+        with open(path, "rb") as stream:
+            return stream.read(limit)
+    except OSError:
+        return None
+
+
+def read_text(path, limit=4096):
+    data = read_bytes(path, limit)
+    if data is None:
+        return None
+    return data.decode("utf-8", "replace")
+
+
+def read_small(path):
+    text = read_text(path, 512)
+    return None if text is None else text.strip()
+
+
+def clean(value, limit=MAX_NAME):
+    if not value:
+        return ""
+    text = value.replace("\0", " ").strip()
+    chars = []
+    for ch in text:
+        if 32 <= ord(ch) <= 126:
+            chars.append(ch)
+        elif ch in "\t\r\n":
+            chars.append(" ")
+    return " ".join("".join(chars).split())[:limit].strip()
+
+
+def read_name(path, limit=MAX_NAME):
+    text = read_text(path, 2048)
+    return clean(text, limit) if text is not None else ""
+
+
+def list_entries(path):
+    try:
+        return sorted(os.listdir(path))
+    except OSError:
+        return None
+
+
+def plural(count, word):
+    return "%d %s%s" % (count, word, "" if count == 1 else "s")
+
+
+def bit_set(mask_text, bit):
+    if mask_text is None:
+        return None
+    words = mask_text.split()   # 64-bit words without leading zeros, lowest word last
+    if not words:
+        return False
+    if bit >= 64 * len(words):
+        return False
+    digits, bit = words[-1 - bit // 64], bit % 64
+    try:
+        value = int(digits, 16)
+    except ValueError:
+        return None
+    return bool((value >> bit) & 1)
+
+
+def read_compatible(paths):
+    data = read_bytes(os.path.join(paths.dt, "compatible"), 4096)
+    if data is None:
+        return None
+    return [clean(part.decode("utf-8", "replace"), MAX_NAME)
+            for part in data.split(b"\0") if part.strip()]
+
+
+def read_device(paths):
+    vendor = read_name(os.path.join(paths.dmi, "sys_vendor"))
+    product = read_name(os.path.join(paths.dmi, "product_name"))
+    board = read_name(os.path.join(paths.dmi, "board_name"))
+    model = read_name(os.path.join(paths.dt, "model"))
+    if not product:
+        product = model
+    if not board:
+        board = model
+    soc = ""
+    compat = read_compatible(paths)
+    if compat:
+        for token in compat:
+            if token.split(",", 1)[0].strip().lower() in SOC_VENDORS:
+                soc = token
+                break
+    return {
+        "vendor": vendor or "unknown",
+        "product": product or "unknown",
+        "board": board or "unknown",
+        "soc": soc or "unknown",
+    }
+
+
+def read_build_version(paths):
+    text = read_text(paths.os_release, 4096)
+    if text is None:
+        return "unknown"
+    values = {}
+    for line in text.splitlines():
+        if line.startswith("VERSION_ID=") or line.startswith("BUILD_ID="):
+            key, _, val = line.partition("=")
+            values[key] = clean(val.strip().strip('"'), MAX_NAME)
+    parts = []
+    if values.get("VERSION_ID"):
+        parts.append("version " + values["VERSION_ID"])
+    if values.get("BUILD_ID"):
+        parts.append("build " + values["BUILD_ID"])
+    return " ".join(parts) if parts else "unknown"
+
+
+def check_processor(paths):
+    text = read_text(os.path.join(paths.proc, "cpuinfo"), 256 * 1024)
+    if text is None:
+        return "not checked", "Processor information was not readable."
+    cores = sum(1 for line in text.splitlines()
+                if line.split(":", 1)[0].strip() == "processor")
+    if cores == 0:
+        return "not found", "No processor information was found."
+    arch = clean(platform.machine(), 24) or "unknown"
+    return "not checked", "Processor with %s (%s) was found; its function is not checked." % (
+        plural(cores, "core"), arch)
+
+
+def check_memory(paths):
+    text = read_text(os.path.join(paths.proc, "meminfo"), 128 * 1024)
+    if text is None:
+        return "not checked", "Memory information was not readable."
+    total = None
+    for line in text.splitlines():
+        if line.startswith("MemTotal:"):
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                total = int(parts[1])
+            break
+    if total is None:
+        return "not checked", "Memory size was not found in the memory information."
+    if total <= 0:
+        return "not found", "No usable memory size was found."
+    return "not checked", "Memory of about %d MiB was found; its health is not checked." % (total // 1024)
+
+
+def check_start_kind(paths):
+    dt_compat = os.path.isfile(os.path.join(paths.dt, "compatible"))
+    dt_dir = os.path.isdir(paths.dt)
+    acpi_dir = os.path.isdir(os.path.join(paths.sys, "firmware", "acpi"))
+    firmware_dir = os.path.isdir(os.path.join(paths.sys, "firmware"))
+    if dt_compat and acpi_dir:
+        return "works", "Both a device tree and ACPI tables were found."
+    if dt_compat:
+        return "works", "This machine started with a device tree."
+    if acpi_dir:
+        return "works", "This machine started with ACPI tables."
+    if not firmware_dir:
+        return "not checked", "Start kind information was not readable."
+    return "not found", "Neither a device tree nor ACPI tables were found."
+
+
+def check_storage(paths):
+    pci = os.path.join(paths.sys, "bus", "pci", "devices")
+    entries = list_entries(pci)
+    mmc = list_entries(os.path.join(paths.sys, "class", "mmc_host"))
+    if entries is None and mmc is None:
+        return "not checked", "Storage controller information was not readable."
+    count = 0
+    if entries is not None:
+        for name in entries:
+            cls = read_small(os.path.join(pci, name, "class"))
+            if cls and cls.lower().startswith("0x01"):
+                count += 1
+    if mmc is not None:
+        count += len(mmc)
+    if count == 0:
+        return "not found", "No storage controllers were found."
+    return "not checked", "%s were seen; disk access through them is not checked." % plural(count, "storage controller")
+
+
+def check_internal_disks(paths):
+    base = os.path.join(paths.sys, "block")
+    names = list_entries(base)
+    if names is None:
+        return "not checked", "Internal disk information was not readable."
+    internal = []
+    for name in names:
+        if name.startswith(SKIP_BLOCK):
+            continue
+        if read_small(os.path.join(base, name, "removable")) == "1":
+            continue
+        if re.search(r"[\\/]usb\d+[\\/]", os.path.realpath(os.path.join(base, name))):
+            continue   # an external USB disk is not marked removable
+        internal.append(name)
+    if not internal:
+        return "not found", "No internal disks were found."
+    unknown = 0
+    writable = 0
+    for name in internal:
+        ro = read_small(os.path.join(base, name, "ro"))
+        if ro == "1":
+            continue
+        if ro == "0":
+            writable += 1
+        else:
+            unknown += 1
+    if unknown:
+        return "not checked", "The read-only state of %s could not be read." % plural(unknown, "internal disk")
+    if writable:
+        return "problem", "%s are writable; internal disks must stay read-only." % plural(writable, "internal disk")
+    return "works", "All internal disks report read-only (%s)." % plural(len(internal), "internal disk")
+
+
+def check_screen(paths):
+    base = os.path.join(paths.sys, "class", "drm")
+    names = list_entries(base)
+    if names is None:
+        return "not checked", "Display information was not readable."
+    cards = [name for name in names if re.match(r"^card\d+$", name)]
+    if not cards:
+        return "not found", "No display card was found."
+    drivers = []
+    for card in cards:
+        driver = ""
+        uevent = read_text(os.path.join(base, card, "device", "uevent"), 4096)
+        if uevent:
+            for line in uevent.splitlines():
+                if line.startswith("DRIVER="):
+                    driver = clean(line.split("=", 1)[1], 32)
+                    break
+        if not driver:
+            try:
+                driver = clean(os.path.basename(
+                    os.readlink(os.path.join(base, card, "device", "driver"))), 32)
+            except OSError:
+                driver = ""
+        if driver and re.match(r"^[A-Za-z0-9_.-]+$", driver) and driver not in drivers:
+            drivers.append(driver)
+    how = ", ".join(drivers) if drivers else "an unknown driver"
+    return "not checked", "%s were found, drawn by %s; picture quality is not checked." % (
+        plural(len(cards), "display card"), how)
+
+
+def check_input(paths):
+    base = os.path.join(paths.sys, "class", "input")
+    names = list_entries(base)
+    if names is None:
+        return "not checked", "Input device information was not readable."
+    events = [name for name in names if re.match(r"^event\d+$", name)]
+    if not events:
+        return "not found", "No keyboard or touchpad was found."
+    keyboard = False
+    touchpad = False
+    readable = 0
+    for event in events:
+        caps = os.path.join(base, event, "device", "capabilities")
+        ev_text = read_small(os.path.join(caps, "ev"))
+        if ev_text is None:
+            continue
+        readable += 1
+        ev_key = bit_set(ev_text, 1)
+        ev_abs = bit_set(ev_text, 3)
+        key = bit_set(read_small(os.path.join(caps, "key")), 30)
+        abs_x = bit_set(read_small(os.path.join(caps, "abs")), 0)
+        abs_y = bit_set(read_small(os.path.join(caps, "abs")), 1)
+        direct = bit_set(read_small(os.path.join(base, event, "device", "properties")), 1)
+        if ev_key and key:
+            keyboard = True
+        if ev_abs and abs_x and abs_y and not direct:
+            touchpad = True
+    if readable == 0:
+        return "not checked", "Input devices were listed, but their capabilities were not readable."
+    if keyboard and touchpad:
+        return "not checked", "Keyboard and touchpad were found; their function is not checked."
+    if keyboard:
+        return "not found", "Keyboard was found, but no touchpad was found."
+    if touchpad:
+        return "not found", "Touchpad was found, but no keyboard was found."
+    return "not found", "No keyboard or touchpad was found."
+
+
+def check_wireless(paths):
+    wifi = list_entries(os.path.join(paths.sys, "class", "ieee80211"))
+    bt = list_entries(os.path.join(paths.sys, "class", "bluetooth"))
+    if wifi is None and bt is None:
+        return "not checked", "Wi-Fi and Bluetooth information was not readable."
+    if wifi is None or bt is None:
+        known = "Wi-Fi" if wifi is not None else "Bluetooth"
+        other = "Bluetooth" if wifi is not None else "Wi-Fi"
+        count = len(wifi if wifi is not None else bt)
+        if count:
+            return "not checked", "%s adapter was found, but %s presence was not checked." % (known, other)
+        return "not checked", "%s adapter was not found, and %s presence was not checked." % (known, other)
+    w = len(wifi)
+    b = len(bt)
+    if w and b:
+        return "not checked", "Wi-Fi and Bluetooth adapters were found; their function is not checked."
+    if w:
+        return "not found", "Wi-Fi adapter was found, but no Bluetooth adapter was found."
+    if b:
+        return "not found", "Bluetooth adapter was found, but no Wi-Fi adapter was found."
+    return "not found", "No Wi-Fi or Bluetooth adapter was found."
+
+
+def check_sound(paths):
+    names = list_entries(os.path.join(paths.sys, "class", "sound"))
+    if names is None:
+        return "not checked", "Sound card information was not readable."
+    cards = [name for name in names if re.match(r"^card\d+$", name)]
+    if not cards:
+        return "not found", "No sound card was found."
+    return "not checked", "%s found; sound output is not checked." % plural(len(cards), "sound card")
+
+
+def check_battery(paths):
+    base = os.path.join(paths.sys, "class", "power_supply")
+    names = list_entries(base)
+    if names is None:
+        return "not checked", "Battery information was not readable."
+    count = 0
+    for name in names:
+        kind = read_small(os.path.join(base, name, "type"))
+        if kind and kind.lower() == "battery":
+            count += 1
+    if count == 0:
+        return "not found", "No battery was found."
+    return "not checked", "%s found; charging and run time are not checked." % plural(count, "battery")
+
+
+def check_thermal(paths):
+    thermal_dir = os.path.join(paths.sys, "class", "thermal")
+    hwmon_dir = os.path.join(paths.sys, "class", "hwmon")
+    zones = list_entries(thermal_dir)
+    hwmons = list_entries(hwmon_dir)
+    if zones is None and hwmons is None:
+        return "not checked", "Temperature sensor information was not readable."
+    sensors = 0
+    limits = 0
+    if zones is not None:
+        for zone in zones:
+            if not zone.startswith("thermal_zone"):
+                continue
+            sensors += 1
+            zpath = os.path.join(thermal_dir, zone)
+            for name in (list_entries(zpath) or []):
+                if re.match(r"^trip_point_\d+_temp$", name):
+                    value = read_small(os.path.join(zpath, name))
+                    if value and value.lstrip("-").isdigit():
+                        limits += 1
+    if hwmons is not None:
+        for hw in hwmons:
+            hpath = os.path.join(hwmon_dir, hw)
+            for name in (list_entries(hpath) or []):
+                if re.match(r"^temp\d+_input$", name):
+                    sensors += 1
+                elif re.match(r"^temp\d+_(?:max|crit)$", name):
+                    value = read_small(os.path.join(hpath, name))
+                    if value and value.lstrip("-").isdigit():
+                        limits += 1
+    if sensors == 0:
+        if zones is None or hwmons is None:
+            return "not checked", "No temperature sensor was found in the readable sources."
+        return "not found", "No temperature sensor was found."
+    if limits == 0:
+        return "problem", "%s found, but no temperature limit is known." % plural(sensors, "temperature sensor")
+    return "not checked", "%s found and a limit is known; readings were not checked." % plural(sensors, "temperature sensor")
+
+
+def check_usb(paths):
+    names = list_entries(os.path.join(paths.sys, "bus", "usb", "devices"))
+    if names is None:
+        return "not checked", "USB information was not readable."
+    devices = [name for name in names if ":" not in name]
+    if not devices:
+        return "not found", "No USB device or controller was found."
+    return "not checked", "USB devices or hubs seen (%d); whether the ports function is not checked." % len(devices)
+
+
+def check_camera(paths):
+    names = list_entries(os.path.join(paths.sys, "class", "video4linux"))
+    if names is None:
+        return "not checked", "Camera information was not readable."
+    if not names:
+        return "not found", "No camera was found."
+    return "not checked", "Video devices found (possible cameras): %d; picture was not checked." % len(names)
+
+
+def read_failed_units(paths):
+    if paths.failed_units:
+        text = read_text(paths.failed_units, 256 * 1024)
+        if text is None:
+            return None
+        return [line for line in text.splitlines() if line.strip()]
+    try:
+        proc = subprocess.run(
+            ["systemctl", "--failed", "--no-legend", "--plain"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return [line for line in proc.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
+
+
+def check_failed_services(paths):
+    lines = read_failed_units(paths)
+    if lines is None:
+        return "not checked", "The failed service count could not be read."
+    if not lines:
+        return "works", "No failed services were reported."
+    return "problem", "Failed services reported: %d." % len(lines)
+
+
+def check_kernel_faults(paths):
+    text = read_small(os.path.join(paths.proc, "sys", "kernel", "tainted"))
+    if text is None:
+        return "not checked", "Kernel fault information was not readable."
+    try:
+        mask = int(text)
+    except ValueError:
+        return "not checked", "Kernel fault information was not readable."
+    if mask < 0:
+        return "not checked", "Kernel fault information was not readable."
+    if mask == 0:
+        return "works", "No kernel fault flags are set (taint mask 0)."
+    return "problem", "Kernel fault flags set: %d (taint mask %d)." % (bin(mask).count("1"), mask)
+
+
+CHECK_FUNCS = {
+    "processor": check_processor,
+    "memory": check_memory,
+    "start_kind": check_start_kind,
+    "storage": check_storage,
+    "internal_disks": check_internal_disks,
+    "screen": check_screen,
+    "input": check_input,
+    "wireless": check_wireless,
+    "sound": check_sound,
+    "battery": check_battery,
+    "thermal": check_thermal,
+    "usb": check_usb,
+    "camera": check_camera,
+    "failed_services": check_failed_services,
+    "kernel_faults": check_kernel_faults,
+}
+
+
+def build_report(paths):
+    checks = []
+    for ident, title in CHECKS:
+        result, sentence = CHECK_FUNCS[ident](paths)
+        checks.append({
+            "id": ident,
+            "title": title,
+            "result": result,
+            "sentence": clean(sentence, MAX_SENTENCE),
+        })
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "build_version": read_build_version(paths),
+        "device_state": DEVICE_STATE,
+        "support_note": SUPPORT_NOTE,
+        "device": read_device(paths),
+        "checks": checks,
+    }
+
+
+def render_text(report):
+    lines = [
+        "FroodzOS device report",
+        "schema version: %d" % report["schema_version"],
+        "build version: %s" % report["build_version"],
+        "device state: %s" % report["device_state"],
+        "support note: %s" % report["support_note"],
+        "device vendor: %s" % report["device"]["vendor"],
+        "device product: %s" % report["device"]["product"],
+        "device board: %s" % report["device"]["board"],
+        "device soc: %s" % report["device"]["soc"],
+    ]
+    for check in report["checks"]:
+        lines.append("[%s] %s: %s" % (check["result"], check["title"], check["sentence"]))
+    return "\n".join(lines) + "\n"
+
+
+def output_problem(text):
+    for ch in text:
+        if ch != "\n" and not (32 <= ord(ch) <= 126):
+            return "report contains unsupported characters"
+    for pattern in PRIVACY_PATTERNS:
+        if pattern.search(text):
+            return "report refused by privacy check"
+    return None
+
+
+def write_report(path, text):
+    try:
+        with open(path, "x", encoding="ascii", newline="\n") as stream:   # never overwrites
+            stream.write(text)
+    except OSError:
+        return False
+    return True
+
+
+def printable(text, max_len):
+    if not isinstance(text, str) or not text or len(text) > max_len:
+        return False
+    for ch in text:
+        if not (32 <= ord(ch) <= 126):
+            return False
+    return True
+
+
+def raw_problem(raw):
+    if len(raw) > MAX_REPORT_BYTES:
+        return "report is too large"
+    for byte in raw:
+        if byte == 10:
+            continue
+        if byte < 32 or byte > 126:
+            return "report contains a control or non-ASCII character"
+    return None
+
+
+def no_duplicates(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key")
+        result[key] = value
+    return result
+
+
+def reject_constant(value):
+    raise ValueError("invalid constant")
+
+
+def validate_report(data):
+    problems = []
+    if not isinstance(data, dict):
+        return ["report is not a JSON object"]
+    if set(data) != ALLOWED_TOP:
+        unknown = sorted(set(data) - ALLOWED_TOP)
+        missing = sorted(ALLOWED_TOP - set(data))
+        if unknown:
+            problems.append("unknown top-level key: %s" % ", ".join(unknown))
+        if missing:
+            problems.append("missing top-level key: %s" % ", ".join(missing))
+        return problems
+    if type(data["schema_version"]) is not int or data["schema_version"] != SCHEMA_VERSION:
+        problems.append("schema_version must be %d" % SCHEMA_VERSION)
+    if not printable(data["build_version"], 120):
+        problems.append("build_version must be short printable ASCII")
+    if data["device_state"] != DEVICE_STATE:
+        problems.append("device_state must be reported")
+    if data["support_note"] != SUPPORT_NOTE:
+        problems.append("support_note is not the expected text")
+    device = data["device"]
+    if not isinstance(device, dict) or set(device) != ALLOWED_DEVICE:
+        problems.append("device must have exactly vendor, product, board and soc")
+    else:
+        for key in sorted(ALLOWED_DEVICE):
+            if not printable(device[key], MAX_NAME):
+                problems.append("device %s must be short printable ASCII" % key)
+    checks = data["checks"]
+    if not isinstance(checks, list) or not checks:
+        problems.append("checks must be a non-empty list")
+    else:
+        if len(checks) > 64:
+            problems.append("too many checks")
+        seen = []
+        for index, check in enumerate(checks, 1):
+            if not isinstance(check, dict) or set(check) != ALLOWED_CHECK:
+                problems.append("check %d must have exactly id, title, result and sentence" % index)
+                continue
+            ident = check["id"]
+            if not isinstance(ident, str) or not re.match(r"^[a-z][a-z0-9_]*$", ident):
+                problems.append("check %d id is not valid" % index)
+            elif ident in seen:
+                problems.append("check id is repeated: %s" % ident)
+            else:
+                seen.append(ident)
+            if not printable(check["title"], MAX_NAME):
+                problems.append("check %d title must be short printable ASCII" % index)
+            elif ident in CHECK_TITLES and check["title"] != CHECK_TITLES[ident]:
+                problems.append("check %s title does not match schema" % ident)
+            if check["result"] not in RESULTS:
+                problems.append("check %d result is not valid" % index)
+            if not printable(check["sentence"], MAX_SENTENCE + 60):
+                problems.append("check %d sentence must be short printable ASCII" % index)
+        if set(seen) != set(CHECK_TITLES):
+            problems.append("checks do not match schema version %d" % SCHEMA_VERSION)
+    return problems
+
+
+TEXT_HEADER = "FroodzOS device report"
+TEXT_PREFIXES = (
+    ("schema version: ", "schema"),
+    ("build version: ", "build"),
+    ("device state: ", "state"),
+    ("support note: ", "note"),
+    ("device vendor: ", "vendor"),
+    ("device product: ", "product"),
+    ("device board: ", "board"),
+    ("device soc: ", "soc"),
+)
+CHECK_LINE_RE = re.compile(r"^\[(works|not found|problem|not checked)\] ([^:]+): (.+)$")
+
+
+def validate_text(text):
+    lines = text.splitlines()
+    if not lines or lines[0] != TEXT_HEADER:
+        return ["text report header is missing"]
+    problems = []
+    fields = {}
+    check_lines = []
+    for line in lines[1:]:
+        matched = False
+        for prefix, key in TEXT_PREFIXES:
+            if line.startswith(prefix):
+                if key in fields:
+                    problems.append("repeated field: %s" % key)
+                fields[key] = line[len(prefix):]
+                matched = True
+                break
+        if matched:
+            continue
+        match = CHECK_LINE_RE.match(line)
+        if match:
+            check_lines.append(match.groups())
+        else:
+            problems.append("unknown or malformed line in text report")
+    if fields.get("schema") != str(SCHEMA_VERSION):
+        problems.append("schema version is not %d" % SCHEMA_VERSION)
+    if not printable(fields.get("build"), 120):
+        problems.append("build version is not valid")
+    if fields.get("state") != DEVICE_STATE:
+        problems.append("device state is not reported")
+    if fields.get("note") != SUPPORT_NOTE:
+        problems.append("support note is not the expected text")
+    for key in ("vendor", "product", "board", "soc"):
+        if not printable(fields.get(key), MAX_NAME):
+            problems.append("device %s is not valid" % key)
+    seen = []
+    for result, title, sentence in check_lines:
+        if result not in RESULTS:
+            problems.append("check result is not valid")
+        if title in seen:
+            problems.append("check title is repeated: %s" % title)
+        seen.append(title)
+        if title not in CHECK_TITLES.values():
+            problems.append("unknown check title: %s" % title)
+        if not printable(sentence, MAX_SENTENCE + 60):
+            problems.append("check sentence is not valid")
+    if set(seen) != set(CHECK_TITLES.values()):
+        problems.append("checks do not match schema version %d" % SCHEMA_VERSION)
+    return problems
+
+
+def cmd_check(path):
+    try:
+        with open(path, "rb") as stream:
+            raw = stream.read(MAX_REPORT_BYTES + 1)
+    except OSError:
+        print("fz-device-report: error: report file could not be read", file=sys.stderr)
+        return 1
+    problem = raw_problem(raw)
+    if problem:
+        print("fz-device-report: error: %s" % problem, file=sys.stderr)
+        return 1
+    text = raw.decode("ascii")
+    if text.lstrip(" \n").startswith("{"):
+        try:
+            data = json.loads(text, object_pairs_hook=no_duplicates, parse_constant=reject_constant)
+        except (ValueError, RecursionError):
+            print("fz-device-report: error: report is not valid JSON", file=sys.stderr)
+            return 1
+        problems = validate_report(data)
+    else:
+        problems = validate_text(text)
+    if problems:
+        for item in problems:
+            print("fz-device-report: error: %s" % item, file=sys.stderr)
+        return 1
+    print("ok")
+    return 0
+
+
+def main(argv):
+    if argv and argv[0] == "--check":
+        if len(argv) != 2:
+            print("usage: fz-device-report --check FILE", file=sys.stderr)
+            return 2
+        return cmd_check(argv[1])
+    as_json = False
+    out = None
+    index = 0
+    while index < len(argv):
+        arg = argv[index]
+        if arg == "--json" and not as_json:
+            as_json = True
+            index += 1
+        elif arg == "--out" and out is None and index + 1 < len(argv):
+            out = argv[index + 1]
+            index += 2
+        else:
+            print("usage: fz-device-report [--json] [--out FILE] | --check FILE", file=sys.stderr)
+            return 2
+    report = build_report(Paths())
+    if as_json:
+        text = json.dumps(report, sort_keys=True, indent=2, ensure_ascii=True) + "\n"
+    else:
+        text = render_text(report)
+    problem = output_problem(text)
+    if problem:
+        print("fz-device-report: error: %s" % problem, file=sys.stderr)
+        return 1
+    if out is not None:
+        if not write_report(out, text):
+            print("fz-device-report: error: report file could not be written (an existing file is never overwritten)", file=sys.stderr)
+            return 1
+        return 0
+    sys.stdout.write(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
