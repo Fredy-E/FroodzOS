@@ -454,7 +454,24 @@ def fan_compare_detail(a, b, failure=""):
     return core[:199]
 
 
+def service(action):
+    rc, out = fz_diag.run(["systemctl", action, "fz-fan-helper.service"], timeout=60)
+    return rc, (out or "").strip()
+
+
 def run_fan_compare(args, results, staging, data):
+    """The comparison needs the fan for itself: pause the automatic control and start it again whatever happens."""
+    paused = service("is-active")[1] == "active"
+    if paused:
+        service("stop")
+    try:
+        compare_phases(args, results, staging, data)
+    finally:
+        if paused and service("start")[0] != 0:
+            print("!!! FAN COMPARE: the automatic fan control did not start again", file=sys.stderr, flush=True)
+
+
+def compare_phases(args, results, staging, data):
     pending = None
     failure = None
     phase_a = empty_phase("not run")

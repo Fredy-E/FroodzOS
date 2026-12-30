@@ -1,21 +1,26 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Experimental fan helper: OFF by default. It is not enabled in the image;
-# it runs only with fz_fan=1 on the kernel command line (when enabled) or by
-# hand. It never replaces fz-thermal-guard.
+# Fan control for the Lenovo 83N3, on by default since 0.5: under load the
+# firmware left the fan at 0 RPM (docs/FAN.md). Other computers are skipped by
+# ExecCondition. fz_fan=0 on the kernel command line turns it off. It never
+# replaces fz-thermal-guard.
 [Unit]
-Description=FroodzOS: small experimental fan control helper (83N3, off by default)
+Description=FroodzOS: fan control for the Lenovo 83N3
 Documentation=file:/usr/local/sbin/fz-fan-helper
-ConditionKernelCommandLine=fz_fan=1
+ConditionKernelCommandLine=!fz_fan=0
 After=fz-thermal-guard.service
 Requires=fz-thermal-guard.service
+StartLimitIntervalSec=600
+StartLimitBurst=5
 
 [Service]
 Type=notify
 NotifyAccess=main
 WatchdogSec=15
+ExecCondition=/usr/local/sbin/fz-fan supported
 ExecStart=/usr/local/sbin/fz-fan-helper
 ExecStopPost=/usr/local/sbin/fz-fan release
-Restart=no
+Restart=on-failure
+RestartSec=30
 TimeoutStartSec=30
 TimeoutStopSec=20
 RuntimeDirectory=froodzos

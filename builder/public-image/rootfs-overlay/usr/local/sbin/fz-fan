@@ -39,6 +39,9 @@ RPM_REQUEST = b"\x22\x01"
 GIVE_BACK = b"\x30\x01\x04\x00\x00\x00\x00"
 
 
+HELPER_UNIT = "fz-fan-helper.service"
+
+
 class Refusal(RuntimeError):
     pass
 
@@ -263,6 +266,38 @@ def check_thermal_guard(systemctl=None, runner=subprocess.run):
         state or result.returncode)
 
 
+class HelperPause:
+    """Stop the automatic fan control (fz-fan-helper.service) while something else sets the fan; start it again after."""
+
+    def __init__(self, restart=True, systemctl=None, runner=subprocess.run):
+        self.command = systemctl or shutil.which("systemctl") or "/usr/bin/systemctl"
+        self.runner = runner
+        self.restart = restart
+        self.paused = False
+
+    def _call(self, action):
+        try:
+            return self.runner([self.command, action, HELPER_UNIT], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as exc:
+            print("fz-fan: systemctl %s %s: %s" % (action, HELPER_UNIT, exc), file=sys.stderr)
+            return None
+
+    def __enter__(self):
+        state = self._call("is-active")
+        if state is not None and (state.stdout or "").strip() == "active":
+            self.paused = True
+            self._call("stop")
+        return self
+
+    def __exit__(self, *_):
+        if self.paused and self.restart:
+            result = self._call("start")
+            if result is None or result.returncode != 0:
+                print("!!! fz-fan: ALARM: the automatic fan control did not start again; run "
+                      "'systemctl start %s'" % HELPER_UNIT, file=sys.stderr, flush=True)
+        return False
+
+
 class FanTool:
     def __init__(self, sys_root="/sys",
                  dt_root="/sys/firmware/devicetree/base",
@@ -366,6 +401,17 @@ class FanTool:
             print("Hottest: %s (%s) %.1f C"
                   % (hottest.zone_type, hottest.name,
                      hottest.temp_mc / 1000.0), file=self.out)
+        return 0
+
+    def supported(self):
+        """0 on the one supported laptop, 1 elsewhere; reads names only, never the controller."""
+        try:
+            identity_check(self.sys_root, self.dt_root)
+            find_ec_bus(self.sys_root)
+        except (Refusal, OSError, RuntimeError, ValueError) as exc:
+            print("fz-fan: not supported here: %s" % exc, file=self.out)
+            return 1
+        print("fz-fan: supported (%s)" % DMI_PRODUCT, file=self.out)
         return 0
 
     def release(self):
@@ -651,6 +697,8 @@ def build_parser():
     test.add_argument("--result", default=DEFAULT_RESULT,
                       help="JSON result path (default: %(default)s)")
     subparsers.add_parser(
+        "supported", help="exit 0 on the supported laptop, 1 elsewhere; changes nothing")
+    subparsers.add_parser(
         "release", help="send only the 0x30 give-back command (root)")
     return parser
 
@@ -659,14 +707,21 @@ def main(argv=None):
     arguments = build_parser().parse_args(argv)
     if arguments.command == "status":
         return FanTool().status(as_json=arguments.json)
+    if arguments.command == "supported":
+        return FanTool().supported()
     if arguments.command == "release":
-        return FanTool().release()
+        with HelperPause(restart=False) as pause:
+            code = FanTool().release()
+        if pause.paused:
+            print("fz-fan: the automatic fan control is off until 'systemctl start %s' or the next start" % HELPER_UNIT)
+        return code
     if not arguments.yes:
         print("FAIL: refused: test requires --yes (see docs/FAN.md)",
               file=sys.stderr)
         return 2
-    return FanTool(result_path=arguments.result).test(
-        arguments.pwm, arguments.seconds)
+    with HelperPause():
+        return FanTool(result_path=arguments.result).test(
+            arguments.pwm, arguments.seconds)
 
 
 if __name__ == "__main__":

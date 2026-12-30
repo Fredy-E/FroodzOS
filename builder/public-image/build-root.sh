@@ -194,6 +194,8 @@ sudo ln -sf ../fz-app-restore.service "$BASE/merged/etc/systemd/system/multi-use
 sudo ln -sf ../fz-bootmnt-ro.service "$BASE/merged/etc/systemd/system/multi-user.target.wants/fz-bootmnt-ro.service"
 # thermal guard: cap the CPU before the kernel's 115 C trip; enabled at boot and restarted on failure
 sudo ln -sf ../fz-thermal-guard.service "$BASE/merged/etc/systemd/system/multi-user.target.wants/fz-thermal-guard.service"
+# fan control for the 83N3: the firmware left the fan at 0 RPM under load; the unit skips every other computer
+sudo ln -sf ../fz-fan-helper.service "$BASE/merged/etc/systemd/system/multi-user.target.wants/fz-fan-helper.service"
 # one-boot test (fz-04-all): the resume unit only does anything when the first half left its state file on the persistent partition
 sudo ln -sf ../fz-04-all-resume.service "$BASE/merged/etc/systemd/system/multi-user.target.wants/fz-04-all-resume.service"
 # automatic start from Windows (fz-04-autorun): does nothing without fz_test_autorun=1 on the kernel line and a request file on the stick

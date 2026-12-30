@@ -65,11 +65,11 @@ class ConfigError(ValueError):
 
 @dataclass
 class Config:
-    stage1_temp_c: float = 90.0
+    stage1_temp_c: float = 83.0
     stage1_samples: int = 2
-    release_temp_c: float = 82.0
+    release_temp_c: float = 76.0
     release_seconds: int = 20
-    fast_step_temp_c: float = 93.0
+    fast_step_temp_c: float = 88.0
     fast_step_levels: int = 4
     stage2_temp_c: float = 105.0
     stage2_samples: int = 3

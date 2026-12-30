@@ -376,14 +376,16 @@ class Wiring(unittest.TestCase):
         text = UNIT.read_text(encoding="utf-8")
         self.assertNotIn("\r", text)
         for line in (
-                "ConditionKernelCommandLine=fz_fan=1",
+                "ConditionKernelCommandLine=!fz_fan=0",
+                "ExecCondition=/usr/local/sbin/fz-fan supported",
                 "After=fz-thermal-guard.service",
                 "Requires=fz-thermal-guard.service",
                 "Type=notify",
                 "WatchdogSec=15",
                 "ExecStart=/usr/local/sbin/fz-fan-helper",
                 "ExecStopPost=/usr/local/sbin/fz-fan release",
-                "Restart=no",
+                "Restart=on-failure",
+                "StartLimitBurst=5",
                 "RuntimeDirectory=froodzos"):
             self.assertIn(line, text)
         self.assertNotIn("ExecStopPost=/usr/local/sbin/fz-thermal-guard", text)
@@ -414,7 +416,7 @@ class Wiring(unittest.TestCase):
             {"__future__", "argparse", "importlib", "json", "os", "signal",
              "socket", "sys", "threading", "time"})
 
-    def test_build_installs_helper_and_unit_but_does_not_enable_it(self):
+    def test_build_installs_helper_and_unit_and_enables_it(self):
         build = BUILD.read_text(encoding="utf-8")
         install = next(line for line in build.splitlines()
                        if line.startswith("for f in "))
@@ -423,15 +425,15 @@ class Wiring(unittest.TestCase):
         self.assertIn(" usr/local/sbin/fz-fan-helper ", install)
         self.assertIn(" etc/systemd/system/fz-fan-helper.service ", install)
         self.assertIn("usr/local/sbin/fz-fan-helper|", modes)
-        self.assertNotIn("fz-fan-helper.service", "".join(
+        self.assertIn("multi-user.target.wants/fz-fan-helper.service", "".join(
             line for line in build.splitlines()
             if "ln -sf" in line and "fz-fan-helper.service" in line))
 
     def test_docs_describe_curve_helper_and_honest_laptop_status(self):
         text = DOC.read_text(encoding="utf-8")
-        for needle in ("fz-fan-helper", "fz_fan=1", "WatchdogSec",
+        for needle in ("fz-fan-helper", "fz_fan=0", "WatchdogSec",
                        "ExecStopPost", "--status", "--dry-run", "54",
-                       "Not yet run on the laptop"):
+                       "Not yet proven on the laptop", "0 RPM all the time"):
             self.assertIn(needle, text)
 
 

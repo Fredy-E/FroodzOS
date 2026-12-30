@@ -149,6 +149,7 @@ class FanCompareFixture:
         self.clock.on_sleep = self.on_sleep
         self.load_launches = []
         self.release_calls = []
+        self.service_calls = []
         self.release_rc = 0
         self.release_output = "ok"
         self.helper = None
@@ -235,6 +236,8 @@ class FanCompareFixture:
         elapsed = self.clock.now - self.hw.phase_start
         return 2000 + int(round(elapsed * 10.0))
 
+    service_active = False
+
     def fake_run(self, argv, timeout=30):
         argv = list(argv)
         if "release" in argv:
@@ -245,6 +248,9 @@ class FanCompareFixture:
             if rpm is None:
                 return 0, "not json"
             return 0, json.dumps({"ok": True, "rpm": rpm})
+        if argv[:1] == ["systemctl"] and argv[2:] == ["fz-fan-helper.service"]:
+            self.service_calls.append((argv[1], len(self.release_calls)))
+            return (0, "active\n") if self.service_active else (3, "inactive\n")
         raise AssertionError("unexpected command: %r" % (argv,))
 
     def compare_args(self):
@@ -353,6 +359,18 @@ class Compare(unittest.TestCase):
         self.assertEqual(len(fx.load_launches), 1)
         self.assertEqual(fx.fan_compare_row(results)[0]["status"], "fail")
         self.assertEqual(len(fx.release_calls), 1)
+
+    def test_automatic_control_is_paused_and_started_again_even_after_a_failure(self):
+        for dies in (False, True):
+            with FanCompareFixture() as fx:
+                fx.service_active = True
+                fx.helper_dies = dies
+                fx.run_compare()
+            # started again only after the fan was given back
+            self.assertEqual([("is-active", 0), ("stop", 0), ("start", 1)], fx.service_calls)
+        with FanCompareFixture() as fx:
+            fx.run_compare()
+        self.assertEqual([("is-active", 0)], fx.service_calls)
 
     def test_helper_dies_early_phase_b_stops_fails_and_releases(self):
         with FanCompareFixture() as fx:
@@ -564,7 +582,7 @@ class Plumbing(unittest.TestCase):
     def test_docs_sections_exist(self):
         fan = (ROOT / "docs/FAN.md").read_text(encoding="utf-8")
         self.assertIn("## Comparison under load", fan)
-        self.assertIn("not yet run on the laptop", fan.lower())
+        self.assertIn("0 RPM all the time", fan)
         diag = (ROOT / "docs/DIAGNOSTICS-0.5.md").read_text(encoding="utf-8")
         self.assertIn("fan-compare", diag)
 
