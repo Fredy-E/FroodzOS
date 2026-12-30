@@ -490,7 +490,7 @@ class RuntimeTests(unittest.TestCase):
         real_geteuid = getattr(os, "geteuid", None)
         old = (M.desktop_env, M.shutil.which, M.RealBackend,
                getattr(M, "reexec_as_user", None))
-        def fake_backend(tools, env, workspace, token):
+        def fake_backend(tools, env, workspace, token, _shot_seconds):
             captured["workspace"] = workspace
             return FakeBackend(workspace, [before, after])
         M.desktop_env = lambda base=None: {"DISPLAY": ":0"}
