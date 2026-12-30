@@ -34,6 +34,8 @@ import zipfile
 import zlib
 from collections import namedtuple
 
+LOOK_SECONDS = 8.0         # how long a window may take to show the file
+LOOK_AGAIN_SECONDS = 2.0
 FZ_SCREEN = "/usr/local/sbin/fz-screen"
 Image = namedtuple("Image", "width height rgb")
 
@@ -1143,13 +1145,18 @@ def run_one(item, workspace, opts, backend, deadline):
         if backend.now() >= deadline:
             backend.close_and_cleanup(item["name"], target_pid, item["path"], before_pids)
             return record("not run", "time limit", window_found=True)
-        try:
-            after_png = backend.screenshot(after_path)
-            after_img = decode_png(after_png)
-        except (ScreenshotError, ValueError) as exc:
-            backend.close_and_cleanup(item["name"], target_pid, item["path"], before_pids)
-            return record("fail", "screenshot failed: %s" % exc, window_found=True)
-        ok, detail = judge_picture(item["expect"], before_img, after_img)
+        look_until = min(deadline, backend.now() + max(LOOK_SECONDS, opts.get("wait", 0)))
+        while True:   # a window may need a moment before it shows the file; one that stays blank fails
+            try:
+                after_png = backend.screenshot(after_path)
+                after_img = decode_png(after_png)
+            except (ScreenshotError, ValueError) as exc:
+                backend.close_and_cleanup(item["name"], target_pid, item["path"], before_pids)
+                return record("fail", "screenshot failed: %s" % exc, window_found=True)
+            ok, detail = judge_picture(item["expect"], before_img, after_img)
+            if ok or backend.now() + LOOK_AGAIN_SECONDS >= look_until:
+                break
+            backend.sleep(LOOK_AGAIN_SECONDS)
         if opts.get("keep_pictures"):
             save_picture(opts["keep_pictures"], item["id"] + "-before.png", before_png)
             save_picture(opts["keep_pictures"], item["id"] + "-after.png", after_png)

@@ -399,6 +399,16 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual([p.name for p in Path(workspace).glob("before-*.png")], [])
         self.assertEqual([p.name for p in Path(workspace).glob("after-*.png")], [])
 
+    def test_window_that_shows_the_file_a_little_later_passes(self):
+        workspace, samples = self.make_workspace()
+        item = [s for s in samples if s["id"] == "txt"][0]
+        blank = solid(160, 120, (250, 250, 250))
+        before, content = self.pictures()[0], self.pictures()[-1]
+        backend = FakeBackend(workspace, [before, self.pictures(after=blank)[-1], content])
+        payload, code = M.run_suite([item], workspace, {"seconds": 30, "keep_pictures": None}, backend)
+        self.assertEqual((code, payload["result"]), (0, "PASS"))
+        self.assertEqual(backend.picture_index, 3)
+
     def test_blank_window_fails_and_window_is_closed(self):
         workspace, samples = self.make_workspace()
         item = [s for s in samples if s["id"] == "txt"][0]
