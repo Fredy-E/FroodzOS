@@ -112,7 +112,7 @@ class StaticContract(unittest.TestCase):
 
     def test_document_states_boundaries(self):
         text = DOC.read_text(encoding="utf-8")
-        for part in ("FZ_EPOCH", "FZ_EXPECT_PACKAGES", "mirror", "No two-build comparison has been made yet", "Tool versions"):
+        for part in ("FZ_EPOCH", "FZ_EXPECT_PACKAGES", "mirror", "has not\n  been tried", "Tool versions"):
             self.assertIn(part, text)
 
 
