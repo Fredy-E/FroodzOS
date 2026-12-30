@@ -1,6 +1,7 @@
 # Contents list, build record and rebuild comparison (0.9 tools)
 
-These tools are not wired into the build yet. Run them on a finished candidate.
+`build-candidate.sh` runs the first two in its stage `contents` and puts `contents.spdx.json` and `build-record.json` beside
+the record of the candidate. The third one is run by hand. They can also be run on an older candidate as shown here.
 They use only the Python 3 standard library and none of them signs anything.
 
 ## 1. Contents list (SBOM)

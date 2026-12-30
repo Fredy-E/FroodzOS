@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = ROOT / "builder" / "public-image"
 RECIPE = PUBLIC / "build-candidate.sh"
 BASH = shutil.which("bash")
-STAGES = ["check", "root", "uki", "menu", "image", "qemu", "compare"]
+STAGES = ["check", "root", "uki", "menu", "image", "contents", "qemu", "compare"]
 
 
 class CandidateRecipe(unittest.TestCase):
@@ -32,7 +32,7 @@ class CandidateRecipe(unittest.TestCase):
     def test_stage_list_matches_the_dispatcher(self):
         for stage in STAGES:
             self.assertIn("stage_%s()" % stage, self.text)
-        self.assertIn("check|root|uki|menu|image|qemu|compare)", self.text)
+        self.assertIn("check|root|uki|menu|image|contents|qemu|compare)", self.text)
 
     def test_root_uses_add_only_and_the_pin_file(self):
         self.assertIn("FZ_ADD_ONLY=1", self.text)

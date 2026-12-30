@@ -8,7 +8,7 @@
 # against SHA256SUMS first, so what is built is what is committed.
 #
 #   CAND_COMMIT=<40 hex commit> CAND_NAME=<short build name> CAND_BUILD_ID=<build id> \
-#       build-candidate.sh check root uki menu image qemu compare        (or: all)
+#       build-candidate.sh check root uki menu image contents qemu compare        (or: all)
 #
 # Inputs (pinned below; the build stops when one differs):
 #   * root: the released-0.3 test root r46 (squashfs) plus the committed rootfs-overlay plus the extra packages of pkgs-0.4-extra.txt
@@ -55,11 +55,11 @@ need_env CAND_COMMIT; need_env CAND_NAME; need_env CAND_BUILD_ID
 case "$CAND_COMMIT" in *[!0-9a-f]*|"") die "CAND_COMMIT must be 40 lowercase hex digits" ;; esac
 [ "${#CAND_COMMIT}" = 40 ] || die "CAND_COMMIT must be 40 lowercase hex digits"
 case "$CAND_NAME" in *[!A-Za-z0-9._-]*|"") die "CAND_NAME may use letters, digits, dot, dash, underscore" ;; esac
-[ "$#" -gt 0 ] || die "usage: build-candidate.sh check|root|uki|menu|image|qemu|compare ... | all"
+[ "$#" -gt 0 ] || die "usage: build-candidate.sh check|root|uki|menu|image|contents|qemu|compare ... | all"
 stages=("$@")
-[ "${stages[0]}" = all ] && stages=(check root uki menu image qemu compare)
+[ "${stages[0]}" = all ] && stages=(check root uki menu image contents qemu compare)
 for s in "${stages[@]}"; do
-  case "$s" in check|root|uki|menu|image|qemu|compare) ;; *) die "unknown stage: $s" ;; esac
+  case "$s" in check|root|uki|menu|image|contents|qemu|compare) ;; *) die "unknown stage: $s" ;; esac
 done
 NAME=$CAND_NAME
 W=$T/cand-$NAME
@@ -239,6 +239,22 @@ stage_image() {
   tail -n 4 "$W/mkimg.out"
   rec "image $IMG sha256 $(cat "$IMG.sha256") size $(stat -c %s "$IMG")"
   echo "IMAGE_OK"
+}
+
+stage_contents() {  # contents list and build record of the finished image (docs/releases/CONTENTS-AND-REBUILD.md); both are unsigned
+  [ -f "$SFS" ] && [ -f "$IMG" ] || die "root or image missing"
+  [ -e "$W/contents.spdx.json" ] || [ -e "$W/build-record.json" ] && die "contents list or build record exists in $W"
+  db=$(mktemp -d /var/tmp/fz-contents.XXXXXX) || die "no temporary folder"
+  unsquashfs -q -n -d "$db/root" "$SFS" var/lib/pacman/local > "$W/contents.out" 2>&1 \
+    && python3 -B "$SRC/tools/make-sbom.py" "$db/root" --overlay "$PI/rootfs-overlay" --file "main=$UKI1" --file "tp=$UKI2" --file "next=$UKI3" \
+         --created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --out "$W/contents.spdx.json" >> "$W/contents.out" 2>&1
+  rc=$?
+  chmod -R u+rwX "$db"; rm -rf "$db"
+  [ "$rc" = 0 ] || { tail -n 5 "$W/contents.out"; die "contents list failed"; }
+  python3 -B "$SRC/tools/make-build-record.py" --record "$REC" --package-file "$B/$NAME-installed.txt" --out "$W/build-record.json" >> "$W/contents.out" 2>&1 \
+    || { tail -n 5 "$W/contents.out"; die "build record failed"; }
+  rec "contents list contents.spdx.json sha256 $(sha "$W/contents.spdx.json"); build record build-record.json sha256 $(sha "$W/build-record.json")"
+  echo "CONTENTS_OK"
 }
 
 stage_qemu() {

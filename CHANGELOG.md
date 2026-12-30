@@ -9,6 +9,7 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- 0.9: every candidate build writes a contents list and a build record beside its record (`build-candidate.sh`, stage `contents`).
 - 0.8: `tools/endurance-report.py` counts clean starts of one image and load runs from stored laptop logs (`docs/releases/ENDURANCE-0.8.md`).
 - 0.9: `fz-private`, an encrypted folder for private files on the stick, opened from the desktop (`docs/PRIVATE-FILES-0.9.md`). Not proven on the laptop.
 - 0.7: `fz-install`, first part (`docs/INSTALLER-0.7.md`): installs FroodzOS on another external USB disk with two system copies. Internal disks
