@@ -65,4 +65,5 @@ visible on the target laptop.
 
 ## Status
 
-Unit tests use a fake command runner only. This feature is not proven on the laptop yet.
+Unit tests use a fake command runner. `builder/public-image/qemu-private.py` runs the real encryption in the emulator (2026-12-30: 14 of 14
+checks passed). This feature is not proven on the laptop yet.
