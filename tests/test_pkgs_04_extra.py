@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = ROOT / "builder" / "public-image"
 LIST = PUBLIC / "pkgs-0.4-extra.txt"
 BUILD = PUBLIC / "build-root.sh"
-EXPECTED = ["bluez", "bluez-utils", "usbutils"]
+EXPECTED = ["bluez", "bluez-utils", "pdfarranger", "usbutils", "xournalpp"]
 NAME = re.compile(r"^[a-z0-9][a-z0-9@._+-]*$")
 
 
@@ -20,7 +20,7 @@ def parse(text):
 
 
 class ExtraPackages(unittest.TestCase):
-    def test_file_lists_the_bluetooth_packages_with_a_reason_each(self):
+    def test_file_lists_the_packages_with_a_reason_each(self):
         text = LIST.read_text(encoding="utf-8")
         packages, reasons = [], []
         for number, line in enumerate(text.splitlines(), 1):

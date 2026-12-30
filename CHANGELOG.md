@@ -9,6 +9,8 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- 0.5: PDF Arranger and Xournal++ in the image; Okular stays the program that opens PDFs.
+- 0.8: `fz-05-load --fan-compare` runs the same load with the firmware's and with our fan control (not yet run on the laptop).
 - 0.9: optional repeatable build (`FZ_EPOCH`): fixed dates, IDs and file order; the USB image step gave the same bytes twice with small
   stand-in files. No comparison of two whole builds yet (`docs/releases/CONTENTS-AND-REBUILD.md`).
 - 0.8: `fz-update` keeps a small history on slot A; `tools/endurance-report.py` counts updates and undone updates from it.
