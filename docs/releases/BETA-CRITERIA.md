@@ -37,7 +37,7 @@ Raptor name does not force Beta.
    supplies an adapter; otherwise it is explicitly out, not failed.
 4. **Critical power and thermal.** Battery and AC are readable. A 30-60 minute all-core load stays
    below the written limit; 95 C is an abort and a **fail**. Fan/thermal response is recorded
-   (temperatures, no tachometer and no fan control). Shutdown and recovery are clean.
+   (temperatures and fan speed). Shutdown and recovery are clean.
 5. **Windows set.** At least the 7-Zip ARM64/x64 pair plus one native ARM64 app install, run and
    still start after a restart. The exact set is named in the matrix. Accept MSI exit 0 or 3010.
    The containment claim is narrowed to what the sandbox hides: the home folder, not `/var` or
@@ -85,7 +85,7 @@ Raptor name does not force Beta.
 - Suspend, hibernation or Wi-Fi after resume.
 - USB Ethernet when no adapter is supplied.
 - 5 GHz when it is explicitly out with the observed reason.
-- Fan control or a fan tachometer.
+- Fan control on any board but the 83N3.
 - Security work beyond precondition 4, such as encryption of kept files (0.9-1.0 in the plan).
 - A Windows VM, DXVK/VKD3D, Vulkan or hardware video decode.
 

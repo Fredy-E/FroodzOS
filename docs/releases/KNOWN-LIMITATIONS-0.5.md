@@ -11,8 +11,8 @@ unqualified because no 0.5 candidate exists (0.4 was released on 2026-12-27).
   private side track only; it is not staged, not booted and not release evidence.
 - **No external display and no USB-C DisplayPort.** HDMI/eDP is not supported.
 - **No suspend or hibernation, and no Wi-Fi after resume.** Suspend stays disabled.
-- **No fan control and no fan tachometer.** Linux does not drive the fan; the firmware fan curve
-  remains in control. CPU/cpuss thermal zones have only a 115 C critical trip, no Linux passive
+- **Fan control only on the 83N3.** There the firmware left the fan at 0 RPM under full load, so a FroodzOS service
+  drives it (`docs/FAN.md`; switch off with `fz_fan=0`). Its watchdog and fail-safes are not proven on the laptop. CPU/cpuss thermal zones have only a 115 C critical trip, no Linux passive
   trip and no cooling map. The userspace thermal guard and the 115 C critical trip are the
   backstops. The 0.4 candidate c1 kernel has the 10 s emergency power-off delay (`10000` ms); a
   forced power-off was not exercised. No 0.5 kernel exists.
@@ -89,14 +89,13 @@ unqualified because no 0.5 candidate exists (0.4 was released on 2026-12-27).
   maximum 90.7 C) and c8 (2026-12-27, maximum 90.7 C).** The thermal guard
   capped the CPU in 94 %, 98 %, 96 %, 96 % and 97 % of the samples (lowest cap reached 2.38, 1.44, 2.19,
   2.19 and 2.19 GHz of 2.96), so the load did not show
-  full-speed behaviour. The beta candidate must pass it again. A load that
+  full-speed behaviour. With the FroodzOS fan control the 0.5 test image d10 reached 83.6 C at most in 45 minutes
+  (2026-12-31; capped in 88 % of the samples, lowest cap 2.61 GHz). The beta candidate must pass it again. A load that
   reaches 95 C is a failed check. The beta is not a beta if the load fails.
 - **Battery life and charge limiting are not characterised.**
 - **The left/right speaker swap remains on some boots.** `fz-swap-lr` swaps it back. Sound output
   is not re-tested.
-- **No fan tachometer; no thermal response claim beyond the recorded temperatures.** The owner
-  remarked on 2026-12-14 that the fan is quieter than in Windows; that is a remark, not a
-  measurement.
+- **The fan is heard more than in 0.4.** The firmware kept it off; the service runs it at about 3,100 RPM under full load.
 
 ## Input and desktop
 

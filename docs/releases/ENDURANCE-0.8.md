@@ -3,7 +3,7 @@
 The 0.8 endurance goals are:
 
 - 20 sleep cycles.
-- One 45-minute load run that stays below 85 C.
+- One 45-minute load run that stays below 85 C. Met by the test image d10 on 2026-12-31: 83.6 C at most.
 - 10 clean starts in a row.
 - Two kernel updates and one undone update.
 
