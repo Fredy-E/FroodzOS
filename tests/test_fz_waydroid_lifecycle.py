@@ -90,7 +90,23 @@ case "$1" in
         ;;
       pidof)
         if [ -e "$FAKE_NO_PROCESS" ]; then exit 1; fi
+        # a start during the replacement of the app is lost; the next one counts
+        if [ -e "$FAKE_LOST_START" ]; then exit 1; fi
         echo 4242; exit 0
+        ;;
+      dumpsys)
+        # an app that was there before: its time changes only some polls after the install returned
+        if [ -f "$FAKE_REPLACE_POLLS" ]; then
+          n=$(cat "$FAKE_REPLACE_POLLS")
+          if [ "$n" -gt 0 ]; then echo $((n-1)) > "$FAKE_REPLACE_POLLS"; echo "    lastUpdateTime=2026-12-27 10:00:00"
+          else echo "    lastUpdateTime=2026-12-31 03:00:00"; fi
+        fi
+        exit 0
+        ;;
+      logcat)
+        echo "12-31 03:00:00.000 I/ActivityManager( 100): Killing 4241:$FAKE_LOG_PKG/u0a1 (adj 0): stop $FAKE_LOG_PKG due to installPackageLI"
+        echo "12-31 03:00:00.000 I/Other( 100): $FAKE_LOG_PKG private text"
+        exit 0
         ;;
       wget|busybox|toybox)
         if [ -e "$FAKE_NO_WGET" ]; then echo "wget: not found" >&2; exit 127; fi
@@ -113,6 +129,9 @@ case "$1" in
           if [ "$1" = --pct-syskeys ]; then syskeys=$2; shift; fi
           shift
         done
+        if [ -f "$FAKE_LOST_START" ]; then
+          n=$(cat "$FAKE_LOST_START"); if [ "$n" -gt 0 ]; then echo $((n-1)) > "$FAKE_LOST_START"; else rm -f "$FAKE_LOST_START"; fi
+        fi
         # like the real container (laptop run of 2026-12-27)
         if [ "$syskeys" != 0 ]; then echo "** SYS_KEYS has no physical keys but with factor $syskeys%."; exit 251; fi
         if [ -f "$FAKE_FAIL_LAUNCH" ] && grep -qx "$pkg" "$FAKE_FAIL_LAUNCH"; then
@@ -224,6 +243,9 @@ class WaydroidLifecycle(unittest.TestCase):
             "FAKE_BOOT_POLLS": str(self.tmp / "boot-polls"),
             "FAKE_NO_CURL": str(self.tmp / "no-curl"),
             "FAKE_NO_PROCESS": str(self.tmp / "no-process"),
+            "FAKE_LOST_START": str(self.tmp / "lost-start"),
+            "FAKE_REPLACE_POLLS": str(self.tmp / "replace-polls"),
+            "FAKE_LOG_PKG": APP,
             "FZ_PERSIST_MNT": str(self.persist),
             "FAKE_MOUNTS": str(self.way),
             "FAKE_CALLS": str(self.calls),
@@ -274,6 +296,41 @@ class WaydroidLifecycle(unittest.TestCase):
 
     def after(self, *args):
         return self.run_tool("lifecycle", "--after", "--apks", str(self.apks), *args)
+
+    def test_waits_until_an_app_that_was_there_is_replaced(self):
+        """Laptop, 2026-12-31: F-Droid was there from an earlier run, was started during its replacement and lost."""
+        self.map_app()
+        self.write(self.tmp / "replace-polls", "3")
+        self.env["FZ_WAYDROID_INSTALL_WAIT"] = "20"
+        done = self.before()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("second try", done.stdout)
+        calls = self.calls.read_text(encoding="utf-8")
+        self.assertGreaterEqual(calls.split("android monkey")[0].count("android dumpsys package " + APP), 4)
+
+    def test_no_sign_of_a_replacement_is_said_and_goes_on(self):
+        self.map_app()
+        self.write(self.tmp / "replace-polls", "9999")
+        done = self.before()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("did not report the installed app as replaced", done.stdout)
+
+    def test_a_lost_start_is_tried_once_more_and_said(self):
+        self.map_app()
+        self.write(self.tmp / "lost-start", "1")
+        done = self.before()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("launched on the second try (first: no %s process" % APP, done.stdout)
+        self.assertIn("installPackageLI", done.stdout)
+        self.assertNotIn("private text", done.stdout)
+
+    def test_two_lost_starts_fail_with_the_reason(self):
+        self.map_app()
+        self.write(self.tmp / "lost-start", "9")
+        done = self.before()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertRegex(done.stdout, r"launch failed \(no .* process .* after the launch, twice\) \[FAIL\]")
+        self.assertEqual(self.calls.read_text(encoding="utf-8").count("android monkey"), 2)
 
     def run_tool(self, *args):
         return subprocess.run([BASH, str(TOOL), *args], capture_output=True, text=True,
