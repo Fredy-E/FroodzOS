@@ -91,7 +91,7 @@ The guard does not drive the fan; on the 83N3 `fz-fan-helper` does (`docs/FAN.md
 cannot prevent a sensor failure, and its stage-2 action is a clean software
 poweroff, not a hardware cutoff.
 The limit was 90 C until 2026-12-31. 83 C is chosen so that a full load stays
-below 85 C with the fan running; that is **not yet measured on the laptop**.  `CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS`
+below 85 C with the fan running; on 2026-12-31 45 minutes of full load reached 83.6 C.  `CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS`
 is set to 10000 in `boards/lenovo-83n3/kernel.config`, but that only takes
 effect with the next kernel build.  The shipped value 0 means the kernel has no
 forced fallback at all: at the 115 C critical trip it asks for an orderly

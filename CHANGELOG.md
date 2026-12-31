@@ -10,9 +10,9 @@ Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a Git
 
 ### After 0.4.0-alpha.1
 - 0.5: PDF Arranger and Xournal++ in the image; Okular stays the program that opens PDFs.
-- 0.8: `fz-05-load --fan-compare` runs the same load with the firmware's and with our fan control (not yet run on the laptop).
+- 0.8: `fz-05-load --fan-compare` runs the same load with the firmware's and with our fan control (`docs/FAN.md` has the result).
 - Cooler and faster under load on the 83N3: the firmware left the fan at 0 RPM, so FroodzOS now controls it from the start (`docs/FAN.md`);
-  the processor slows down from 83 C instead of 90 C.
+  the processor slows down from 83 C instead of 90 C. On the laptop 45 minutes of full load reached 83.6 C at most (before: 90.7 C).
 - 0.9: optional repeatable build (`FZ_EPOCH`): two whole builds on one computer gave the same USB image byte for byte
   (`docs/releases/CONTENTS-AND-REBUILD.md`).
 - 0.8: `fz-update` keeps a small history on slot A; `tools/endurance-report.py` counts updates and undone updates from it.

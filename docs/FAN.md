@@ -133,7 +133,7 @@ Result on the laptop, 2026-12-31, 6 minutes each, processor limit then at 90 C:
 | helper | about 3,150 RPM | 89.6 C | 84.2 C | 95 % / 88 % |
 
 Why the firmware does not start the fan is not known; it may wait for temperature reports that this tool does not send on purpose.
-
 ## Not yet proven on the laptop
 
-The helper as a service from the start of the system, its watchdog and its fail-safes; and a full load below 85 C with the 83 C limit.
+The watchdog and the fail-safes of the helper. Proven on 2026-12-31 (image d10): the service from the start of the system, fan on at 59 C,
+and full load at 83.2 C at most in 10 minutes and 83.6 C at most in 45 minutes.

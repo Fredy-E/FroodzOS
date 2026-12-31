@@ -98,7 +98,7 @@ The beta gates are [BETA-CRITERIA.md](BETA-CRITERIA.md) and the limits page is
 today, and every inherited 0.4 row must pass again on a 0.5 candidate.
 
 The beta target still excludes GPU acceleration, external displays and USB-C DisplayPort, suspend
-and hibernation, fan control and a tachometer, an installer and in-place update, other boards, and
+and hibernation, an installer and in-place update, other boards, and
 security work beyond the firewall and "keep files" only from the own stick, which the beta
 requires (the rest is planned for 0.9-1.0). Windows claims stay limited to the declared set; Android
 video, camera, media, Google Play and 32-bit apps stay out; 5 GHz and USB Ethernet are claimed only
@@ -110,7 +110,7 @@ web apps and the Nix/Debian/COSMIC add-ons remain experimental.
 Expected to carry from the unreleased 0.4 draft, with no 0.5 re-test: passwordless root (a password
 of the user's own is planned for 0.9); the
 sandbox as containment, not a guarantee; the internal-disk guard as data safety, not a security
-boundary; no fan control or tachometer; no suspend or Wi-Fi after resume; no in-place update;
+boundary; fan control only on the 83N3; no suspend or Wi-Fi after resume; no in-place update;
 unencrypted persistence; Secure Boot must be off; the left/right speaker swap; and touchpad
 gestures, microphone, headphone jack and Bluetooth pairing unproven.
 
