@@ -9,6 +9,7 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- 0.5: the Android check waits until an app that was already installed is really replaced, tries a lost start once more and shows Android's reason.
 - 0.5: PDF Arranger and Xournal++ in the image; Okular stays the program that opens PDFs.
 - 0.8: `fz-05-load --fan-compare` runs the same load with the firmware's and with our fan control (`docs/FAN.md` has the result).
 - Cooler and faster under load on the 83N3: the firmware left the fan at 0 RPM, so FroodzOS now controls it from the start (`docs/FAN.md`);

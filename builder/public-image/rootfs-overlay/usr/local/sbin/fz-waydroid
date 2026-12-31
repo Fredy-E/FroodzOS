@@ -414,6 +414,20 @@ lc_has_pkg() { # $1 package, $2 seconds to wait for it to appear
   done
 }
 
+# `waydroid app install` returns before Android has replaced an app that is already there. The old copy is still listed
+# then, and Android closes the app during the replacement, also one that was just started. Android notes the time.
+lc_updated() { lc_sh 30 dumpsys package "$1" 2>/dev/null | sed -n 's/^ *lastUpdateTime=//p' | head -n 1; }
+lc_wait_replaced() { # $1 package, $2 its time before the install (empty: it was not there), $3 seconds; 1 = no change seen
+  local start=$SECONDS now
+  [ -n "$2" ] || return 0
+  while :; do
+    now=$(lc_updated "$1")
+    [ -z "$now" ] || [ "$now" = "$2" ] || return 0
+    [ $((SECONDS-start)) -lt "$3" ] || return 1
+    sleep "${FZ_WAYDROID_POLL:-2}"
+  done
+}
+
 lc_abi_read() {
   local v
   v=$(lc_sh 30 getprop ro.product.cpu.abilist 2>/dev/null | sed '/^[[:space:]]*$/d' | head -n 1)
@@ -461,7 +475,24 @@ lc_network() {
   esac
 }
 
+# One more try when Android took the start but no process came; the report then says so (LC_LAUNCH_NOTE).
 lc_launch() {
+  local first
+  LC_LAUNCH_NOTE=
+  lc_launch_once "$1" && return 0
+  case "$LC_LAUNCH_WHY" in "no $1 process "*) ;; *) return 1;; esac
+  first=$LC_LAUNCH_WHY
+  lc_launch_log "$1"
+  if lc_launch_once "$1"; then LC_LAUNCH_NOTE=" on the second try (first: $first)"; return 0; fi
+  lc_launch_log "$1"; LC_LAUNCH_WHY="$LC_LAUNCH_WHY, twice"
+  return 1
+}
+lc_launch_log() { # what Android itself says about the app, for the log and up to 6 lines of the report
+  local l
+  lc_sh 30 logcat -d -t 3000 2>/dev/null | grep -F -- "$1" | grep -E 'ActivityManager|ActivityTaskManager|AndroidRuntime|PackageManager|Zygote|libprocessgroup|DEBUG' \
+    | tail -n 6 | cut -c1-200 | while IFS= read -r l; do lc_line "app $1: Android log: $l"; done
+}
+lc_launch_once() {
   local pkg=$1 out rc start n=${FZ_WAYDROID_LAUNCH_WAIT:-30}
   LC_LAUNCH_WHY=
   # The container has no physical system keys, and monkey refuses to run (exit 251) unless that event type is off.
@@ -510,7 +541,7 @@ lc_write_state() {
 }
 
 lc_before() {
-  local apks=$1 i pkg apk sha path want got now verified=0
+  local apks=$1 i pkg apk sha path want got now was verified=0
   lc_line "before restart; APK folder $apks; nothing is downloaded"
   if ! command -v waydroid >/dev/null 2>&1; then lc_line "waydroid: MISSING from PATH [FAIL]"; LC_FAIL=$((LC_FAIL+1)); fi
   if images_ready; then
@@ -539,12 +570,15 @@ lc_before() {
       want=$(printf '%s' "$sha" | tr 'A-F' 'a-f')
       if [ "$got" != "$want" ]; then lc_line "app $pkg: sha256 mismatch for $apk (pinned $want, got ${got:-unreadable}) [FAIL]"; LC_MODE[$i]=fail; LC_FAIL=$((LC_FAIL+1)); continue; fi
     fi
+    was=$(lc_updated "$pkg")
     if ! lc_run_user 600 app install "$path" >/dev/null 2>&1; then
       lc_line "app $pkg: install of $apk failed [FAIL]"; LC_MODE[$i]=fail; LC_FAIL=$((LC_FAIL+1)); continue
     fi
     if ! lc_has_pkg "$pkg" "${FZ_WAYDROID_INSTALL_WAIT:-60}"; then
       lc_line "app $pkg: installed but not listed by pm [FAIL]"; LC_MODE[$i]=fail; LC_FAIL=$((LC_FAIL+1)); continue
     fi
+    lc_wait_replaced "$pkg" "$was" "${FZ_WAYDROID_INSTALL_WAIT:-60}" \
+      || lc_line "app $pkg: Android did not report the installed app as replaced; going on [info]"
     if ! lc_launch "$pkg"; then
       lc_line "app $pkg: installed but launch failed ($LC_LAUNCH_WHY) [FAIL]"; LC_MODE[$i]=fail; LC_FAIL=$((LC_FAIL+1)); continue
     fi
@@ -554,9 +588,9 @@ lc_before() {
     LC_MODE[$i]=$LC_MARKER_MODE
     verified=$((verified+1))
     if [ "${LC_MODE[$i]}" = marker ]; then
-      lc_line "app $pkg: installed, launched, marker in /data/data/$pkg [ok]"
+      lc_line "app $pkg: installed, launched$LC_LAUNCH_NOTE, marker in /data/data/$pkg [ok]"
     else
-      lc_line "app $pkg: installed, launched; marker not feasible, state file only (app data not proven) [info]"
+      lc_line "app $pkg: installed, launched$LC_LAUNCH_NOTE; marker not feasible, state file only (app data not proven) [info]"
     fi
   done
 
@@ -616,7 +650,7 @@ lc_after() {
       lc_line "app $pkg: still installed but launch failed ($LC_LAUNCH_WHY) [FAIL]"; LC_FAIL=$((LC_FAIL+1)); continue
     fi
     verified=$((verified+1))
-    lc_line "app $pkg: still installed, launched, $data [ok]"
+    lc_line "app $pkg: still installed, launched$LC_LAUNCH_NOTE, $data [ok]"
   done
 
   if [ "$LC_FAIL" -gt 0 ]; then lc_line "RESULT: FAIL ($LC_FAIL problem(s); see lines above)"; return 1; fi
