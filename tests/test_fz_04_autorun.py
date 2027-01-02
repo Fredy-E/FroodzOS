@@ -44,13 +44,13 @@ class Validate(unittest.TestCase):
         self.assertEqual((got, why), ({"id": "20261207T100000Z", "then": "windows", "load": False, "recovery": False,
                                        "gate05": False, "fan_compare": False, "android": False,
                                        "update_cycle": False, "minutes": 10.0,
-                                       "rearm": False, "extra": []}, ""))
+                                       "rearm": False, "extra": [], "watchdog_proof": False}, ""))
 
     def test_defaults_when_optional_keys_are_missing(self):
         got, _ = AUTO.validate(json.dumps({"version": 1, "id": "abc", "created_epoch": int(time.time())}))
         self.assertEqual(got, {"id": "abc", "then": "poweroff", "load": False, "recovery": False, "gate05": False,
                                "fan_compare": False, "android": False, "update_cycle": False, "minutes": 10.0,
-                               "rearm": False, "extra": []})
+                               "rearm": False, "extra": [], "watchdog_proof": False})
 
     def test_extra_is_an_optional_list_of_known_ids(self):
         got, why = AUTO.validate(request(extra=["fan", "audio"]))
@@ -131,6 +131,17 @@ class Validate(unittest.TestCase):
             self.assertIsNotNone(got, why)
 
 
+class WatchdogCheckRequest(unittest.TestCase):
+    def test_the_watchdog_check_is_a_start_of_its_own(self):
+        got, why = AUTO.validate(request(watchdog_proof=True))
+        self.assertEqual((why, got["watchdog_proof"]), ("", True))
+        for other in ({"load": True}, {"recovery": True}, {"android": True}, {"extra": ["fan"]}, {"update_cycle": True}):
+            got, why = AUTO.validate(request(watchdog_proof=True, **other))
+            self.assertIsNone(got, other)
+            self.assertIn("watchdog_proof", why)
+        self.assertIsNone(AUTO.validate(request(watchdog_proof="yes"))[0])
+
+
 @unittest.skipIf(sys.platform == "win32", "uses POSIX paths and a fake child")
 class Run(unittest.TestCase):
     def setUp(self):
@@ -186,6 +197,18 @@ class Run(unittest.TestCase):
     def test_a_test_that_ran_is_left_alone_whatever_it_returns(self):
         for rc in (0, 1, 3):
             self.assertEqual(self.gave_up("windows", rc), ([], []))
+
+    def test_a_refused_start_asked_to_stay_tells_the_return_guard(self):
+        kept = []
+        with mock.patch.object(AUTO.fz_diag, "keep_here", lambda: kept.append(True)):
+            self.gave_up("stay", 2)
+        self.assertEqual(kept, [True])
+
+    def test_the_watchdog_check_runs_only_the_return_tool(self):
+        with mock.patch.object(AUTO, "return_tool", lambda: "/usr/local/sbin/fz-return"):
+            self.put(request(watchdog_proof=True))
+            self.run_main()
+        self.assertEqual(self.calls, [["/usr/local/sbin/fz-return", "--prove-watchdog"]])
 
     def put(self, raw):
         (self.dir / "request.json").write_text(raw)

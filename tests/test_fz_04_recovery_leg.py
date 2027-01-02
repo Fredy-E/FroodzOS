@@ -94,7 +94,7 @@ class Handover(RecoveryBase):
         self.assertEqual(rc, 0)
         self.assertEqual([name for name, _ in self.runs], ["b2"])
         self.assertEqual(self.systemctl, [["--no-block", "reboot"]])
-        self.assertEqual(self.env(), {"next_entry": "fz_recovery", "saved_entry": "0"})
+        self.assertEqual(self.env(), {"next_entry": "fz_recovery", "fz_return": "1", "saved_entry": "0"})
         self.assertEqual(self.state()["stage"], "recovery-pending")
         body = json.loads((self.request_dir / "recovery.json").read_text())
         self.assertEqual((body["then"], body["load_requested"], body["dirs"]), ("poweroff", False, [str(self.out)]))

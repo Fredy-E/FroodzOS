@@ -9,6 +9,9 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- Laptop test: a start made by the test tool always comes back to Windows (`fz-return`): it restarts when no test has run for 5 minutes or the
+  start lasts 3 hours, restarts after a crash, forces a hung shutdown after 5 minutes and switches on the hardware watchdog. A new check,
+  `-ProveWatchdog`, shows whether the watchdog really restarts this laptop. Not run on the laptop yet.
 - Laptop test: a test requested from Windows could be refused at startup, because another test service held the lock for a moment; the laptop then
   sat on the console. It now waits for the lock, and if it still cannot start, it goes back to Windows (or powers off) as requested.
 - 0.6: a laptop test requested from Windows also works when copy B of the system runs: request, results and the next-start setting stay on

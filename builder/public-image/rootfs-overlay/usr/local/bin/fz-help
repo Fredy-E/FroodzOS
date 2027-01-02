@@ -42,6 +42,7 @@ have fz-powercheck "read-only power, thermal, disk, Bluetooth, key, camera and v
 have fz-private "encrypted folder for private files on the stick: status, create --size-mib N, open, close; a lost passphrase loses the files"
 have fz-record-journald "write the record-everything journald policy when the boot has fz_record=full"
 have fz-record-on "check or print whether the boot has fz_record=full (--print, --excess, --help)"
+have fz-return "on an automatic test start, restart into Windows when no test runs (used by its service; sudo systemctl stop fz-return stays here)"
 have fz-screen "save what the display shows as a PNG, also when the desktop's screenshot program saves nothing (sudo)"
 have fz-smartlog "boot recorder: run, once, report, snapshot, status or prune SmartLog data"
 have fz-smartlog-write "append JSON lines from stdin to a SmartLog stream (internal plug-in)"

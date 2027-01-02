@@ -572,13 +572,50 @@ def _update_grubenv(change):
         return False, str(exc)
 
 
+def menu_one_shot(variables, entry):
+    """Put the menu's one-shot setting into these grubenv variables.  A test entry is an unattended start, so it is
+    marked fz_return=1 (the menu then arms crash restarts and the watchdog, and fz-return brings the laptop back to
+    Windows); the Windows entry is not a FroodzOS start."""
+    variables["next_entry"] = entry
+    if entry == WINDOWS_ENTRY_ID:
+        variables.pop("fz_return", None)
+    else:
+        variables["fz_return"] = "1"
+
+
+def menu_no_one_shot(variables):
+    variables.pop("next_entry", None)
+    variables.pop("fz_return", None)
+
+
 def set_next_boot_entry(entry):
     """Make the stick's menu boot this entry once on the next start of the stick (never touches the firmware)."""
-    return _update_grubenv(lambda variables: variables.__setitem__("next_entry", entry))
+    return _update_grubenv(lambda variables: menu_one_shot(variables, entry))
 
 
 def clear_next_boot_entry():
-    return _update_grubenv(lambda variables: variables.pop("next_entry", None))
+    return _update_grubenv(menu_no_one_shot)
+
+
+RETURN_STAY = os.environ.get("FZ_RETURN_STAY", "/run/fz-return.stay")
+
+
+def keep_here():
+    """This start was asked to stay on: tell fz-return not to bring the laptop back to Windows."""
+    try:
+        with open(RETURN_STAY, "w", encoding="ascii") as fh:
+            fh.write("stay\n")
+    except OSError:
+        pass
+
+
+def arrange_windows_restart():
+    """True when a plain restart now ends in Windows: the firmware does that by itself, or the stick's menu is set to
+    start the internal disk's Windows."""
+    if windows_boots_next():
+        clear_next_boot_entry()
+        return True
+    return bool(windows_entry_available() and set_next_boot_entry(WINDOWS_ENTRY_ID)[0])
 
 
 # -- the firmware's one-time start (UEFI BootNext), used by One-Shot BootNext -------------------------

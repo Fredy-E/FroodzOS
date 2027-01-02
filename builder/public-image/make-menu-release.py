@@ -21,7 +21,7 @@ DESKTOP_CMDLINE = (
     'copytoram=n cow_spacesize=2G $platform_cmdline console=tty1 loglevel=4 panic=0 '
     'module_blacklist=dispcc_x1e80100 kestrel_textboot=1 kestrel_console=tty1 kestrel_graphics=1 '
     'systemd.unit=multi-user.target systemd.show_status=1 kestrel_efilog=0 '
-    'kestrel_graphics_unbounded=1 sysctl.kernel.apparmor_restrict_unprivileged_userns=0 fz_touchpad=1'
+    'kestrel_graphics_unbounded=1 sysctl.kernel.apparmor_restrict_unprivileged_userns=0 fz_touchpad=1 $fz_return_opt'
 )
 SELFTEST_CMDLINE = DESKTOP_CMDLINE.replace('cow_spacesize=2G', 'cow_spacesize=3G') + (
     ' fz_sound=1 fz_persist=1 fz_test_autorun=1')
@@ -102,13 +102,20 @@ if [ -n "$fz_chosen" ]; then
 fi
 # One-shot next entry: fz-04-all (restart into Windows) and the Windows test tool leave next_entry=<menu id>
 # in boot/grub/grubenv. It is used once and cleared here; without the file or the value nothing changes.
+# fz_return=1 next to it marks an unattended start, which must always end up back in Windows: restart after a crash,
+# arm the hardware watchdog, and let fz-return check that a test is really running.
+set fz_return_opt=
 insmod loadenv
-load_env next_entry
+load_env next_entry fz_return
 if [ -n "$next_entry" ]; then
     set default="$next_entry"
     set timeout=3
+    if [ "$fz_return" = 1 ]; then
+        set fz_return_opt='fz_return=1 panic=10 softlockup_panic=1 watchdog_thresh=30 systemd.watchdog_sec=60'
+    fi
     set next_entry=
-    save_env next_entry
+    set fz_return=
+    save_env next_entry fz_return
 fi
 insmod all_video
 insmod gfxterm
