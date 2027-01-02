@@ -58,6 +58,8 @@ REQUEST_VERSION = 1
 ALLOWED_KEYS = frozenset(("version", "id", "created_epoch", "load", "recovery", "gate05", "fan_compare",
                           "android", "update_cycle", "minutes", "then", "rearm", "extra"))
 MAX_REQUEST_AGE_S = 12 * 3600    # by the clock
+REFUSED_RC = 2                   # fz-04-all: refused before any test ran
+GIVE_UP_S = 60                   # time to read the reason before the laptop leaves
 THEN_CHOICES = ("poweroff", "windows", "stay")
 ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 MIN_MINUTES, MAX_MINUTES = 1.0, 60.0
@@ -289,6 +291,28 @@ def check():
     return 0
 
 
+def give_up(then):
+    """The requested test was refused before anything ran.  Nobody sits at a hands-off laptop, so end the way
+    Windows asked instead of leaving it on the console."""
+    record("NOT STARTED: the test tool refused to start; ending as requested (%s)" % then)
+    if then == "stay":
+        return
+    command = "poweroff"
+    if then == "windows":
+        if fz_diag.windows_boots_next():
+            fz_diag.clear_next_boot_entry()
+            command = "reboot"
+        elif fz_diag.windows_entry_available() and fz_diag.set_next_boot_entry(fz_diag.WINDOWS_ENTRY_ID)[0]:
+            command = "reboot"
+    print("fz-04-autorun: the test did not start; %s in %d s.  To stay here:  sudo systemctl stop fz-04-autorun.service"
+          % ("restarting into Windows" if command == "reboot" else "powering off", GIVE_UP_S), flush=True)
+    time.sleep(GIVE_UP_S)
+    rc, out = fz_diag.run(["systemctl", "--no-block", command])
+    if rc != 0:
+        fz_diag.clear_next_boot_entry()     # never leave the menu's one-shot setting for some later start
+        print("fz-04-autorun: %s failed (%s); the laptop stays on." % (command, out), flush=True)
+
+
 def run():
     if not is_root():
         print("fz-04-autorun: run as root (it is started by fz-04-autorun.service).", file=sys.stderr)
@@ -330,7 +354,10 @@ def run():
         if request["extra"]:
             argv += ["--extra", ",".join(request["extra"]), "--request-id", request["id"]]
     print("fz-04-autorun: request %s accepted; starting %s" % (request["id"], " ".join(argv)), flush=True)
-    return subprocess.call(argv)
+    rc = subprocess.call(argv)
+    if rc == REFUSED_RC and not request["update_cycle"]:
+        give_up(request["then"])
+    return rc
 
 
 def main(argv=None):

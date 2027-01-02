@@ -157,7 +157,35 @@ class Run(unittest.TestCase):
     def fake_call(self, argv):
         self.calls.append(list(argv))
         self.request_present_at_start.append((self.dir / "request.json").exists())
-        return 0
+        return self.rc
+
+    rc = 0
+
+    def gave_up(self, then, rc):
+        """Run one request whose test tool ends with rc; return the programs run afterwards and the next-boot entries."""
+        ran, entries = [], []
+        self.rc = rc
+        with mock.patch.object(AUTO.fz_diag, "run", lambda argv, timeout=30: (ran.append(argv), (0, ""))[1]), \
+             mock.patch.object(AUTO.fz_diag, "windows_boots_next", lambda: False), \
+             mock.patch.object(AUTO.fz_diag, "windows_entry_available", lambda: True), \
+             mock.patch.object(AUTO.fz_diag, "set_next_boot_entry", lambda e: (entries.append(e), (True, ""))[1]), \
+             mock.patch.object(AUTO.time, "sleep", lambda s: None):
+            self.put(request(then=then))
+            self.run_main()
+        return ran, entries
+
+    def test_a_refused_start_goes_back_to_windows_instead_of_staying_on_the_console(self):
+        ran, entries = self.gave_up("windows", 2)
+        self.assertEqual(ran, [["systemctl", "--no-block", "reboot"]])
+        self.assertEqual(entries, [AUTO.fz_diag.WINDOWS_ENTRY_ID])
+
+    def test_a_refused_start_powers_off_or_stays_as_requested(self):
+        self.assertEqual(self.gave_up("poweroff", 2), ([["systemctl", "--no-block", "poweroff"]], []))
+        self.assertEqual(self.gave_up("stay", 2), ([], []))
+
+    def test_a_test_that_ran_is_left_alone_whatever_it_returns(self):
+        for rc in (0, 1, 3):
+            self.assertEqual(self.gave_up("windows", rc), ([], []))
 
     def put(self, raw):
         (self.dir / "request.json").write_text(raw)
