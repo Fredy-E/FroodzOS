@@ -371,6 +371,7 @@ class CopyB(unittest.TestCase):
         for patcher in (
             mock.patch.object(AUTO.fz_diag, "BOOTMNT", str(self.b)),
             mock.patch.object(AUTO.fz_diag, "COPY_A_DIR", str(self.a)),
+            mock.patch.object(AUTO.fz_diag, "_root_ok", lambda: True),  # the suite runs as a normal user
             mock.patch.object(AUTO.fz_diag, "_COPY_A_OPEN", {"path": None, "device": None,
                                                              "write": False, "depth": 0}),
             mock.patch.object(AUTO.fz_diag, "_STICK_LOCK", {"path": None, "handle": None, "depth": 0}),

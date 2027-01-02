@@ -304,6 +304,7 @@ class CopyAFolder(unittest.TestCase):
         boot = self.slot_a if active == "a" else self.slot_b
         for patcher in (mock.patch.object(MOD, "BOOTMNT", str(boot)),
                         mock.patch.object(MOD, "COPY_A_DIR", str(self.slot_a)),
+                        mock.patch.object(MOD, "_root_ok", lambda: True),  # the suite runs as a normal user
                         mock.patch.object(MOD, "run", self.fake_run)):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -441,6 +442,14 @@ class CopyAFolder(unittest.TestCase):
             with MOD.copy_a():
                 pass
         self.assertIn("more than one", str(caught.exception))
+        self.assertEqual(self.cmds, [])
+
+    def test_a_normal_user_is_refused_before_anything_is_mounted(self):
+        self.env(active="b")
+        with mock.patch.object(MOD, "_root_ok", lambda: False), self.assertRaises(MOD.CopyARefused) as caught:
+            with MOD.copy_a():
+                pass
+        self.assertIn("root-only", str(caught.exception))
         self.assertEqual(self.cmds, [])
 
     def test_another_mount_already_at_the_private_folder_is_refused(self):
