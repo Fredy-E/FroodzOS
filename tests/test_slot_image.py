@@ -200,5 +200,25 @@ class MakeUsbImageBehaviour(unittest.TestCase):
         self.assertFalse((self.tmp / "out").exists())
 
 
+    def test_update_key_option_takes_only_a_public_ed25519_key_of_a_slots_image(self):
+        openssl = shutil.which("openssl")
+        if not openssl:
+            self.skipTest("openssl not installed")
+        key, pub, rsa = self.tmp / "k", self.tmp / "k.pub", self.tmp / "rsa.pub"
+        subprocess.run([openssl, "genpkey", "-algorithm", "ed25519", "-out", key], check=True, capture_output=True)
+        subprocess.run([openssl, "pkey", "-in", key, "-pubout", "-out", pub], check=True, capture_output=True)
+        made = subprocess.run([openssl, "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"], check=True, capture_output=True)
+        subprocess.run([openssl, "pkey", "-pubout", "-out", rsa], input=made.stdout, check=True, capture_output=True)
+        for path, slots, message in ((pub, "0", "needs FZ_SLOTS=1"), (key, "1", "holds a private key"),
+                                     (rsa, "1", "not an Ed25519 public key"), (self.tmp / "none", "1", "no such file"),
+                                     (pub, "1", "CAND_COMMIT is not set")):   # the last one: the key is accepted, the next check stops
+            with self.subTest(message=message):
+                env = {k: v for k, v in os.environ.items() if not k.startswith("CAND_")}
+                env.update(FZ_SLOTS=slots, FZ_UPDATE_PUB=str(path), PYTHONDONTWRITEBYTECODE="1")
+                result = subprocess.run([BASH, str(CANDIDATE), "check"], env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+                self.assertIn(message, result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

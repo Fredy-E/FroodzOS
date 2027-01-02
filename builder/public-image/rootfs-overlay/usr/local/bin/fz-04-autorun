@@ -35,6 +35,10 @@ abort 95 C, charger required); "minutes" then sets its duration.  "fan_compare" 
 "gate05" true and runs the gate's firmware-vs-helper fan comparison, where "minutes" is per phase (2 to 15, default 6).
 "android" (optional, default false) adds the fz-waydroid app-lifecycle check on boot 1 and after boot 2; it never
 downloads and never runs fz-waydroid init.
+
+"update_cycle" (optional, default false) starts fz-update-cycle --start --then <then> in place of fz-04-all: the
+hands-off proof of two signed updates and one undone update, each with a restart.  It cannot be combined with
+load, recovery, gate05, fan_compare, android or extra.
 """
 import argparse
 import json
@@ -52,7 +56,7 @@ import fz_diag  # noqa: E402
 TOOL = "fz-04-autorun"
 REQUEST_VERSION = 1
 ALLOWED_KEYS = frozenset(("version", "id", "created_epoch", "load", "recovery", "gate05", "fan_compare",
-                          "android", "minutes", "then", "rearm", "extra"))
+                          "android", "update_cycle", "minutes", "then", "rearm", "extra"))
 MAX_REQUEST_AGE_S = 12 * 3600    # by the clock
 THEN_CHOICES = ("poweroff", "windows", "stay")
 ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
@@ -73,6 +77,10 @@ def request_path():
 
 def all_tool():
     return os.environ.get("FZ_04_ALL_TOOL") or fz_diag.tool_path("fz-04-all", HERE)
+
+
+def cycle_tool():
+    return os.environ.get("FZ_UPDATE_CYCLE_TOOL") or fz_diag.tool_path("fz-update-cycle", HERE)
 
 
 def is_root():
@@ -117,6 +125,9 @@ def validate(raw, now=None):
     android = data.get("android", False)
     if not isinstance(android, bool):
         return None, "android must be true or false"
+    update_cycle = data.get("update_cycle", False)
+    if not isinstance(update_cycle, bool):
+        return None, "update_cycle must be true or false"
     extra = data.get("extra", [])
     if not isinstance(extra, list):
         return None, "extra must be a list of test ids"
@@ -127,6 +138,22 @@ def validate(raw, now=None):
         return None, "unknown extra test id %r (known: %s)" % (bad[0], ", ".join(KNOWN_EXTRA))
     if len(set(extra)) != len(extra):
         return None, "extra repeats a test id"
+    if update_cycle:
+        conflicts = []
+        if load:
+            conflicts.append("load")
+        if recovery:
+            conflicts.append("recovery")
+        if gate05:
+            conflicts.append("gate05")
+        if fan_compare:
+            conflicts.append("fan_compare")
+        if android:
+            conflicts.append("android")
+        if extra:
+            conflicts.append("extra")
+        if conflicts:
+            return None, "update_cycle cannot be combined with %s" % ", ".join(conflicts)
     if fan_compare:
         low_minutes, high_minutes = FAN_COMPARE_MIN_MINUTES, FAN_COMPARE_MAX_MINUTES
         default_minutes = FAN_COMPARE_DEFAULT_MINUTES
@@ -150,8 +177,8 @@ def validate(raw, now=None):
     if now - created > MAX_REQUEST_AGE_S:
         return None, "the request is more than %d hours old; it is stale" % (MAX_REQUEST_AGE_S // 3600)
     return {"id": ident, "then": then, "load": load, "recovery": recovery, "gate05": gate05,
-            "fan_compare": fan_compare, "android": android, "minutes": float(minutes), "rearm": rearm,
-            "extra": list(extra)}, ""
+            "fan_compare": fan_compare, "android": android, "update_cycle": update_cycle,
+            "minutes": float(minutes), "rearm": rearm, "extra": list(extra)}, ""
 
 
 def archive(request_id, outcome):
@@ -234,6 +261,8 @@ def check():
         extra += ", fan comparison under load (%g min per phase)" % request["minutes"]
     if request["android"]:
         extra += ", Android app lifecycle check"
+    if request["update_cycle"]:
+        extra += ", update cycle (two updates and one undo, four starts)"
     if request["extra"]:
         extra += ", extra tests: %s" % ", ".join(request["extra"])
     print("fz-04-autorun: a request is pending: id %s, %sload%s, then %s%s."
@@ -263,21 +292,26 @@ def run():
     if not ok:
         return not_started("not starting: %s" % why)
     record("started request %s" % request["id"])
-    argv = [all_tool(), "--auto", "--then", request["then"]]
-    if request["gate05"]:
-        argv += ["--gate05", "--minutes", "%g" % request["minutes"]]
-        if request["fan_compare"]:
-            argv.append("--fan-compare")
-    elif request["load"]:
-        argv += ["--load", "--minutes", "%g" % request["minutes"]]
-    if request["android"]:
-        argv.append("--android")
-    if request["recovery"]:
-        argv.append("--recovery")
-    if request["rearm"]:
-        argv.append("--rearm-bootnext")
-    if request["extra"]:
-        argv += ["--extra", ",".join(request["extra"]), "--request-id", request["id"]]
+    if request["update_cycle"]:
+        argv = [cycle_tool(), "--start", "--then", request["then"]]
+        if request["rearm"]:
+            argv.append("--rearm-bootnext")
+    else:
+        argv = [all_tool(), "--auto", "--then", request["then"]]
+        if request["gate05"]:
+            argv += ["--gate05", "--minutes", "%g" % request["minutes"]]
+            if request["fan_compare"]:
+                argv.append("--fan-compare")
+        elif request["load"]:
+            argv += ["--load", "--minutes", "%g" % request["minutes"]]
+        if request["android"]:
+            argv.append("--android")
+        if request["recovery"]:
+            argv.append("--recovery")
+        if request["rearm"]:
+            argv.append("--rearm-bootnext")
+        if request["extra"]:
+            argv += ["--extra", ",".join(request["extra"]), "--request-id", request["id"]]
     print("fz-04-autorun: request %s accepted; starting %s" % (request["id"], " ".join(argv)), flush=True)
     return subprocess.call(argv)
 

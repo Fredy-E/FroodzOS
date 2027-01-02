@@ -1,0 +1,832 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-update-cycle - hands-off proof of signed updates on the laptop: two updates and one undo, each with a restart.
+
+Four starts, recorded in FroodzOS-autorun/update-cycle.json on copy A (label KESTREL_A64) so both copies see it:
+  1. slot A: check slots, update key and both folders; apply update-1 to B; restart
+  2. slot B (update-1): wait for the desktop, mark good; apply update-2 to A; restart
+  3. slot A (update-2): mark good; rollback to B; restart
+  4. slot B (update-1): mark good; write the summary; clear the state; end as asked
+
+The update folders update-1 and update-2 live on the FZ_UPDATES partition of the same stick, mounted read-only
+under /run while they are used.  Each start writes its step into the state file BEFORE acting, so a crash or hang
+can never repeat a step: a begun step that did not finish ends the cycle as FAIL.  Any failure writes the summary,
+clears the state and ends the laptop as asked, without applying anything more.
+
+    fz-update-cycle --start --then windows [--rearm-bootnext]   (start 1, from fz-04-autorun)
+    fz-update-cycle --resume                                    (starts 2 to 4, from the resume unit)
+    fz-update-cycle --status
+    fz-update-cycle --dry-run
+"""
+import argparse
+import contextlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+for _lib in (os.path.normpath(os.path.join(HERE, "..", "lib", "fz-diag")), "/usr/local/lib/fz-diag"):
+    if os.path.isdir(_lib) and _lib not in sys.path:
+        sys.path.insert(0, _lib)
+import fz_diag  # noqa: E402
+
+
+def _load_tool(name, paths):
+    for path in paths:
+        if os.path.isfile(path):
+            loader = importlib.machinery.SourceFileLoader("fz_update_cycle_" + name.replace("-", "_"), path)
+            spec = importlib.util.spec_from_loader(loader.name, loader)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[loader.name] = module
+            loader.exec_module(module)
+            return module
+    raise ImportError("cannot find %s" % name)
+
+
+UPDATE = _load_tool("fz-update", [os.path.join(HERE, "..", "sbin", "fz-update"), "/usr/local/sbin/fz-update"])
+ALL = _load_tool("fz-04-all", [os.path.join(HERE, "fz-04-all"), "/usr/local/bin/fz-04-all"])
+
+TOOL = "fz-update-cycle"
+STATE_VERSION = 1
+STATE_NAME = "update-cycle.json"
+STATE_DIR = "FroodzOS-autorun"
+UPDATES_LABEL = "FZ_UPDATES"
+UPDATE_FOLDERS = ("update-1", "update-2")
+MAX_AGE_S = 12 * 3600
+VERIFY_TIMEOUT_S = 180
+APPLY_TIMEOUT_S = 1800
+MARK_GOOD_TIMEOUT_S = 1000
+ROLLBACK_TIMEOUT_S = 180
+THEN_CHOICES = ("poweroff", "windows", "stay")
+POWER_SUPPLY_ROOT = os.environ.get("FZ_UPDATE_CYCLE_POWER_SUPPLY", "/sys/class/power_supply")
+
+
+class CycleError(Exception):
+    pass
+
+
+def _tail(text, limit=300):
+    lines = [line.strip() for line in str(text or "").splitlines() if line.strip()]
+    return " | ".join(lines[-3:])[:limit]
+
+
+def running_kernel():
+    return os.environ.get("FZ_UPDATE_KERNEL") or platform.release()
+
+
+def os_release_value(key):
+    path = os.environ.get("FZ_UPDATE_OS_RELEASE", "/etc/os-release")
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    for line in text.splitlines():
+        if line.startswith(key + "="):
+            value = line.split("=", 1)[1].strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            return value
+    return ""
+
+
+def update_tool():
+    return os.environ.get("FZ_UPDATE_TOOL") or fz_diag.tool_path(
+        "fz-update", os.path.normpath(os.path.join(HERE, "..", "sbin")))
+
+
+class LiveEnv:
+    """Everything that touches the laptop or the stick; tests replace this object with a fake."""
+
+    def probe(self):
+        try:
+            info = UPDATE.discover()
+        except UPDATE.UpdateError as exc:
+            raise CycleError(str(exc))
+        kernel = running_kernel()
+        try:
+            version = UPDATE.read_running_version()
+        except (UPDATE.UpdateError, OSError):
+            version = "?"
+        record = UPDATE.read_slot_record(info["bootmnt"])
+        build = record.get("build_id") if isinstance(record, dict) else None
+        if not isinstance(build, str) or not build:
+            build = os_release_value("BUILD_ID") or "unknown"
+        slot_problem = None
+        for slot in ("a", "b"):
+            if slot not in info["slot_recs"]:
+                slot_problem = info["slot_errors"].get(slot, "slot %s not found" % slot)
+                break
+        return {"active": info["active"], "slot": info["active"], "kernel": kernel, "version": version,
+                "build_id": build, "slot_problem": slot_problem,
+                "record_slot": record.get("slot") if isinstance(record, dict) else None,
+                "record_version": record.get("version") if isinstance(record, dict) else None}
+
+    def _mounts(self):
+        try:
+            info = UPDATE.discover()
+        except UPDATE.UpdateError as exc:
+            raise CycleError(str(exc))
+        return info, UPDATE.SlotMounts(info)
+
+    def load_state(self):
+        _info, mounts = self._mounts()
+        try:
+            slot_a = mounts.path("a", rw=False)
+            path = os.path.join(slot_a, STATE_DIR, STATE_NAME)
+            if not os.path.isfile(path):
+                return None
+            try:
+                data = json.loads(Path(path).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise CycleError("cannot read the cycle state: %s" % exc)
+            if not isinstance(data, dict) or data.get("version") != STATE_VERSION:
+                raise CycleError("the cycle state has an unknown form")
+            return data
+        except UPDATE.UpdateError as exc:
+            raise CycleError(str(exc))
+        finally:
+            mounts.close()
+
+    def save_state(self, state):
+        _info, mounts = self._mounts()
+        try:
+            slot_a = mounts.path("a", rw=True)
+            folder = os.path.join(slot_a, STATE_DIR)
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, STATE_NAME)
+            tmp = path + ".tmp"
+            payload = json.dumps(state, indent=1, sort_keys=True) + "\n"
+            try:
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    fh.write(payload)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp, path)
+                UPDATE.fsync_dir(folder)
+                with open(path, encoding="utf-8") as fh:
+                    if fh.read() != payload:
+                        raise CycleError("the state file did not read back as written")
+            except OSError as exc:
+                raise CycleError("cannot write the cycle state: %s" % exc)
+        except UPDATE.UpdateError as exc:
+            raise CycleError(str(exc))
+        finally:
+            mounts.close()
+
+    def clear_state(self):
+        _info, mounts = self._mounts()
+        try:
+            slot_a = mounts.path("a", rw=True)
+            path = os.path.join(slot_a, STATE_DIR, STATE_NAME)
+            try:
+                if os.path.lexists(path):
+                    os.unlink(path)
+                    UPDATE.fsync_dir(os.path.dirname(path))
+            except OSError as exc:
+                raise CycleError("cannot clear the cycle state: %s" % exc)
+        except UPDATE.UpdateError as exc:
+            raise CycleError(str(exc))
+        finally:
+            mounts.close()
+
+    @contextlib.contextmanager
+    def _slot_a(self, rw):
+        _info, mounts = self._mounts()
+        try:
+            yield mounts.path("a", rw=rw)
+        except UPDATE.UpdateError as exc:
+            raise CycleError(str(exc))
+        finally:
+            mounts.close()
+
+    @contextlib.contextmanager
+    def updates(self):
+        try:
+            info = UPDATE.discover()
+            rows = UPDATE.read_lsblk()
+        except UPDATE.UpdateError as exc:
+            raise CycleError(str(exc))
+        same, other = [], []
+        for row in rows:
+            if row["label"] != UPDATES_LABEL:
+                continue
+            disk = UPDATE.norm_dev(row["pkname"]) or UPDATE.norm_dev(row["name"])
+            if disk == info["boot_disk"]:
+                same.append((row, disk))
+            else:
+                other.append(disk)
+        if len(same) > 1:
+            raise CycleError("more than one partition labelled %s on the boot disk" % UPDATES_LABEL)
+        if not same:
+            if other:
+                raise CycleError("partition labelled %s is on another disk (%s), not the stick disk; refused"
+                                 % (UPDATES_LABEL, other[0]))
+            raise CycleError("no partition with exact label %s on the boot disk" % UPDATES_LABEL)
+        record, disk = same[0]
+        if UPDATE.internal_disk(disk):
+            raise CycleError("the %s partition is on an internal disk (%s); refused" % (UPDATES_LABEL, disk))
+        if UPDATE.norm_dev(record["name"]) == UPDATE.norm_dev(info["boot_dev"]):
+            raise CycleError("the %s partition is the running boot device; refused" % UPDATES_LABEL)
+        mountpoint = tempfile.mkdtemp(prefix="fz-update-cycle-", dir="/run")
+        try:
+            result = subprocess.run(["mount", "-o", "noatime,ro", record["name"], mountpoint],
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    errors="replace", timeout=60)
+        except (OSError, subprocess.SubprocessError) as exc:
+            shutil.rmtree(mountpoint, ignore_errors=True)
+            raise CycleError("cannot mount the %s partition (%s): %s" % (UPDATES_LABEL, record["name"], exc))
+        if result.returncode != 0:
+            shutil.rmtree(mountpoint, ignore_errors=True)
+            raise CycleError("cannot mount the %s partition (%s): %s"
+                             % (UPDATES_LABEL, record["name"], _tail(result.stderr or result.stdout)))
+        try:
+            yield mountpoint
+        finally:
+            try:
+                done = subprocess.run(["umount", mountpoint], stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, timeout=60)
+                if done.returncode == 0:
+                    try:
+                        os.rmdir(mountpoint)
+                    except OSError:
+                        pass
+                else:
+                    sys.stderr.write("fz-update-cycle: warning: could not unmount %s\n" % mountpoint)
+            except (OSError, subprocess.SubprocessError):
+                sys.stderr.write("fz-update-cycle: warning: could not unmount %s\n" % mountpoint)
+
+    def _run_update(self, args, timeout, what):
+        command = [update_tool()] + list(args)
+        try:
+            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                    errors="replace", timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise CycleError("%s timed out after %d s" % (what, timeout))
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise CycleError("cannot run fz-update for %s: %s" % (what, exc))
+        if result.returncode != 0:
+            raise CycleError("%s failed: %s" % (what, _tail(result.stdout)))
+        return result.stdout or ""
+
+    def verify(self, folder):
+        self._run_update(["verify", folder], VERIFY_TIMEOUT_S, "verify of %s" % os.path.basename(folder))
+        try:
+            return UPDATE.parse_manifest(Path(folder, "manifest.json").read_bytes())
+        except (OSError, UPDATE.UpdateError) as exc:
+            raise CycleError("cannot read the verified manifest of %s: %s" % (os.path.basename(folder), exc))
+
+    def apply(self, folder):
+        self._run_update(["apply", folder, "--yes"], APPLY_TIMEOUT_S, "apply of %s" % os.path.basename(folder))
+
+    def mark_good(self):
+        self._run_update(["mark-good", "--wait-desktop", "900"], MARK_GOOD_TIMEOUT_S, "mark-good")
+
+    def rollback(self):
+        self._run_update(["rollback", "--yes"], ROLLBACK_TIMEOUT_S, "rollback")
+
+    def key_status(self):
+        return UPDATE.key_status()
+
+    def arm_firmware(self):
+        return fz_diag.arm_one_shot_restart()
+
+    def disarm_firmware(self):
+        fz_diag.disarm_one_shot_restart()
+
+    def menu_available(self):
+        try:
+            with self._slot_a(False) as slot_a:
+                text = Path(slot_a, "boot", "grub", "grub.cfg").read_text(encoding="utf-8", errors="replace")
+            return ("--id %s " % fz_diag.selftest_entry_id()) in text
+        except (OSError, CycleError):
+            return False
+
+    def set_menu_entry(self):
+        entry = fz_diag.selftest_entry_id()
+        try:
+            with self._slot_a(True) as slot_a:
+                path = os.path.join(slot_a, "boot", "grub", "grubenv")
+                UPDATE.update_grubenv(path, lambda variables: variables.__setitem__("next_entry", entry))
+            return True, ""
+        except (UPDATE.UpdateError, OSError, CycleError) as exc:
+            return False, str(exc)
+
+    def clear_menu_entry(self):
+        try:
+            with self._slot_a(True) as slot_a:
+                path = os.path.join(slot_a, "boot", "grub", "grubenv")
+                if os.path.exists(path):
+                    UPDATE.update_grubenv(path, lambda variables: variables.pop("next_entry", None))
+        except (UPDATE.UpdateError, OSError, CycleError):
+            pass
+
+    def reboot(self):
+        return fz_diag.run(["systemctl", "--no-block", "reboot"], timeout=60)
+
+    def charger(self):
+        root = POWER_SUPPLY_ROOT
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            return False, "no power supply information (%s)" % root
+        rows, online = [], False
+        for name in names:
+            path = os.path.join(root, name)
+            if not os.path.isdir(path):
+                continue
+            kind = fz_diag.read(os.path.join(path, "type"))
+            if kind == "Battery":
+                continue
+            value = fz_diag.read(os.path.join(path, "online"))
+            if value == "":
+                continue
+            rows.append("%s(%s)=%s" % (name, kind or "?", value))
+            online = online or value == "1"
+        if not rows:
+            return False, "no AC/USB power supply with an online flag"
+        if not online:
+            return False, "charger not online (%s)" % ", ".join(rows)
+        return True, ", ".join(rows)
+
+    def make_writable(self):
+        return fz_diag.ensure_stick_writable()
+
+    def resolve_then(self, then):
+        return ALL.resolve_then(then)
+
+    def finish(self, then, written, sleep):
+        return ALL.finish(then, written, sleep)
+
+    def report_dirs(self):
+        return fz_diag.report_dirs("", create=True)
+
+    def write_reports(self, results, started, extra, stamp):
+        return fz_diag.write_reports(TOOL, results, self.report_dirs(), started, extra=extra, stamp=stamp)
+
+
+def add(results, cid, title, status, detail=""):
+    return fz_diag.add(results, cid, title, status, detail, source=TOOL)
+
+
+def state_age(state, now):
+    try:
+        return now - float(state["created_epoch"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def state_is_stale(state, now):
+    age = state_age(state, now)
+    return age is None or age > MAX_AGE_S
+
+
+def save_state(env, state):
+    try:
+        env.save_state(state)
+    except CycleError:
+        raise
+    except OSError as exc:
+        raise CycleError("cannot save the cycle state: %s" % exc)
+
+
+def boot_record(start, probe):
+    return {"start": start, "slot": probe.get("slot"), "kernel": probe.get("kernel"),
+            "version": probe.get("version"), "build_id": probe.get("build_id")}
+
+
+def check_expected(start, probe, state):
+    expected_slot = {1: "a", 2: "b", 3: "a", 4: "b"}[start]
+    if probe.get("active") != expected_slot:
+        return "wrong slot: expected %s, found %s" % (expected_slot, probe.get("active"))
+    record_slot = probe.get("record_slot")
+    if record_slot and record_slot != expected_slot:
+        return "wrong slot record: expected %s, found %s" % (expected_slot, record_slot)
+    if start == 1:
+        return None
+    key = "update-1" if start in (2, 4) else "update-2"
+    expected_build = ((state.get("updates") or {}).get(key) or {}).get("build_id")
+    if not expected_build:
+        return "no recorded build id for %s" % key
+    found = probe.get("build_id")
+    if found != expected_build:
+        return "wrong build for %s: expected %s, found %s" % (key, expected_build, found)
+    return None
+
+
+def summary_rows(results, state):
+    summary = state.get("summary") or {}
+    for key, label in (("update-1", "Update 1"), ("update-2", "Update 2"), ("undo", "Undo")):
+        item = summary.get(key) or {}
+        before, after = item.get("before_kernel"), item.get("after_kernel")
+        if not before and not after:
+            add(results, key, label, fz_diag.INFO, "not run or not recorded")
+            continue
+        detail = "kernel %s -> %s" % (before or "?", after or "?")
+        if item.get("before_slot") or item.get("after_slot"):
+            detail += "; slot %s -> %s" % (item.get("before_slot") or "?", item.get("after_slot") or "?")
+        if item.get("version") or item.get("build_id"):
+            detail += "; version %s build %s" % (item.get("version") or "?", item.get("build_id") or "?")
+        status = fz_diag.PASS if before and after else fz_diag.INFO
+        add(results, key, label, status, detail)
+
+
+def safe_write_report(env, results, started, stamp, start, state, probe):
+    extra = {"cycle_start": start, "cycle_id": state.get("id") if state else None}
+    if state:
+        extra.update({"then": state.get("then"), "rearm_bootnext": bool(state.get("rearm_bootnext")),
+                      "summary": state.get("summary")})
+    if probe:
+        extra.update({"slot": probe.get("slot"), "build": probe.get("build_id"), "kernel": probe.get("kernel")})
+    try:
+        return env.write_reports(results, started, extra, stamp)
+    except Exception as exc:  # noqa: BLE001 - a report problem must not crash the cycle
+        print("fz-update-cycle: warning: no report could be written: %s" % exc, file=sys.stderr, flush=True)
+        return []
+
+
+def fail_cycle(env, state, results, started, stamp, start, probe, reason, then, sleep):
+    add(results, "cycle-fail", "Update cycle", fz_diag.FAIL, reason)
+    if state is not None:
+        summary_rows(results, state)
+    written = safe_write_report(env, results, started, stamp, start, state, probe)
+    try:
+        env.clear_state()
+    except Exception as exc:  # noqa: BLE001
+        print("fz-update-cycle: warning: could not clear the state: %s" % exc, file=sys.stderr, flush=True)
+    try:
+        env.finish(then or "stay", written, sleep)
+    except Exception as exc:  # noqa: BLE001
+        print("fz-update-cycle: warning: could not end as asked: %s" % exc, file=sys.stderr, flush=True)
+    return 1
+
+
+def arm_and_restart(env, state, results, started, stamp, start, probe, sleep):
+    armed = False
+    menu_set = False
+    try:
+        if state.get("rearm_bootnext"):
+            ok, why = env.arm_firmware()
+            if not ok:
+                raise CycleError("the firmware's one-time start could not be set again (%s)" % why)
+            armed = True
+            add(results, "firmware-one-shot", "Firmware one-time start (BootNext)", fz_diag.PASS,
+                "set for the stick's one-shot entry")
+        if env.menu_available():
+            ok, why = env.set_menu_entry()
+            if not ok:
+                raise CycleError("the stick's menu could not be set to start the self-test entry (%s)" % why)
+            menu_set = True
+            add(results, "menu-one-shot", "Stick menu one-shot entry (next_entry)", fz_diag.PASS,
+                "set to the self-test entry")
+        else:
+            add(results, "menu-one-shot", "Stick menu one-shot entry (next_entry)", fz_diag.INFO,
+                "the menu has no self-test entry; older menus start the test entry by default")
+        state["step"] = "start-%d" % start
+        state["step_done"] = True
+        state["start"] = start + 1
+        save_state(env, state)
+        safe_write_report(env, results, started, stamp, start, state, probe)
+        rc, out = env.reboot()
+        if rc != 0:
+            raise CycleError("the restart command failed (%s)" % out)
+        return
+    except BaseException:
+        if menu_set:
+            try:
+                env.clear_menu_entry()
+            except Exception:  # noqa: BLE001
+                pass
+        if armed:
+            try:
+                env.disarm_firmware()
+            except Exception:  # noqa: BLE001
+                pass
+        raise
+
+
+def execute_start(env, state, start, sleep):
+    started = time.time()
+    stamp = fz_diag.utc_stamp()
+    results = []
+    probe = None
+    try:
+        probe = env.probe()
+        add(results, "identity", "Image identity", fz_diag.PASS,
+            "version %s build %s kernel %s machine %s"
+            % (probe.get("version"), probe.get("build_id"), probe.get("kernel"), fz_diag.board_name()))
+        problem = check_expected(start, probe, state)
+        if problem:
+            add(results, "slot", "Running slot and build", fz_diag.FAIL, problem)
+            raise CycleError(problem)
+        add(results, "slot", "Running slot and build", fz_diag.PASS,
+            "slot %s, build %s, kernel %s" % (probe.get("slot"), probe.get("build_id"), probe.get("kernel")))
+        if start == 1:
+            if probe.get("slot_problem"):
+                add(results, "slots", "Both system slots present", fz_diag.FAIL, probe["slot_problem"])
+                raise CycleError("slot check failed: %s" % probe["slot_problem"])
+            add(results, "slots", "Both system slots present", fz_diag.PASS, "slots A and B are on the stick disk")
+        ok, detail = env.charger()
+        if not ok:
+            add(results, "charger", "Charger online", fz_diag.FAIL, detail)
+            raise CycleError("charger: %s" % detail)
+        add(results, "charger", "Charger online", fz_diag.PASS, detail)
+        state.setdefault("boots", {})[str(start)] = boot_record(start, probe)
+        save_state(env, state)
+        if start == 1:
+            _start1_actions(env, state, probe, results)
+            arm_and_restart(env, state, results, started, stamp, start, probe, sleep)
+            return 0
+        if start == 2:
+            _start2_actions(env, state, probe, results)
+            arm_and_restart(env, state, results, started, stamp, start, probe, sleep)
+            return 0
+        if start == 3:
+            _start3_actions(env, state, probe, results)
+            arm_and_restart(env, state, results, started, stamp, start, probe, sleep)
+            return 0
+        return _finish_start4(env, state, probe, results, started, stamp, sleep)
+    except (CycleError, OSError, fz_diag.Interrupted, KeyboardInterrupt) as exc:
+        reason = str(exc) or exc.__class__.__name__
+        return fail_cycle(env, state, results, started, stamp, start, probe, reason,
+                          state.get("then") or "stay", sleep)
+
+
+def _start1_actions(env, state, probe, results):
+    ok, detail = env.key_status()
+    if not ok:
+        add(results, "update-key", "Update key", fz_diag.FAIL, detail)
+        raise CycleError("update key: %s" % detail)
+    add(results, "update-key", "Update key", fz_diag.PASS, detail)
+    with env.updates() as root:
+        manifests = {}
+        for name in UPDATE_FOLDERS:
+            manifest = env.verify(os.path.join(root, name))
+            manifests[name] = manifest
+            add(results, "verify-" + name, "Verify " + name, fz_diag.PASS,
+                "version %s build %s" % (manifest["version"], manifest["build_id"]))
+        updates = state.setdefault("updates", {})
+        for name, manifest in manifests.items():
+            updates[name] = {"version": manifest["version"], "build_id": manifest["build_id"]}
+        summary = state.setdefault("summary", {})
+        first = manifests["update-1"]
+        summary["update-1"] = {"before_kernel": probe.get("kernel"), "before_slot": "a",
+                               "version": first["version"], "build_id": first["build_id"]}
+        save_state(env, state)
+        env.apply(os.path.join(root, "update-1"))
+        add(results, "apply-update-1", "Apply update-1 to slot B", fz_diag.PASS,
+            "version %s build %s" % (first["version"], first["build_id"]))
+
+
+def _start2_actions(env, state, probe, results):
+    updates = state.get("updates") or {}
+    first = updates.get("update-1") or {}
+    second = updates.get("update-2") or {}
+    summary = state.setdefault("summary", {})
+    one = summary.setdefault("update-1", {})
+    one.update({"after_kernel": probe.get("kernel"), "after_slot": "b", "after_build": probe.get("build_id"),
+                "before_kernel": one.get("before_kernel") or (state.get("boots") or {}).get("1", {}).get("kernel"),
+                "before_slot": "a", "version": one.get("version") or first.get("version"),
+                "build_id": one.get("build_id") or first.get("build_id")})
+    two = summary.setdefault("update-2", {})
+    two.update({"before_kernel": probe.get("kernel"), "before_slot": "b",
+                "version": second.get("version"), "build_id": second.get("build_id")})
+    save_state(env, state)
+    env.mark_good()
+    add(results, "mark-good", "Desktop ready; slot B marked good", fz_diag.PASS, "fz-update mark-good")
+    with env.updates() as root:
+        env.apply(os.path.join(root, "update-2"))
+    add(results, "apply-update-2", "Apply update-2 to slot A", fz_diag.PASS,
+        "version %s build %s" % (second.get("version"), second.get("build_id")))
+
+
+def _start3_actions(env, state, probe, results):
+    updates = state.get("updates") or {}
+    first = updates.get("update-1") or {}
+    summary = state.setdefault("summary", {})
+    two = summary.setdefault("update-2", {})
+    two.update({"after_kernel": probe.get("kernel"), "after_slot": "a", "after_build": probe.get("build_id")})
+    undo = summary.setdefault("undo", {})
+    undo.update({"before_kernel": probe.get("kernel"), "before_slot": "a", "after_slot": "b",
+                 "version": first.get("version"), "build_id": first.get("build_id")})
+    save_state(env, state)
+    env.mark_good()
+    add(results, "mark-good", "Desktop ready; slot A marked good", fz_diag.PASS, "fz-update mark-good")
+    env.rollback()
+    add(results, "rollback", "Undo update-2 (rollback to slot B)", fz_diag.PASS, "fz-update rollback --yes")
+
+
+def _finish_start4(env, state, probe, results, started, stamp, sleep):
+    env.mark_good()
+    add(results, "mark-good", "Desktop ready; slot B marked good", fz_diag.PASS, "fz-update mark-good")
+    summary = state.setdefault("summary", {})
+    undo = summary.setdefault("undo", {})
+    undo.update({"after_kernel": probe.get("kernel"), "after_slot": "b", "after_build": probe.get("build_id")})
+    state["step"] = "start-4"
+    state["step_done"] = True
+    state["start"] = 5
+    save_state(env, state)
+    summary_rows(results, state)
+    add(results, "end", "Ending as asked", fz_diag.INFO, str(state.get("then") or "stay"))
+    written = safe_write_report(env, results, started, stamp, 4, state, probe)
+    try:
+        env.clear_state()
+    except Exception as exc:  # noqa: BLE001
+        add(results, "clear-state", "Clear the cycle state", fz_diag.FAIL, str(exc))
+        written = safe_write_report(env, results, started, stamp, 4, state, probe)
+        raise CycleError("the cycle state could not be cleared: %s" % exc)
+    env.finish(state.get("then") or "stay", written, sleep)
+    return 0
+
+
+def start_cycle(then="poweroff", rearm_bootnext=False, env=None, now=None, sleep=time.sleep):
+    env = env or LiveEnv()
+    now = time.time() if now is None else now
+    started = time.time()
+    stamp = fz_diag.utc_stamp()
+    results = []
+    ok, why = env.make_writable()
+    if not ok:
+        add(results, "stick", "Stick writable", fz_diag.INFO, why)
+    try:
+        resolved, note = env.resolve_then(then)
+    except Exception as exc:  # noqa: BLE001
+        return fail_cycle(env, None, results, started, stamp, 1, None,
+                          "cannot resolve the ending: %s" % exc, "stay", sleep)
+    try:
+        old = env.load_state()
+    except CycleError as exc:
+        return fail_cycle(env, None, results, started, stamp, 1, None, str(exc), resolved, sleep)
+    if old is not None:
+        if not state_is_stale(old, now):
+            return fail_cycle(env, old, results, started, stamp, old.get("start") or 1, None,
+                              "a cycle is already pending (start %s, created %s)"
+                              % (old.get("start"), old.get("created")), old.get("then") or resolved, sleep)
+        print("fz-update-cycle: an earlier cycle older than %d hours was set aside." % (MAX_AGE_S // 3600),
+              flush=True)
+        try:
+            env.clear_state()
+        except CycleError as exc:
+            return fail_cycle(env, old, results, started, stamp, 1, None,
+                              "cannot clear the stale state: %s" % exc, resolved, sleep)
+    state = {"version": STATE_VERSION, "id": stamp, "created": stamp, "created_epoch": now,
+             "then": resolved, "then_note": note, "rearm_bootnext": bool(rearm_bootnext),
+             "start": 1, "step": "start-1", "step_done": False,
+             "updates": {}, "boots": {}, "summary": {}}
+    try:
+        save_state(env, state)
+    except CycleError as exc:
+        return fail_cycle(env, state, results, started, stamp, 1, None,
+                          "cannot write the cycle state: %s" % exc, resolved, sleep)
+    return execute_start(env, state, 1, sleep)
+
+
+def resume_cycle(env=None, now=None, sleep=time.sleep):
+    env = env or LiveEnv()
+    now = time.time() if now is None else now
+    started = time.time()
+    stamp = fz_diag.utc_stamp()
+    results = []
+    try:
+        state = env.load_state()
+    except CycleError as exc:
+        return fail_cycle(env, None, results, started, stamp, 0, None, str(exc), "stay", sleep)
+    if state is None:
+        print("fz-update-cycle: nothing pending.", flush=True)
+        return 0
+    then = state.get("then") or "stay"
+    if state_is_stale(state, now):
+        reason = ("the cycle state is older than %d hours (created %s)"
+                  % (MAX_AGE_S // 3600, state.get("created")))
+        return fail_cycle(env, state, results, started, stamp, state.get("start") or 0, None,
+                          reason, then, sleep)
+    if not state.get("step_done"):
+        reason = "step %s was begun but not finished (crash, hang or power loss)" % state.get("step")
+        return fail_cycle(env, state, results, started, stamp, state.get("start") or 0, None,
+                          reason, then, sleep)
+    start = state.get("start")
+    if start not in (2, 3, 4):
+        return fail_cycle(env, state, results, started, stamp, start or 0, None,
+                          "the cycle state has no valid next start (%r)" % (start,), then, sleep)
+    ok, why = env.make_writable()
+    if not ok:
+        add(results, "stick", "Stick writable", fz_diag.INFO, why)
+    state["start"] = start
+    state["step"] = "start-%d" % start
+    state["step_done"] = False
+    try:
+        save_state(env, state)
+    except CycleError as exc:
+        return fail_cycle(env, state, results, started, stamp, start, None,
+                          "cannot record the start: %s" % exc, then, sleep)
+    return execute_start(env, state, start, sleep)
+
+
+def status(env=None):
+    env = env or LiveEnv()
+    try:
+        state = env.load_state()
+    except CycleError as exc:
+        print("fz-update-cycle: cannot read the state: %s" % exc)
+        return 1
+    if state is None:
+        print("fz-update-cycle: nothing pending.")
+        return 0
+    print("fz-update-cycle: start %s, step %s (%s), created %s, then %s"
+          % (state.get("start"), state.get("step"),
+             "done" if state.get("step_done") else "begun",
+             state.get("created"), state.get("then")))
+    print(json.dumps(state, indent=1, sort_keys=True))
+    return 0
+
+
+def dry_run():
+    print("fz-update-cycle plan (no changes were made):")
+    print("  Start 1 (slot A): check slots, update key and both folders; apply update-1 to slot B; restart")
+    print("  Start 2 (slot B, update-1): wait for the desktop, mark good; apply update-2 to slot A; restart")
+    print("  Start 3 (slot A, update-2): mark good; rollback to slot B; restart")
+    print("  Start 4 (slot B, update-1): mark good; write the summary; clear the state; end as asked")
+    return 0
+
+
+LOCK_PATH = os.environ.get("FZ_UPDATE_CYCLE_LOCK", "/run/fz-update-cycle.lock")
+
+
+def acquire_lock():
+    try:
+        import fcntl
+        os.makedirs(os.path.dirname(LOCK_PATH), exist_ok=True)
+        handle = open(LOCK_PATH, "a+")
+    except (ImportError, OSError):
+        return True, ""
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.seek(0)
+        who = handle.read().strip()
+        handle.close()
+        return None, who or "another fz-update-cycle"
+    handle.seek(0)
+    handle.truncate()
+    handle.write("pid %d, started %s\n" % (os.getpid(), fz_diag.utc_stamp()))
+    handle.flush()
+    return handle, ""
+
+
+def release_lock(handle):
+    if handle is not None and handle is not True:
+        try:
+            handle.close()
+        except OSError:
+            pass
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="fz-update-cycle",
+        description="Hands-off signed update cycle: two updates and one undo, each with a restart.")
+    parser.add_argument("--start", action="store_true", help="start 1: verify, apply update-1 to slot B, restart")
+    parser.add_argument("--resume", action="store_true", help="carry on with the next start after a restart")
+    parser.add_argument("--then", choices=THEN_CHOICES, default="poweroff",
+                        help="how the cycle ends: poweroff (default), windows, or stay")
+    parser.add_argument("--rearm-bootnext", action="store_true", dest="rearm_bootnext",
+                        help="set the firmware's one-time start again before every restart")
+    parser.add_argument("--status", action="store_true", help="print the cycle state")
+    parser.add_argument("--dry-run", action="store_true", dest="dry_run",
+                        help="print the plan and change nothing")
+    args = parser.parse_args(argv)
+    if args.status:
+        return status()
+    if args.dry_run:
+        return dry_run()
+    if args.start and args.resume:
+        print("fz-update-cycle: refused: --start and --resume cannot be combined", file=sys.stderr)
+        return 2
+    if not args.start and not args.resume:
+        parser.print_usage(sys.stderr)
+        return 2
+    lock, holder = acquire_lock()
+    if lock is None:
+        if args.resume:
+            print("fz-update-cycle: another run is active (%s); nothing done." % holder, flush=True)
+            return 0
+        print("fz-update-cycle: another run is active (%s); refused." % holder, file=sys.stderr)
+        return 2
+    try:
+        if args.start:
+            return start_cycle(args.then, args.rearm_bootnext)
+        return resume_cycle()
+    finally:
+        release_lock(lock)
+
+
+if __name__ == "__main__":
+    fz_diag.catch_stop_signals()
+    sys.exit(main())

@@ -41,6 +41,7 @@ The public key is `/etc/froodzos/update.pub` in the root image.  The shipped fil
 Without the switch an image is built as before and has only `KESTREL_A64`.
 
 - `FZ_SLOTS=1 CAND_COMMIT=... CAND_NAME=... CAND_BUILD_ID=... build-candidate.sh all` (or `root uki menu image`) passes `--slots` to `make-menu-release.py`, sets a suitable `FZ_SLOT_B_MIB` for `make-usb-image.sh` (system files plus 64 MiB), and passes `FZ_SLOTS=1` to `build-root.sh`, which enables `fz-update-mark-good.service`.  Resuming with `CAND_RESUME=1` refuses if the existing root and the menu or image stage disagree about `FZ_SLOTS`.
+- `FZ_UPDATE_PUB=<file>` (only with `FZ_SLOTS=1`) puts that Ed25519 public key into the image in place of the placeholder and notes its SHA-256 in the build record.  A private key is refused.  Test images use a throw-away test key and are never published.
 - `FZ_SLOT_B_MIB=<whole MiB> make-usb-image.sh ...` adds an empty FAT32 partition named and labelled `FROODZ_B` directly after `KESTREL_A64`, aligned to 1 MiB, with the GPT backup area kept free.  Sizes that are not whole numbers or are smaller than the image's system files plus 64 MiB are refused.  `FZ_SLOT_B_MIB` unset or 0 keeps the old image byte for byte.
 
 ## Making an update
@@ -65,6 +66,7 @@ The owner still has to choose: where the update private key lives (offline mediu
 - `fz-update mark-good`: set `fz_slot` to the running slot only for a tried slot; no write when the running slot is already the known-good slot.
 - `fz-update rollback --yes`: write `fz_try=<other slot>` after checking the other slot holds a system tree.
 - `apply` and `rollback` need `--yes`; without it they change nothing.
+- `apply`, `mark-good` and `rollback` run one at a time (`/run/fz-update.lock`): a second one waits up to 30 minutes, so the automatic `mark-good` after a start can never undo a choice made at the same moment.
 - The target partition must be on the same disk as the running stick and have the exact label of the target slot (`FROODZ_B` for slot B, `KESTREL_A64` for slot A when running from B).  Internal disks (and any other disk) are refused even with the right label.  The `FROODZ_PERSIST` partition is never searched, mounted or written by this tool.
 
 ## Update history
@@ -100,4 +102,19 @@ On the owner's test stick the persistent partition is P2 at byte offset 17180917
 ## Code notes
 
 - `fz_diag.grubenv_path()` follows `/run/archiso/bootmnt`; `fz-update` instead finds slot A by exact label and reads or writes `KESTREL_A64/boot/grub/grubenv` with the `fz_diag` helpers.
-- `make-usb-image.sh` creates `FROODZ_B` only with `FZ_SLOT_B_MIB` set.  `build-candidate.sh` wires `--slots`, `FZ_SLOT_B_MIB` and `FZ_SLOTS=1` into the menu, image and root; `build-root.sh` enables `fz-update-mark-good.service` only with `FZ_SLOTS=1`.  `tools/make-update.py` makes signed update folders and needs the `openssl` program.
+- `make-usb-image.sh` creates `FROODZ_B` only with `FZ_SLOT_B_MIB` set.  `build-candidate.sh` wires `--slots`, `FZ_SLOT_B_MIB` and `FZ_SLOTS=1` into the menu, image and root; `build-root.sh` enables `fz-update-mark-good.service` and `fz-update-cycle.service` only with `FZ_SLOTS=1`.  `tools/make-update.py` makes signed update folders and needs the `openssl` program.
+
+## Update cycle on the laptop
+
+`fz-update-cycle` runs the hands-off update proof on the real laptop: two signed updates in a row and one undone update, each with a restart. The state file is `FroodzOS-autorun/update-cycle.json` on copy A (`KESTREL_A64`), so both copies see it; the folders `update-1` and `update-2` live on a third partition of the same stick labelled `FZ_UPDATES` (FAT32), mounted read-only under `/run` while they are used.
+
+- Start 1 (slot A): checks slots, the update key and both folders with `fz-update verify`; applies `update-1` to slot B; restarts.
+- Start 2 (slot B, build of `update-1`): waits for the desktop, marks the slot good, applies `update-2` to slot A; restarts.
+- Start 3 (slot A, build of `update-2`): marks the slot good, runs `fz-update rollback --yes`; restarts.
+- Start 4 (slot B again, build of `update-1`): marks the slot good, writes the summary, clears the state and ends as asked (`windows`, `poweroff` or `stay`).
+
+Every start writes its step into the state file before it acts. A step that was begun but not finished, a wrong slot or build id, a missing charger, a failed verify, apply, mark-good or rollback, a failed arming of the menu one-shot entry or the firmware one-time start, or a cycle older than 12 hours ends the cycle as FAIL: nothing more is applied, the summary is written, the state is cleared and the laptop ends as asked. Each start writes `Logs/boot-<id>/fz-update-cycle-<UTC>.json` and `.txt`; the last start's text report has one line each for update 1, update 2 and undo, with the kernels before and after.
+
+From Windows: `tools/fz-stick-test.ps1 OneShot -Yes -Then windows -Restart -UpdateCycle`. The request field is `"update_cycle": true` and cannot be combined with load, recovery, gate05, fan_compare, android or extra. `fz-update-cycle.service` runs `fz-update-cycle --resume` only with `fz_test_autorun=1` on the kernel command line and exits at once when copy A has no state file.
+
+What is NOT proven yet: the laptop run itself is still to come. `tests/test_fz_update_cycle.py` covers the state machine and its failure paths on a fake environment, and `builder/public-image/qemu-slots.py` covers the same update idea in QEMU, but no real laptop has run these four starts.

@@ -34,6 +34,14 @@ C=${FZ_CANDIDATE_DIR:-/mnt/d/FroodzOS-ARM64/maverick-dev-candidate-20261110}   #
 VER=${CAND_VER:-0.5.0-dev.1}
 case "${FZ_SLOTS:-}" in ''|0|1) ;; *) echo "FZ_SLOTS must be 1 or unset" >&2; exit 2 ;; esac
 SLOTS=${FZ_SLOTS:-0}
+# FZ_UPDATE_PUB=<file>: the public update key of this image. Without it the placeholder stays and every update is refused.
+UPDATE_PUB=${FZ_UPDATE_PUB:-}
+if [ -n "$UPDATE_PUB" ]; then
+  [ "$SLOTS" = 1 ] || { echo "FZ_UPDATE_PUB needs FZ_SLOTS=1" >&2; exit 2; }
+  [ -f "$UPDATE_PUB" ] || { echo "FZ_UPDATE_PUB: no such file" >&2; exit 2; }
+  ! grep -q "PRIVATE" "$UPDATE_PUB" || { echo "FZ_UPDATE_PUB holds a private key" >&2; exit 2; }
+  openssl pkey -pubin -in "$UPDATE_PUB" -noout -text 2>/dev/null | grep -qi "ed25519" || { echo "FZ_UPDATE_PUB is not an Ed25519 public key" >&2; exit 2; }
+fi
 case "${FZ_EPOCH:-}" in
   '') EPOCH_SET=0 ;;
   *[!0-9]*) echo "FZ_EPOCH must be digits only (seconds since 1970)" >&2; exit 2 ;;
@@ -157,7 +165,7 @@ stage_root() {
   echo "extra packages: $pkgs"
   env LOWERSFS="$LOWER_SFS" PINSHA="$LOWER_SHA" FZ_ADD_ONLY=1 OUTNAME="$NAME" VER_ID="$VER" BUILD_ID="$CAND_BUILD_ID" \
       PKGS="$pkgs" OVL="$PI/rootfs-overlay" FZ_KERNEL_BACKSTOP_FILE="$pin" FZ_NEXT_KERNEL_DIR="$NEXT_DIR" FZ_NEXT_KERNEL_PIN="$npin" \
-      FZ_SLOTS="$SLOTS" \
+      FZ_SLOTS="$SLOTS" FZ_UPDATE_PUB="$UPDATE_PUB" \
       bash "$PI/build-root.sh" > "$W/root-build.log" 2>&1
   rc=$?
   tail -n 6 "$W/root-build.log"
@@ -168,6 +176,10 @@ stage_root() {
   if [ "$SLOTS" = 1 ]; then
     grep -q "update slots: fz-update-mark-good.service enabled" "$W/root-build.log" || die "fz-update-mark-good.service was not enabled"
     rec "slots 1"
+  fi
+  if [ -n "$UPDATE_PUB" ]; then
+    grep -q "update key installed" "$W/root-build.log" || die "the update key was not installed"
+    rec "update key sha256 $(sha "$UPDATE_PUB")"
   fi
   if [ -n "$EXPECT_PACKAGES" ]; then
     if cmp -s "$EXPECT_PACKAGES" "$B/$NAME-installed.txt"; then

@@ -106,15 +106,25 @@ def signed_folder(folder, files, version, key):
     run('openssl', 'pkeyutl', '-sign', '-inkey', key, '-rawin', '-in', folder / 'manifest.json', '-out', folder / 'manifest.sig')
 
 
+def second_copy(table):
+    """(start, size) in bytes of the image's own FROODZ_B partition in an sfdisk JSON table, or None."""
+    found = [p for p in json.loads(table)['partitiontable']['partitions'] if p.get('name') == 'FROODZ_B']
+    if len(found) > 1:
+        raise SystemExit('the image has more than one partition FROODZ_B')
+    return (found[0]['start'] * SECTOR, found[0]['size'] * SECTOR) if found else None
+
+
 def make_disk(image, disk, menu, work):
-    """The image plus an empty FROODZ_B partition behind it, the slots menu, the tool and two signed updates."""
+    """The image with an empty FROODZ_B (its own one, or one added behind it), the slots menu, the tool and two signed updates."""
     shutil.copyfile(image, disk)
-    start = (image.stat().st_size + 2 ** 20 - 1) // 2 ** 20 * 2 ** 20
-    os.truncate(disk, start + (B_MIB + 2) * 2 ** 20)
-    run('sfdisk', '-q', '--relocate', 'gpt-bak-std', disk)
-    subprocess.run(['sfdisk', '-q', '--append', str(disk)], check=True, text=True,
-                   input='start=%d, size=%d, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n' % (start // SECTOR, B_MIB * 2 ** 20 // SECTOR))
-    run('mkfs.vfat', '-F', '32', '-n', 'FROODZ_B', '--offset', start // SECTOR, disk, B_MIB * 1024)
+    table = subprocess.run(['sfdisk', '-J', str(disk)], check=True, stdout=subprocess.PIPE, text=True).stdout
+    if not second_copy(table):
+        start = (image.stat().st_size + 2 ** 20 - 1) // 2 ** 20 * 2 ** 20
+        os.truncate(disk, start + (B_MIB + 2) * 2 ** 20)
+        run('sfdisk', '-q', '--relocate', 'gpt-bak-std', disk)
+        subprocess.run(['sfdisk', '-q', '--append', str(disk)], check=True, text=True,
+                       input='start=%d, size=%d, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n' % (start // SECTOR, B_MIB * 2 ** 20 // SECTOR))
+        run('mkfs.vfat', '-F', '32', '-n', 'FROODZ_B', '--offset', start // SECTOR, disk, B_MIB * 1024)
     a = str(disk) + '@@1M'
     test = work / 'slot-test'
     files = {}

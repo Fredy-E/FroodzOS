@@ -66,6 +66,7 @@ class SlotFixture:
         env.update({
             "PYTHONDONTWRITEBYTECODE": "1",
             "FZ_UPDATE_BOOTMNT": str(boot_dir),
+            "FZ_UPDATE_LOCK": str(self.slot_a.parent / "update.lock"),
             "FZ_UPDATE_SLOT_A": str(self.slot_a),
             "FZ_UPDATE_SLOT_B": str(self.slot_b),
             "FZ_UPDATE_BOOT_DEV": boot_dev,
@@ -387,6 +388,27 @@ class WaitForDesktop(unittest.TestCase):
             Path(tmp, "12").mkdir()
             Path(tmp, "12", "comm").write_text("plasmashell\n")
             self.assertTrue(self.tool.desktop_running(tmp))
+
+
+class OneChangeAtATime(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "file locks need Linux")
+    def test_a_second_change_waits_and_gives_up_only_after_the_limit(self):
+        import fcntl
+        with tempfile.TemporaryDirectory(prefix="fz-update-lock-") as tmp:
+            fx = SlotFixture(tmp)
+            fx.set_grubenv({"fz_slot": "a"})
+            fx.active = "b"
+            env = fx.env()
+            with open(env["FZ_UPDATE_LOCK"], "a") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                waiting = subprocess.Popen([sys.executable, "-B", str(SCRIPT), "mark-good"], env=env,
+                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    waiting.wait(timeout=3)
+                self.assertEqual("a", fx.grubenv_vars()["fz_slot"])
+            out, _ = waiting.communicate(timeout=30)
+            self.assertEqual(0, waiting.returncode, out)
+            self.assertEqual("b", fx.grubenv_vars()["fz_slot"])
 
 
 class OpensslUpdateTests(unittest.TestCase):

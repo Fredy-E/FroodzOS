@@ -1,0 +1,17 @@
+[Unit]
+Description=FroodzOS: carry on the signed update cycle after a restart
+# Only on the test menu entries; without a state file on copy A the tool exits at once.
+ConditionKernelCommandLine=fz_test_autorun=1
+# Never at the same time as the one-boot test or the automatic start from Windows: start 1 comes only from fz-04-autorun.
+After=fz-persist.service fz-smartlog.service NetworkManager.service systemd-user-sessions.service fz-04-all-resume.service fz-04-autorun.service
+Wants=fz-persist.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/fz-update-cycle --resume
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target
