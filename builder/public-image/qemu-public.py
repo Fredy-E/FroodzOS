@@ -418,9 +418,16 @@ UNITS_CMD = (b'echo ===UNITS===; systemctl is-enabled fz-touchpad; '
 
 
 def chosen_entry_words(cfg, index):
-    """BOOT_IMAGE and options of the linux line of menu entry `index` (0-based); GRUB variables are left out."""
+    """BOOT_IMAGE and options of the linux line of menu entry `index` (0-based); GRUB variables are left out.
+    The two words that fz_pick_slot fills in get their copy A values: an untouched image always starts copy A."""
     blocks = re.split(r'(?m)^menuentry ', cfg)[1:]
-    line = re.search(r'(?m)^\s*linux\s+(\S+)\s+(.*)$', blocks[index]) if index < len(blocks) else None
+    block = blocks[index] if index < len(blocks) else ''
+    slot = re.search(r'(?ms)^function fz_pick_slot \{\n(.*?)^\}', cfg)
+    for name in ('fz_uki_root', 'fz_archisolabel') if slot else ():
+        first = re.search(r'(?m)^\s*set %s=(\S*)\s*$' % name, slot.group(1))
+        if first:
+            block = block.replace('$' + name, first.group(1))
+    line = re.search(r'(?m)^\s*linux\s+(\S+)\s+(.*)$', block)
     return ['BOOT_IMAGE=' + line.group(1)] + [w for w in line.group(2).split() if not w.startswith('$')] if line else []
 
 
