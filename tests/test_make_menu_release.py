@@ -20,7 +20,7 @@ DESKTOP = (
     'copytoram=n cow_spacesize=2G $platform_cmdline console=tty1 loglevel=4 panic=0 '
     '$fz_dispcc kestrel_textboot=1 kestrel_console=tty1 kestrel_graphics=1 '
     'systemd.unit=multi-user.target systemd.show_status=1 kestrel_efilog=0 '
-    'kestrel_graphics_unbounded=1 sysctl.kernel.apparmor_restrict_unprivileged_userns=0 $fz_touchpad_opt'
+    'kestrel_graphics_unbounded=1 sysctl.kernel.apparmor_restrict_unprivileged_userns=0 $fz_touchpad_opt $fz_return_opt'
 )
 SELFTEST = DESKTOP.replace('cow_spacesize=2G', 'cow_spacesize=3G') + (
     ' fz_sound=1 fz_persist=1 fz_test_autorun=1')
@@ -51,12 +51,16 @@ menuentry 'Windows (internal disk)' --id fz_windows {
 }"""
 NEXT_ENTRY_BLOCK = """\
 insmod loadenv
-load_env next_entry
+load_env next_entry fz_return
 if [ -n "$next_entry" ]; then
     set default="$next_entry"
     set timeout=3
+    if [ "$fz_return" = 1 ]; then
+        set fz_return_opt='fz_return=1 panic=10 softlockup_panic=1 watchdog_thresh=30 systemd.watchdog_sec=60'
+    fi
     set next_entry=
-    save_env next_entry
+    set fz_return=
+    save_env next_entry fz_return
 fi
 """
 

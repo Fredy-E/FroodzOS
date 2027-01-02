@@ -20,6 +20,27 @@ tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Load] [-Recovery] 
 
 Details of each part: [DIAGNOSTICS-0.4.md](DIAGNOSTICS-0.4.md#hands-off-from-windows-and-back-fz-04-autorun-toolsfz-stick-testps1).
 
+## Every unattended start comes back to Windows (`fz-return`)
+
+`Run`/`OneShot`, and every restart a running test asks for, write `fz_return=1` next to `next_entry` in the stick's
+`grubenv`. The menu then adds `fz_return=1 panic=10 softlockup_panic=1 watchdog_thresh=30 systemd.watchdog_sec=60`
+to that one start. Starting the stick by hand, or with `Start -Entry`, adds nothing.
+
+| What goes wrong | What brings the laptop back |
+| --- | --- |
+| The test never starts, or is refused | `fz-return`: restart after 5 minutes with no test running |
+| The test never ends | `fz-return`: restart after 100 minutes |
+| The kernel crashes or a processor stops responding | `panic=10` restarts after 10 seconds |
+| The whole laptop freezes | the hardware watchdog (not proven on this laptop yet: run `-ProveWatchdog`) |
+| The shutdown hangs | forced after 5 minutes (`reboot.target`, `poweroff.target`) |
+
+`fz-return` says on the screen why it is restarting and waits 60 seconds. To stay: `sudo systemctl stop fz-return`.
+A test asked to end with `-Then stay` switches it off by itself. It leaves a line in
+`FroodzOS-autorun/return-guard.txt` (printed by `Report`) and one line every 30 seconds in this start's
+`Logs/boot-.../return-guard.log`, which shows how far a start got when it froze.
+
+Not covered: a hang before FroodzOS's services start (in the early boot there is no watchdog yet).
+
 ## The 0.4 self-test entry on the release menu
 
 The release menu (`builder/public-image/make-menu-release.py`) now carries the entries the 0.4 self-test needs, so

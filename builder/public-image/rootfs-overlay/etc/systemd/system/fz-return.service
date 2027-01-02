@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[Unit]
+Description=FroodzOS: an unattended start always comes back to Windows
+# fz_return=1 is only on a one-time start asked for by the test tool or by a running test (set by the stick's menu)
+ConditionKernelCommandLine=fz_return=1
+After=fz-persist.service fz-smartlog.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/fz-return
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

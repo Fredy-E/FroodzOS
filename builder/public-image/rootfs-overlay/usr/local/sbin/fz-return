@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""fz-return - an unattended start of the stick must always come back to Windows.
+
+The stick's menu adds fz_return=1 to the kernel line of a one-time start that the test tool on Windows, or a running
+test, asked for; only then fz-return.service runs this.  It restarts into Windows when no test has been running for
+IDLE_S, or when the start has lasted CAP_S, and says so on the screen first.  Starting the stick by hand never carries
+the flag.  To stay:  sudo systemctl stop fz-return
+
+    fz-return                    the watch
+    fz-return --prove-watchdog   one deliberate check: stop feeding the hardware watchdog and see whether it restarts
+                                 the laptop (fz-04-autorun calls this only when Windows asked for it)
+"""
+import argparse
+import os
+import struct
+import sys
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "lib", "fz-diag")))
+import fz_diag  # noqa: E402
+
+TEST_UNITS = ("fz-04-autorun.service", "fz-04-all-resume.service", "fz-04-recovery-autorun.service",
+              "fz-update-cycle.service")
+TEST_LOCKS = (os.environ.get("FZ_04_ALL_LOCK", "/run/fz-04-all.lock"),
+              os.environ.get("FZ_UPDATE_CYCLE_LOCK", "/run/fz-update-cycle.lock"))
+IDLE_S = 300        # this long with no test running and no boot job left: the test is not coming
+CAP_S = 6000        # the longest real start is the 45-minute load gate with its setup; 100 minutes is a hang
+TICK_S = 30
+WARN_S = 60
+WDT_SECONDS = 30
+WDT_WAIT_S = 120
+WDIOC_SETTIMEOUT = 0xC0045706
+WATCHDOG = os.environ.get("FZ_RETURN_WATCHDOG", "/dev/watchdog0")
+
+
+def uptime():
+    try:
+        return float(fz_diag.read("/proc/uptime").split()[0])
+    except (IndexError, ValueError):
+        return 0.0
+
+
+def locked(path):
+    """True when a test process holds this one-run lock."""
+    try:
+        import fcntl
+        with open(path, "r") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return True
+    except (ImportError, OSError):
+        pass
+    return False
+
+
+def busy():
+    """What is still working, as short words; an empty list when nothing is."""
+    found = []
+    rc, out = fz_diag.run(["systemctl", "show", "--property=NJobs", "--value"])
+    if rc == 0 and out not in ("", "0"):
+        found.append("boot-jobs=%s" % out)
+    _, out = fz_diag.run(["systemctl", "is-active"] + list(TEST_UNITS))   # one line per unit, in order
+    for unit, state in zip(TEST_UNITS, out.split()):
+        if state in ("active", "activating", "reloading", "deactivating"):
+            found.append(unit.rsplit(".", 1)[0])
+    found.extend(os.path.basename(path) for path in TEST_LOCKS if locked(path))
+    return found
+
+
+def stay_asked():
+    return os.path.exists(fz_diag.RETURN_STAY)
+
+
+def append_to_stick(name, line):
+    """Best effort: one line in FroodzOS-autorun/<name> on copy A, on the disk before this returns."""
+    try:
+        with fz_diag.copy_a(write=True) as base:
+            folder = os.path.join(base, "FroodzOS-autorun")
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, name), "a", encoding="utf-8") as fh:
+                fh.write("%s boot %s: %s\n" % (fz_diag.utc_stamp(), fz_diag.boot_id(), line))
+                fh.flush()
+                os.fsync(fh.fileno())
+        return True
+    except (OSError, fz_diag.CopyARefused):
+        return False
+
+
+def heartbeat(text):
+    """The last sign of life of a start that may hang: one line a tick in this boot's log folder on the stick."""
+    for folder in fz_diag.report_dirs("", create=True)[:1]:
+        try:
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, "return-guard.log"), "a", encoding="utf-8") as fh:
+                fh.write("%s up=%.0fs %s\n" % (fz_diag.utc_stamp(), uptime(), text))
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError:
+            pass
+
+
+def announce(text):
+    print("fz-return: %s" % text, flush=True)
+    fz_diag.run(["wall", "--nobanner", "FroodzOS: %s" % text], timeout=10)
+    fz_diag.run([fz_diag.tool_path("fz-04-all", HERE), "--notice", text], timeout=20)
+
+
+def end_start():
+    """Restart into Windows (or power off when that cannot be arranged, so the laptop never just sits)."""
+    command = "reboot" if fz_diag.arrange_windows_restart() else "poweroff"
+    rc, out = fz_diag.run(["systemctl", "--no-block", command], timeout=60)
+    if rc != 0:
+        fz_diag.clear_next_boot_entry()
+        print("fz-return: %s failed (%s); the laptop stays on." % (command, out), flush=True)
+    return rc
+
+
+def watch(sleep=time.sleep, clock=uptime):
+    idle_since = None
+    while True:
+        if stay_asked():
+            heartbeat("asked to stay on; the watch ends")
+            return 0
+        now, working = clock(), busy()
+        heartbeat("working: %s" % (", ".join(working) or "nothing"))
+        if now >= CAP_S:
+            why = "this start has lasted %d minutes" % (now // 60)
+            break
+        if working:
+            idle_since = None
+        elif idle_since is None:
+            idle_since = now
+        elif now - idle_since >= IDLE_S:
+            why = "no test has run for %d minutes" % (IDLE_S // 60)
+            break
+        sleep(TICK_S)
+    announce("This was an unattended start and %s. Restarting into Windows in %d seconds. To stay here: "
+             "sudo systemctl stop fz-return" % (why, WARN_S))
+    sleep(WARN_S)
+    if stay_asked():
+        return 0
+    append_to_stick("return-guard.txt", "came back by itself: %s" % why)
+    return end_start()
+
+
+def feed_nothing(sleep):
+    """Open the watchdog with a short timeout and never feed it.  Returns only when it did not restart the laptop."""
+    import fcntl
+    fd = os.open(WATCHDOG, os.O_WRONLY)
+    try:
+        fcntl.ioctl(fd, WDIOC_SETTIMEOUT, struct.pack("i", WDT_SECONDS))
+        os.sync()
+        sleep(WDT_WAIT_S)
+    finally:
+        try:
+            os.write(fd, b"V")      # the magic close: still here, so switch it off again
+        finally:
+            os.close(fd)
+
+
+def prove_watchdog(sleep=time.sleep):
+    if not append_to_stick("watchdog-proof.txt", "ARMED: not feeding the hardware watchdog for %d s; if no line follows "
+                           "this one, it restarted the laptop" % WDT_SECONDS):
+        print("fz-return: the stick cannot be written; the watchdog check is not started.", flush=True)
+        return end_start()
+    fz_diag.run(["modprobe", "sbsa_gwdt"])
+    # systemd feeds the watchdog on this start: make it let go for this one check
+    fz_diag.run(["busctl", "set-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                 "org.freedesktop.systemd1.Manager", "RuntimeWatchdogUSec", "t", "0"])
+    # a hardware restart is a power cut for the stick: stop the log writers and make it read-only first (best effort)
+    fz_diag.run(["systemctl", "stop", "fz-return.service", "fz-smartlog.service", "kestrel-usb-log.service"], timeout=60)
+    os.sync()
+    fz_diag.run(["mount", "-o", "remount,ro", fz_diag.BOOTMNT], timeout=60)
+    try:
+        feed_nothing(sleep)
+        result = "SURVIVED: the hardware watchdog did not restart the laptop"
+    except (OSError, ImportError) as exc:
+        result = "NOT RUN: the watchdog could not be used (%s)" % exc
+    fz_diag.ensure_stick_writable()
+    append_to_stick("watchdog-proof.txt", result)
+    return end_start()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Bring an unattended start of the stick back to Windows.")
+    parser.add_argument("--prove-watchdog", action="store_true", help="check that the hardware watchdog restarts us")
+    args = parser.parse_args(argv)
+    if os.geteuid() != 0:
+        print("fz-return: run as root.", file=sys.stderr)
+        return 2
+    return prove_watchdog() if args.prove_watchdog else watch()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

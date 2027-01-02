@@ -31,6 +31,10 @@
                -FanCompare, -Android, -Full or -Extra. Before arming it checks that the stick's disk has partitions
                labelled FROODZ_B and FZ_UPDATES and, when FZ_UPDATES has a drive letter, that update-1 and update-2
                both hold manifest.json and manifest.sig; the request carries update_cycle only when it is given.
+               -ProveWatchdog is a start of its own that stops feeding the hardware watchdog on purpose, to show whether
+               it restarts the laptop; Report then prints PASS or FAIL. It cannot be combined with other tests.
+               Every start that Run arms comes back to Windows by itself (FroodzOS fz-return): when no test runs for
+               5 minutes, or after 100 minutes. Start -Entry (looking around by hand) is not marked that way.
                -Full is all of them in one word: -Load -Gate05 -Android -Recovery.
                -NewKernel is kept for old sticks (fz_selftest_next); on a new stick it is the normal self-test.
                -PreviousKernel selects fz_selftest_prev; both together are refused.
@@ -93,6 +97,7 @@ param(
     [switch]$FanCompare,
     [switch]$Android,
     [switch]$UpdateCycle,
+    [switch]$ProveWatchdog,
     [switch]$Full,
     [ValidateSet('fan', 'fantest', 'bluetooth', 'audio', 'speakers', 'firewall', 'keepguard', 'openfiles')]
     [string[]]$Extra,
@@ -126,6 +131,7 @@ $WindowsTestFiles = '7z2606-arm64.exe', '7z2606-x64.exe', 'SumatraPDF-3.6.1-arm6
 if ($NewKernel -and $PreviousKernel) { throw 'Refusing: -NewKernel and -PreviousKernel cannot be combined.' }
 if ($Full) { $Load = $true; $Gate05 = $true; $Android = $true; $Recovery = $true }
 if ($UpdateCycle -and ($Load -or $Recovery -or $Gate05 -or $FanCompare -or $Android -or $Full -or $PSBoundParameters.ContainsKey('Extra'))) { throw 'Refusing: -UpdateCycle cannot be combined with -Load, -Recovery, -Gate05, -FanCompare, -Android, -Full or -Extra.' }
+if ($ProveWatchdog -and ($Load -or $Recovery -or $Gate05 -or $FanCompare -or $Android -or $Full -or $UpdateCycle -or $PSBoundParameters.ContainsKey('Extra'))) { throw 'Refusing: -ProveWatchdog is a start of its own and cannot be combined with other tests.' }
 $Gate05Minutes = $Minutes
 if ($Gate05 -and -not $PSBoundParameters.ContainsKey('Minutes')) { $Gate05Minutes = 45 }
 if ($FanCompare -and -not $Gate05) { throw 'Refusing: -FanCompare needs -Gate05.' }
@@ -266,8 +272,9 @@ function Clear-NextEntry {
     $path = Join-Path $Stick.Root 'boot\grub\grubenv'
     if (-not (Test-Path -LiteralPath $path)) { return }
     $vars = Read-GrubEnv $path
-    if ($vars.Contains('next_entry')) {
+    if ($vars.Contains('next_entry') -or $vars.Contains('fz_return')) {
         $vars.Remove('next_entry')
+        $vars.Remove('fz_return')
         Write-GrubEnv $path $vars
         Write-Output "Cleared the stick's one-shot menu setting."
     }
@@ -296,10 +303,12 @@ function Get-SelftestTarget {
 }
 
 function Set-NextEntry {
-    param($Stick, [string]$EntryId)
+    # -Return marks an unattended start: FroodzOS then always comes back to Windows (fz-return)
+    param($Stick, [string]$EntryId, [switch]$Return)
     $path = Join-Path $Stick.Root 'boot\grub\grubenv'
     $vars = Read-GrubEnv $path
     $vars['next_entry'] = $EntryId
+    if ($Return) { $vars['fz_return'] = '1' } else { $vars.Remove('fz_return') }
     Write-GrubEnv $path $vars
     Write-Output ("Set the stick's one-shot menu entry to {0} (the first boot after the one-time start)." -f $EntryId)
 }
@@ -515,7 +524,7 @@ function Invoke-Run {
     Repair-EntryTarget $Stick $entry
     Repair-Marker $Stick.Root
     if ($target) {
-        Set-NextEntry $Stick $target
+        Set-NextEntry $Stick $target -Return
     } else {
         Clear-NextEntry $Stick
     }
@@ -528,6 +537,7 @@ function Invoke-Run {
     if ($FanCompare) { $request['fan_compare'] = $true }
     if ($Android) { $request['android'] = $true }
     if ($UpdateCycle) { $request['update_cycle'] = $true }
+    if ($ProveWatchdog) { $request['watchdog_proof'] = $true }
     if ($Extra) {
         if (@($Extra | Select-Object -Unique).Count -ne @($Extra).Count) { throw 'Refusing: -Extra repeats a test id.' }
         $request['extra'] = @($Extra)
@@ -536,6 +546,10 @@ function Invoke-Run {
     [IO.File]::WriteAllText((Join-Path $dir 'request.json'), $json, (New-Object Text.UTF8Encoding($false)))
     $last = Join-Path $dir 'last-result.txt'
     if (Test-Path -LiteralPath $last) { Remove-Item -LiteralPath $last }     # the stick writes a new one when it starts
+    foreach ($name in @('return-guard.txt') + $(if ($ProveWatchdog) { @('watchdog-proof.txt') })) {
+        $old = Join-Path $dir $name
+        if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old }
+    }
     Write-VolumeCache -DriveLetter $Stick.Letter -ErrorAction SilentlyContinue
     Set-OneTimeStart $entry $Stick
     $bad = @(Get-ArmedProblems $Stick.Root $json $(if ($target) { $target }) $entry.Id (Invoke-Bcdedit @('/enum', '{fwbootmgr}')))
@@ -618,6 +632,16 @@ switch ($Action) {
         if (Test-Path -LiteralPath $last) { Write-Output ("Automatic start: {0}" -f (Get-Content -LiteralPath $last -Raw).Trim()) }
         elseif (Test-Path -LiteralPath (Join-Path $stick.Root 'FroodzOS-autorun\request.json')) {
             Write-Output 'Automatic start: the request is still waiting on the stick, so the test has not started.'
+        }
+        $guard = Join-Path $stick.Root 'FroodzOS-autorun\return-guard.txt'
+        if (Test-Path -LiteralPath $guard) { Write-Output ("Return guard: {0}" -f (Get-Content -LiteralPath $guard -Raw).Trim()) }
+        $proof = Join-Path $stick.Root 'FroodzOS-autorun\watchdog-proof.txt'
+        if (Test-Path -LiteralPath $proof) {
+            $line = @(Get-Content -LiteralPath $proof | Where-Object { $_.Trim() })[-1]
+            $verdict = if ($line -match ': ARMED:') { 'PASS: the hardware watchdog restarted the laptop' }
+                       elseif ($line -match ': SURVIVED:') { 'FAIL: the hardware watchdog did not restart the laptop' }
+                       else { 'NOT RUN' }
+            Write-Output ("Watchdog check: {0}  ({1})" -f $verdict, $line)
         }
         $logs = Join-Path $stick.Root 'Logs'
         $latest = Get-ChildItem -LiteralPath $logs -Recurse -Filter 'fz-04-all-*.txt' -ErrorAction SilentlyContinue |

@@ -328,7 +328,7 @@ class LiveEnv:
         try:
             with self._slot_a(True) as slot_a:
                 path = os.path.join(slot_a, "boot", "grub", "grubenv")
-                UPDATE.update_grubenv(path, lambda variables: variables.__setitem__("next_entry", entry))
+                UPDATE.update_grubenv(path, lambda variables: fz_diag.menu_one_shot(variables, entry))
             return True, ""
         except (UPDATE.UpdateError, OSError, CycleError) as exc:
             return False, str(exc)
@@ -338,7 +338,7 @@ class LiveEnv:
             with self._slot_a(True) as slot_a:
                 path = os.path.join(slot_a, "boot", "grub", "grubenv")
                 if os.path.exists(path):
-                    UPDATE.update_grubenv(path, lambda variables: variables.pop("next_entry", None))
+                    UPDATE.update_grubenv(path, fz_diag.menu_no_one_shot)
         except (UPDATE.UpdateError, OSError, CycleError):
             pass
 

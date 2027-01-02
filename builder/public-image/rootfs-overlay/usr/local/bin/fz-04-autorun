@@ -36,6 +36,9 @@ abort 95 C, charger required); "minutes" then sets its duration.  "fan_compare" 
 "android" (optional, default false) adds the fz-waydroid app-lifecycle check on boot 1 and after boot 2; it never
 downloads and never runs fz-waydroid init.
 
+"watchdog_proof" (optional, default false) runs only fz-return --prove-watchdog: stop feeding the hardware watchdog
+and see whether it restarts the laptop.  It cannot be combined with any other test.
+
 "update_cycle" (optional, default false) starts fz-update-cycle --start --then <then> in place of fz-04-all: the
 hands-off proof of two signed updates and one undone update, each with a restart.  It cannot be combined with
 load, recovery, gate05, fan_compare, android or extra.
@@ -56,7 +59,8 @@ import fz_diag  # noqa: E402
 TOOL = "fz-04-autorun"
 REQUEST_VERSION = 1
 ALLOWED_KEYS = frozenset(("version", "id", "created_epoch", "load", "recovery", "gate05", "fan_compare",
-                          "android", "update_cycle", "minutes", "then", "rearm", "extra"))
+                          "android", "update_cycle", "minutes", "then", "rearm", "extra",
+                          "watchdog_proof"))
 MAX_REQUEST_AGE_S = 12 * 3600    # by the clock
 REFUSED_RC = 2                   # fz-04-all: refused before any test ran
 GIVE_UP_S = 60                   # time to read the reason before the laptop leaves
@@ -79,6 +83,10 @@ def request_path():
 
 def all_tool():
     return os.environ.get("FZ_04_ALL_TOOL") or fz_diag.tool_path("fz-04-all", HERE)
+
+
+def return_tool():
+    return os.environ.get("FZ_RETURN_TOOL") or fz_diag.tool_path("fz-return", HERE)
 
 
 def cycle_tool():
@@ -130,6 +138,9 @@ def validate(raw, now=None):
     update_cycle = data.get("update_cycle", False)
     if not isinstance(update_cycle, bool):
         return None, "update_cycle must be true or false"
+    watchdog_proof = data.get("watchdog_proof", False)
+    if not isinstance(watchdog_proof, bool):
+        return None, "watchdog_proof must be true or false"
     extra = data.get("extra", [])
     if not isinstance(extra, list):
         return None, "extra must be a list of test ids"
@@ -156,6 +167,8 @@ def validate(raw, now=None):
             conflicts.append("extra")
         if conflicts:
             return None, "update_cycle cannot be combined with %s" % ", ".join(conflicts)
+    if watchdog_proof and (load or recovery or gate05 or fan_compare or android or update_cycle or extra):
+        return None, "watchdog_proof is a start of its own and cannot be combined with other tests"
     if fan_compare:
         low_minutes, high_minutes = FAN_COMPARE_MIN_MINUTES, FAN_COMPARE_MAX_MINUTES
         default_minutes = FAN_COMPARE_DEFAULT_MINUTES
@@ -180,7 +193,7 @@ def validate(raw, now=None):
         return None, "the request is more than %d hours old; it is stale" % (MAX_REQUEST_AGE_S // 3600)
     return {"id": ident, "then": then, "load": load, "recovery": recovery, "gate05": gate05,
             "fan_compare": fan_compare, "android": android, "update_cycle": update_cycle,
-            "minutes": float(minutes), "rearm": rearm, "extra": list(extra)}, ""
+            "minutes": float(minutes), "rearm": rearm, "extra": list(extra), "watchdog_proof": watchdog_proof}, ""
 
 
 def archive(request_id, outcome):
@@ -283,6 +296,8 @@ def check():
         extra += ", Android app lifecycle check"
     if request["update_cycle"]:
         extra += ", update cycle (two updates and one undo, four starts)"
+    if request["watchdog_proof"]:
+        extra += ", hardware watchdog check"
     if request["extra"]:
         extra += ", extra tests: %s" % ", ".join(request["extra"])
     print("fz-04-autorun: a request is pending: id %s, %sload%s, then %s%s."
@@ -296,14 +311,9 @@ def give_up(then):
     Windows asked instead of leaving it on the console."""
     record("NOT STARTED: the test tool refused to start; ending as requested (%s)" % then)
     if then == "stay":
+        fz_diag.keep_here()
         return
-    command = "poweroff"
-    if then == "windows":
-        if fz_diag.windows_boots_next():
-            fz_diag.clear_next_boot_entry()
-            command = "reboot"
-        elif fz_diag.windows_entry_available() and fz_diag.set_next_boot_entry(fz_diag.WINDOWS_ENTRY_ID)[0]:
-            command = "reboot"
+    command = "reboot" if then == "windows" and fz_diag.arrange_windows_restart() else "poweroff"
     print("fz-04-autorun: the test did not start; %s in %d s.  To stay here:  sudo systemctl stop fz-04-autorun.service"
           % ("restarting into Windows" if command == "reboot" else "powering off", GIVE_UP_S), flush=True)
     time.sleep(GIVE_UP_S)
@@ -333,6 +343,8 @@ def run():
     if not ok:
         return not_started("not starting: %s" % why)
     record("started request %s" % request["id"])
+    if request["watchdog_proof"]:
+        return subprocess.call([return_tool(), "--prove-watchdog"])    # ends the start by itself
     if request["update_cycle"]:
         argv = [cycle_tool(), "--start", "--then", request["then"]]
         if request["rearm"]:

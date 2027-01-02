@@ -1504,6 +1504,7 @@ def finish(then, written, sleep=time.sleep):
         print("The laptop stays on because no report could be saved to the stick.", flush=True)
         return "stay"
     if then == "stay":
+        fz_diag.keep_here()
         print("\nAll done. The laptop stays on; read the reports on the stick.", flush=True)
         return "stay"
     action, doing, command = "Power off", "Powering off", "poweroff"
@@ -1530,6 +1531,7 @@ def finish(then, written, sleep=time.sleep):
         countdown(POWEROFF_GRACE_S, action, sleep)
     except (KeyboardInterrupt, fz_diag.Interrupted):
         fz_diag.clear_next_boot_entry()
+        fz_diag.keep_here()     # a person stopped the countdown
         print("\n%s cancelled; the laptop stays on." % action, flush=True)
         return "stay"
     rc, out = systemctl("--no-block", command)
