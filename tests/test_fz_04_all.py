@@ -1198,5 +1198,112 @@ class ParseAndWiring(unittest.TestCase):
             self.assertTrue((OVERLAY / rel).is_file(), rel)
 
 
+class CopyB(unittest.TestCase):
+    """The grub, recovery-request and add-on paths go to copy A when copy B runs; logs stay on B."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="fz-all-copy-b-")
+        self.addCleanup(self.temp.cleanup)
+        base = Path(self.temp.name)
+        self.b = base / "slot_b"
+        self.a = base / "slot_a"
+        (self.b / "EFI" / "Linux").mkdir(parents=True)
+        (self.b / "froodzos" / "aarch64").mkdir(parents=True)
+        (self.a / "boot" / "grub").mkdir(parents=True)
+        (self.a / "boot" / "grub" / "grub.cfg").write_text(GRUB_CFG_WITH_WINDOWS, encoding="utf-8")
+        (self.a / "boot" / "grub" / "grubenv").write_bytes(ALL.fz_diag.grubenv_encode({"fz_slot": "b"}))
+        (self.a / "FroodzOS-autorun").mkdir()
+        (self.a / "FroodzOS-addons" / "android-apks").mkdir(parents=True)
+        (self.a / "FroodzOS-addons" / "android-apks" / "apps.tsv").write_text("pkg\n", encoding="utf-8")
+        self.mounts = base / "mounts"
+        self.mounts.write_text("", encoding="utf-8")
+        self.cmdline = base / "cmdline"
+        self.cmdline.write_text("archisolabel=FROODZ_B\n", encoding="utf-8")
+        self.runroot = base / "run-froodzos"
+        self.cmds = []
+        self.mount_dev = ""
+        rows = (("/dev/sdb", "", "", ""),
+                ("/dev/sdb1", "/dev/sdb", "KESTREL_A64", ""),
+                ("/dev/sdb2", "/dev/sdb", "FROODZ_B", ""))
+        lsblk = "\n".join('NAME="%s" PKNAME="%s" LABEL="%s" UUID=""' % row[:3] for row in rows) + "\n"
+        for name in ("FZ_DIAG_LSBLK", "FZ_DIAG_LSBLK_OUTPUT", "FZ_DIAG_LSBLK_OUTPUT_FILE",
+                     "FZ_DIAG_BOOT_DEV", "FZ_DIAG_MOUNTS", "FZ_DIAG_CMDLINE", "FZ_UPDATE_LOCK"):
+            self.addCleanup(os.environ.pop, name, None)
+        os.environ["FZ_DIAG_MOUNTS"] = str(self.mounts)
+        os.environ["FZ_DIAG_CMDLINE"] = str(self.cmdline)
+        os.environ["FZ_DIAG_BOOT_DEV"] = "/dev/sdb2"
+        os.environ["FZ_DIAG_LSBLK_OUTPUT"] = lsblk
+        os.environ["FZ_UPDATE_LOCK"] = str(base / "update.lock")
+        for patcher in (mock.patch.object(ALL.fz_diag, "BOOTMNT", str(self.b)),
+                        mock.patch.object(ALL.fz_diag, "COPY_A_DIR", str(self.a)),
+                        mock.patch.object(ALL.fz_diag, "_COPY_A_OPEN", {"path": None, "device": None,
+                                                                       "write": False, "depth": 0}),
+                        mock.patch.object(ALL.fz_diag, "_STICK_LOCK", {"path": None, "handle": None, "depth": 0}),
+                        mock.patch.object(ALL.fz_diag, "run", self.fake_run),
+                        mock.patch.object(ALL.fz_diag, "boot_id", lambda: "boot-b"),
+                        mock.patch.object(ALL, "ANDROID_COPY_ROOT", str(self.runroot)),
+                        mock.patch.object(ALL, "_ANDROID_APKS_COPY", {"key": None, "path": None})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def fake_run(self, argv, timeout=30):
+        self.cmds.append(list(argv))
+        if argv[:2] == ["mount", "-o"] and len(argv) == 5 and argv[2] in ("noatime,ro", "noatime,rw"):
+            self.mount_dev = argv[3]
+            mode = "rw" if argv[2].endswith("rw") else "ro"
+            self.mounts.write_text("%s %s vfat %s 0 0\n" % (argv[3], argv[4], mode), encoding="utf-8")
+            return 0, ""
+        if argv[:1] == ["umount"] and len(argv) == 2:
+            lines = [line for line in self.mounts.read_text(encoding="utf-8").splitlines()
+                     if len(line.split()) < 2 or line.split()[1] != argv[1]]
+            self.mounts.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+            return 0, ""
+        return 1, "unexpected command"
+
+    def assert_mounts_balanced(self):
+        mounts = [cmd for cmd in self.cmds if cmd[0] == "mount"]
+        umounts = [cmd for cmd in self.cmds if cmd[0] == "umount"]
+        self.assertEqual(len(mounts), len(umounts))
+        self.assertEqual(self.mounts.read_text(encoding="utf-8"), "")
+
+    def test_android_apks_are_copied_once_into_a_private_folder_on_b(self):
+        first = ALL.android_apks_dir()
+        second = ALL.android_apks_dir()
+        self.assertEqual(first, second)
+        self.assertTrue(first.startswith(str(self.runroot)))
+        self.assertNotEqual(first, str(self.a / "FroodzOS-addons" / "android-apks"))
+        self.assertEqual((Path(first) / "apps.tsv").read_text(), "pkg\n")
+        self.assertEqual(self.cmds, [["mount", "-o", "noatime,ro", "/dev/sdb1", str(self.a)],
+                                     ["umount", str(self.a)]])
+        self.assert_mounts_balanced()
+        self.assertFalse((self.b / "FroodzOS-addons").exists())
+
+    def test_android_apks_larger_than_300_mb_are_refused(self):
+        with mock.patch.object(ALL.os.path, "getsize", return_value=301 * 1024 * 1024):
+            with self.assertRaisesRegex(OSError, "300 MB"):
+                ALL.android_apks_dir()
+        self.assert_mounts_balanced()
+        self.assertFalse(self.runroot.exists())
+
+    def test_paths_and_writes_use_copy_a_while_logs_stay_on_b(self):
+        self.assertEqual(ALL.recovery_request_path(), str(self.a / "FroodzOS-autorun" / "recovery.json"))
+        self.assertEqual(ALL.resolve_then("windows"), ("windows", ""))
+        body = {"version": 1, "id": "rec1", "created_epoch": int(time.time())}
+        ALL.write_recovery_request(body)
+        path = self.a / "FroodzOS-autorun" / "recovery.json"
+        self.assertEqual(json.loads(path.read_text())["id"], "rec1")
+        raw, why = ALL.read_recovery_request()
+        self.assertEqual((json.loads(raw)["id"], why), ("rec1", ""))
+        ok, why = ALL.archive_recovery("rec1", "started")
+        self.assertEqual((ok, why), (True, ""))
+        self.assertFalse(path.exists())
+        done = list((self.a / "FroodzOS-autorun" / "done").glob("*rec1*recovery.json"))
+        self.assertEqual(json.loads(done[0].read_text())["outcome"], "started")
+        self.assertEqual(self.cmds[-1], ["umount", str(self.a)])
+        self.assert_mounts_balanced()
+        self.assertFalse((self.b / "FroodzOS-autorun").exists())
+        self.assertFalse((self.b / "FroodzOS-addons").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

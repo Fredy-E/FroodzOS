@@ -1,9 +1,8 @@
 [Unit]
 Description=FroodzOS 0.4 test: run the recovery check that the one-boot test requested (once)
-# Runs only on the recovery text entry (fz_recovery_autorun=1, which no other entry carries) and only when the
-# stick holds the pending recovery request that fz-04-all left before restarting. The entry itself saves nothing.
+# Runs only on the recovery text entry (fz_recovery_autorun=1, which no other entry carries); the tool finds a
+# pending recovery request on copy A also when B runs and exits at once without one. The entry itself saves nothing.
 ConditionKernelCommandLine=fz_recovery_autorun=1
-ConditionPathExists=/run/archiso/bootmnt/FroodzOS-autorun/recovery.json
 After=fz-smartlog.service NetworkManager.service systemd-user-sessions.service
 
 [Service]

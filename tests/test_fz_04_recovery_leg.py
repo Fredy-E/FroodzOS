@@ -272,10 +272,10 @@ class Legacy(RecoveryBase):
 
 
 class Wiring(unittest.TestCase):
-    def test_the_recovery_autorun_unit_is_gated_by_the_recovery_entry_and_a_request(self):
+    def test_the_recovery_autorun_unit_is_gated_by_the_recovery_entry_and_checks_for_the_request_itself(self):
         unit = (T.OVERLAY / "etc/systemd/system/fz-04-recovery-autorun.service").read_text()
         self.assertIn("ConditionKernelCommandLine=fz_recovery_autorun=1", unit)
-        self.assertIn("ConditionPathExists=/run/archiso/bootmnt/FroodzOS-autorun/recovery.json", unit)
+        self.assertNotIn("ConditionPathExists=", unit)   # copy A may be the other partition when B runs
         self.assertIn("ExecStart=/usr/local/bin/fz-04-all --recovery-leg", unit)
         self.assertIn("After=fz-smartlog.service", unit)
         self.assertNotIn("fz_persist=1", unit)

@@ -67,8 +67,10 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -95,6 +97,9 @@ DEFAULT_ABORT_C = 100.0          # the guard test: the guard starts stepping dow
 THEN_CHOICES = ("poweroff", "windows", "stay")
 ANDROID_IMAGE_DIR_DEFAULT = "/var/lib/waydroid"
 ANDROID_APKS_NAME = "android-apks"
+ANDROID_APKS_MAX_BYTES = 300 * 1024 * 1024
+ANDROID_COPY_ROOT = "/run/froodzos"
+_ANDROID_APKS_COPY = {"key": None, "path": None}
 ANDROID_STATE_NAME = "fz-waydroid-lifecycle.state"
 RECOVERY_VERSION = 1
 RECOVERY_MAX_AGE_S = 6 * 3600    # an old pending recovery leg is refused instead of surprising a later boot
@@ -111,12 +116,17 @@ REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 
 
 def resolve_then(requested):
-    """The ending that can really happen: 'windows' needs the stick's menu entry and a writable stick."""
+    """The ending that can really happen: 'windows' needs copy A's menu entry and a writable copy A."""
     if requested != "windows":
         return requested, ""
     if not fz_diag.windows_entry_available():
         return "poweroff", "this stick's menu has no Windows entry; the laptop will power off instead"
-    if not os.access(os.path.join(fz_diag.BOOTMNT, "boot", "grub"), os.W_OK):
+    try:
+        with fz_diag.copy_a(write=True) as folder:
+            writable = os.access(os.path.join(folder, "boot", "grub"), os.W_OK)
+    except fz_diag.CopyARefused as exc:
+        return "poweroff", "copy A cannot be written (%s), so the next-boot setting cannot be saved; the laptop will power off instead" % exc
+    if not writable:
         return "poweroff", "the stick is read-only, so the next-boot setting cannot be saved; the laptop will power off instead"
     return "windows", ""
 
@@ -176,8 +186,53 @@ def close_test_window():
     return True
 
 
+def _copy_android_apks(source):
+    cached = _ANDROID_APKS_COPY
+    if cached["key"] == fz_diag.BOOTMNT and cached["path"] and os.path.isdir(cached["path"]):
+        return cached["path"]
+    if not os.path.isdir(source):
+        return source
+    total = 0
+    for folder, dirs, files in os.walk(source, followlinks=False):
+        for name in dirs + files:
+            if os.path.islink(os.path.join(folder, name)):
+                raise OSError("the Android APK folder holds a symlink (%s); refused" % name)
+        for name in files:
+            total += os.path.getsize(os.path.join(folder, name))
+            if total > ANDROID_APKS_MAX_BYTES:
+                raise OSError("the Android APK folder is larger than 300 MB; refused")
+    try:
+        os.makedirs(ANDROID_COPY_ROOT, mode=0o700, exist_ok=True)
+        dest = tempfile.mkdtemp(prefix="android-apks-", dir=ANDROID_COPY_ROOT)
+        os.chmod(dest, 0o700)
+    except OSError as exc:
+        raise OSError("cannot prepare the private Android APK folder: %s" % exc)
+    try:
+        for folder, _dirs, files in os.walk(source, followlinks=False):
+            rel = os.path.relpath(folder, source)
+            target = dest if rel == "." else os.path.join(dest, rel)
+            os.makedirs(target, exist_ok=True)
+            for name in files:
+                shutil.copyfile(os.path.join(folder, name), os.path.join(target, name))
+    except OSError:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
+    cached.update(key=fz_diag.BOOTMNT, path=dest)
+    return dest
+
+
 def android_apks_dir():
-    return os.path.join(fz_diag.BOOTMNT, "FroodzOS-addons", ANDROID_APKS_NAME)
+    source_on_running = os.path.join(fz_diag.BOOTMNT, "FroodzOS-addons", ANDROID_APKS_NAME)
+    if not fz_diag.running_copy_b():
+        return source_on_running
+    cached = _ANDROID_APKS_COPY
+    if cached["key"] == fz_diag.BOOTMNT and cached["path"] and os.path.isdir(cached["path"]):
+        return cached["path"]
+    try:
+        with fz_diag.copy_a(write=False) as base:
+            return _copy_android_apks(os.path.join(base, "FroodzOS-addons", ANDROID_APKS_NAME))
+    except fz_diag.CopyARefused as exc:
+        raise OSError(str(exc))
 
 
 def android_state_path():
@@ -203,7 +258,10 @@ def android_skip_reason():
     """Why the requested Android leg cannot run here, or None when everything it needs is present."""
     if not os.path.ismount(fz_diag.PERSIST):
         return "the persistent partition is not mounted (%s), so the state cannot survive the restart" % fz_diag.PERSIST
-    apks = android_apks_dir()
+    try:
+        apks = android_apks_dir()
+    except OSError as exc:
+        return "the APK folder cannot be used: %s" % exc
     if not os.path.isdir(apks):
         return "the APK folder is missing (%s)" % apks
     if not os.path.isfile(os.path.join(apks, "apps.tsv")):
@@ -412,64 +470,85 @@ def run_extra_tests(extra, request_id, results):
 
 
 def recovery_request_path():
-    return os.path.join(fz_diag.BOOTMNT, "FroodzOS-autorun", "recovery.json")
+    base = fz_diag.COPY_A_DIR if fz_diag.running_copy_b() else fz_diag.BOOTMNT
+    return os.path.join(base, "FroodzOS-autorun", "recovery.json")
 
 
 def clear_recovery_request():
     try:
-        os.unlink(recovery_request_path())
-    except OSError:
+        with fz_diag.copy_a(write=False) as base:
+            if not os.path.lexists(os.path.join(base, "FroodzOS-autorun", "recovery.json")):
+                return
+    except fz_diag.CopyARefused:
+        return
+    try:
+        with fz_diag.copy_a(write=True) as base:
+            path = os.path.join(base, "FroodzOS-autorun", "recovery.json")
+            if os.path.lexists(path):
+                os.unlink(path)
+    except (OSError, fz_diag.CopyARefused):
         pass
 
 
 def read_recovery_request():
     try:
-        with open(recovery_request_path(), encoding="utf-8") as fh:
-            return fh.read(), ""
-    except FileNotFoundError:
+        with fz_diag.copy_a(write=False) as base:
+            path = os.path.join(base, "FroodzOS-autorun", "recovery.json")
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    return fh.read(), ""
+            except FileNotFoundError:
+                return None, "no request"
+            except OSError as exc:
+                return None, "cannot read the request: %s" % exc
+    except fz_diag.CopyARefused:
         return None, "no request"
-    except OSError as exc:
-        return None, "cannot read the request: %s" % exc
 
 
 def write_recovery_request(body):
-    path = recovery_request_path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(body, fh, indent=1, sort_keys=True)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    try:
+        with fz_diag.copy_a(write=True) as base:
+            path = os.path.join(base, "FroodzOS-autorun", "recovery.json")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(body, fh, indent=1, sort_keys=True)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+    except fz_diag.CopyARefused as exc:
+        raise OSError(str(exc))
 
 
 def archive_recovery(request_id, outcome):
     """Move the recovery request out of the way before anything runs (it can never run twice); (ok, why)."""
-    src = recovery_request_path()
-    done = os.path.join(os.path.dirname(src), "done")
     safe = request_id if request_id and RECOVERY_ID_RE.match(request_id) else "invalid-" + fz_diag.utc_stamp()
-    dst = os.path.join(done, "%s-%s-recovery.json" % (safe, fz_diag.utc_stamp()))
     try:
-        os.makedirs(done, exist_ok=True)
-        os.replace(src, dst)
-    except OSError as exc:
+        with fz_diag.copy_a(write=True) as base:
+            folder = os.path.join(base, "FroodzOS-autorun")
+            src = os.path.join(folder, "recovery.json")
+            done = os.path.join(folder, "done")
+            dst = os.path.join(done, "%s-%s-recovery.json" % (safe, fz_diag.utc_stamp()))
+            os.makedirs(done, exist_ok=True)
+            os.replace(src, dst)
+            try:  # best effort: record what happened to it
+                try:
+                    with open(dst, encoding="utf-8") as fh:
+                        body = json.load(fh)
+                except (OSError, ValueError):
+                    body = {}
+                if not isinstance(body, dict):
+                    body = {}
+                body["outcome"] = outcome
+                body["boot_id"] = fz_diag.boot_id()
+                with open(dst, "w", encoding="utf-8") as fh:
+                    json.dump(body, fh, indent=1, sort_keys=True)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            except OSError:
+                pass
+    except (OSError, fz_diag.CopyARefused) as exc:
         return False, "cannot move the recovery request out of the way (%s)" % exc
-    try:  # best effort: record what happened to it
-        try:
-            with open(dst, encoding="utf-8") as fh:
-                body = json.load(fh)
-        except (OSError, ValueError):
-            body = {}
-        if not isinstance(body, dict):
-            body = {}
-        body["outcome"] = outcome
-        body["boot_id"] = fz_diag.boot_id()
-        with open(dst, "w", encoding="utf-8") as fh:
-            json.dump(body, fh, indent=1, sort_keys=True)
-            fh.flush()
-            os.fsync(fh.fileno())
-    except OSError:
-        pass
     return True, ""
 
 

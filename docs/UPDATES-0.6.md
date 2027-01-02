@@ -76,6 +76,10 @@ action, result, running slot, target slot and running kernel, for `apply` also v
 before the slots are opened (a bad signature, an older version) are not noted. If the line cannot be written, there is a warning and the result
 of the command stays the same. The file stops at 1 MiB. `tools/endurance-report.py` counts it for the 0.8 goals.
 
+## Copy A while copy B runs
+
+The test request, archived requests, `FroodzOS-autorun`, `FroodzOS-addons`, `boot/grub/grubenv` and `boot/grub/grub.cfg` live on copy A.  `fz_diag.copy_a(write=False)` yields the running boot medium unchanged for any `archisolabel` other than `FROODZ_B` (copy A or a one-copy image), with no lock and no command.  When `FROODZ_B` runs it finds `KESTREL_A64` only on the SAME physical disk, refuses another disk, an internal disk or a missing copy A, and mounts copy A at `/run/froodzos/copy-a` (root only, read-only or read-write as asked) only for the context; it always syncs and unmounts again, also after an error.  The re-entrant process lock `fz_diag.stick_lock()` (`FZ_UPDATE_LOCK`, default `/run/fz-update.lock`) is shared with `fz-update` and `fz-update-cycle`; a `fz-update` subprocess is never started while it is held.  Android APKs are copied once per process from copy A into a private folder under `/run/froodzos` (refused above 300 MB) when B runs.  The autorun units no longer check the path on the running medium: the tools look for the request themselves and exit at once without one.
+
 ## What happens if power fails at step N
 
 Steps below are the write steps of `apply`; all happen after signature, manifest and source-hash checks pass.  The old slot is the default until the final `fz_try` write commits the trial.
@@ -101,7 +105,7 @@ On the owner's test stick the persistent partition is P2 at byte offset 17180917
 
 ## Code notes
 
-- `fz_diag.grubenv_path()` follows `/run/archiso/bootmnt`; `fz-update` instead finds slot A by exact label and reads or writes `KESTREL_A64/boot/grub/grubenv` with the `fz_diag` helpers.
+- `fz_diag.copy_a()` and the grubenv/grub.cfg helpers find copy A (`KESTREL_A64`) without following copy B; `fz-update` still finds slot A through its own slot discovery and `SlotMounts`.
 - `make-usb-image.sh` creates `FROODZ_B` only with `FZ_SLOT_B_MIB` set.  `build-candidate.sh` wires `--slots`, `FZ_SLOT_B_MIB` and `FZ_SLOTS=1` into the menu, image and root; `build-root.sh` enables `fz-update-mark-good.service` and `fz-update-cycle.service` only with `FZ_SLOTS=1`.  `tools/make-update.py` makes signed update folders and needs the `openssl` program.
 
 ## Update cycle on the laptop

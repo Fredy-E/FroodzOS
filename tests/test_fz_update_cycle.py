@@ -629,6 +629,60 @@ class UnitWiring(unittest.TestCase):
         self.assertIn("SPDX-License-Identifier: GPL-2.0-or-later", tool[:400])
 
 
+@unittest.skipIf(sys.platform == "win32", "needs POSIX flock and an executable script")
+class UpdateSubprocessLock(unittest.TestCase):
+    def test_a_fz_update_subprocess_can_take_the_lock_while_updates_yields(self):
+        with tempfile.TemporaryDirectory(prefix="fz-cycle-lock-") as tmp:
+            base = Path(tmp)
+            folder = base / "update-1"
+            folder.mkdir()
+            manifest = {"version": "0.6.0", "build_id": "build-1", "min_version": "0.4.0",
+                        "files": [
+                            {"target": "EFI/Linux/froodzos-next.efi", "size": 1, "sha256": "0" * 64},
+                            {"target": "froodzos/aarch64/airootfs.sfs", "size": 1, "sha256": "0" * 64}]}
+            (folder / "manifest.json").write_text(json.dumps(manifest), encoding="ascii")
+            mark = base / "mark.txt"
+            tool = base / "fake-fz-update"
+            tool.write_text(
+                "#!/usr/bin/env python3\n"
+                "import fcntl, os, sys\n"
+                "handle = open(os.environ['FZ_UPDATE_LOCK'], 'a')\n"
+                "try:\n"
+                "    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+                "except OSError:\n"
+                "    print('LOCKED')\n"
+                "    sys.exit(9)\n"
+                "open(os.environ['FZ_FAKE_TOOL_MARK'], 'w').write('got lock')\n", encoding="ascii")
+            tool.chmod(0o755)
+            mountpoint = base / "updates-mnt"
+            mountpoint.mkdir()
+            result = mock.Mock(returncode=0, stdout="", stderr="")
+            real_run = CYCLE.subprocess.run
+
+            def fake_run(argv, *args, **kwargs):
+                if argv and argv[0] in ("mount", "umount"):
+                    return result
+                return real_run(argv, *args, **kwargs)
+
+            environ = dict(os.environ, FZ_UPDATE_LOCK=str(base / "update.lock"),
+                           FZ_UPDATE_TOOL=str(tool), FZ_FAKE_TOOL_MARK=str(mark))
+            with mock.patch.dict(os.environ, environ, clear=True), \
+                    mock.patch.object(CYCLE.fz_diag, "_STICK_LOCK", {"path": None, "handle": None, "depth": 0}), \
+                    mock.patch.object(CYCLE.UPDATE, "discover",
+                                      lambda: {"boot_disk": "sdb", "boot_dev": "/dev/sdb2"}), \
+                    mock.patch.object(CYCLE.UPDATE, "read_lsblk",
+                                      lambda: [{"name": "/dev/sdb3", "pkname": "/dev/sdb",
+                                                "label": "FZ_UPDATES", "uuid": ""}]), \
+                    mock.patch.object(CYCLE.tempfile, "mkdtemp", lambda **kw: str(mountpoint)), \
+                    mock.patch.object(CYCLE.subprocess, "run", side_effect=fake_run):
+                env = CYCLE.LiveEnv()
+                with env.updates() as root:
+                    self.assertEqual(root, str(mountpoint))
+                    env.verify(str(folder))
+                self.assertTrue(mark.is_file())
+                self.assertEqual(mark.read_text(), "got lock")
+
+
 class PowerShellUpdateCycle(unittest.TestCase):
     SCRIPT = (ROOT / "tools/fz-stick-test.ps1").read_text(encoding="utf-8")
 
