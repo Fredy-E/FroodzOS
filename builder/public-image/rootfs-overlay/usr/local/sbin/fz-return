@@ -26,13 +26,15 @@ TEST_UNITS = ("fz-04-autorun.service", "fz-04-all-resume.service", "fz-04-recove
 TEST_LOCKS = (os.environ.get("FZ_04_ALL_LOCK", "/run/fz-04-all.lock"),
               os.environ.get("FZ_UPDATE_CYCLE_LOCK", "/run/fz-update-cycle.lock"))
 IDLE_S = 300        # this long with no test running and no boot job left: the test is not coming
-CAP_S = 6000        # the longest real start is the 45-minute load gate with its setup; 100 minutes is a hang
+CAP_S = 10800       # the longest real start is a 60-minute load gate with the other tests around it; 3 hours is a hang
 TICK_S = 30
 WARN_S = 60
+LIVE_WDT_S = 60     # what systemd.watchdog_sec on the kernel line asks for
 WDT_SECONDS = 30
 WDT_WAIT_S = 120
 WDIOC_SETTIMEOUT = 0xC0045706
 WATCHDOG = os.environ.get("FZ_RETURN_WATCHDOG", "/dev/watchdog0")
+WATCHDOG_STATE = "/sys/class/watchdog/watchdog0/state"
 
 
 def uptime():
@@ -68,6 +70,23 @@ def busy():
             found.append(unit.rsplit(".", 1)[0])
     found.extend(os.path.basename(path) for path in TEST_LOCKS if locked(path))
     return found
+
+
+def sync():
+    getattr(os, "sync", lambda: None)()
+
+
+def systemd_watchdog(seconds):
+    """Have systemd feed the hardware watchdog with this timeout (0: let go of it)."""
+    fz_diag.run(["busctl", "set-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                 "org.freedesktop.systemd1.Manager", "RuntimeWatchdogUSec", "t", str(seconds * 1000000)])
+
+
+def arm_watchdog():
+    """The driver may load after systemd first looked for a watchdog, so ask again; returns words for the record."""
+    fz_diag.run(["modprobe", "sbsa_gwdt"])
+    systemd_watchdog(LIVE_WDT_S)
+    return "hardware watchdog: %s" % (fz_diag.read(WATCHDOG_STATE).strip() or "not available")
 
 
 def stay_asked():
@@ -108,17 +127,23 @@ def announce(text):
     fz_diag.run([fz_diag.tool_path("fz-04-all", HERE), "--notice", text], timeout=20)
 
 
-def end_start():
-    """Restart into Windows (or power off when that cannot be arranged, so the laptop never just sits)."""
+def end_start(sleep=time.sleep):
+    """Restart into Windows (or power off when that cannot be arranged, so the laptop never just sits).  A restart
+    that cannot even be started is asked for harder, up to the kernel call that needs nothing from systemd."""
     command = "reboot" if fz_diag.arrange_windows_restart() else "poweroff"
-    rc, out = fz_diag.run(["systemctl", "--no-block", command], timeout=60)
-    if rc != 0:
-        fz_diag.clear_next_boot_entry()
-        print("fz-return: %s failed (%s); the laptop stays on." % (command, out), flush=True)
-    return rc
+    for force in (["--no-block"], ["--force"], ["--force", "--force"]):
+        sync()
+        rc, out = fz_diag.run(["systemctl"] + force + [command], timeout=60)
+        if rc == 0:
+            return 0
+        print("fz-return: %s %s failed (%s)." % (command, " ".join(force), out), flush=True)
+        sleep(TICK_S)
+    fz_diag.clear_next_boot_entry()
+    return rc    # the service starts again after a failure and tries once more
 
 
 def watch(sleep=time.sleep, clock=uptime):
+    heartbeat("the watch starts; %s" % arm_watchdog())
     idle_since = None
     while True:
         if stay_asked():
@@ -152,7 +177,7 @@ def feed_nothing(sleep):
     fd = os.open(WATCHDOG, os.O_WRONLY)
     try:
         fcntl.ioctl(fd, WDIOC_SETTIMEOUT, struct.pack("i", WDT_SECONDS))
-        os.sync()
+        sync()
         sleep(WDT_WAIT_S)
     finally:
         try:
@@ -167,13 +192,12 @@ def prove_watchdog(sleep=time.sleep):
         print("fz-return: the stick cannot be written; the watchdog check is not started.", flush=True)
         return end_start()
     fz_diag.run(["modprobe", "sbsa_gwdt"])
-    # systemd feeds the watchdog on this start: make it let go for this one check
-    fz_diag.run(["busctl", "set-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
-                 "org.freedesktop.systemd1.Manager", "RuntimeWatchdogUSec", "t", "0"])
+    systemd_watchdog(0)    # systemd feeds the watchdog on this start: make it let go for this one check
     # a hardware restart is a power cut for the stick: stop the log writers and make it read-only first (best effort)
     fz_diag.run(["systemctl", "stop", "fz-return.service", "fz-smartlog.service", "kestrel-usb-log.service"], timeout=60)
-    os.sync()
+    sync()
     fz_diag.run(["mount", "-o", "remount,ro", fz_diag.BOOTMNT], timeout=60)
+    fz_diag.run(["mount", "-o", "remount,ro", fz_diag.PERSIST], timeout=60)
     try:
         feed_nothing(sleep)
         result = "SURVIVED: the hardware watchdog did not restart the laptop"

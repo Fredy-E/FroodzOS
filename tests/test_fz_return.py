@@ -90,6 +90,7 @@ class Watch(unittest.TestCase):
         with mock.patch.object(RET, "busy", lambda: ["fz-04-autorun"] if now[0] < busy_until else []), \
              mock.patch.object(RET, "stay_asked", lambda: stay_at is not None and now[0] >= stay_at), \
              mock.patch.object(RET, "heartbeat", lambda text: None), \
+             mock.patch.object(RET, "arm_watchdog", lambda: "armed"), \
              mock.patch.object(RET, "announce", said.append), \
              mock.patch.object(RET, "append_to_stick", lambda name, line: True), \
              mock.patch.object(RET, "end_start", lambda: ended.append(now[0]) or 0):
@@ -124,12 +125,14 @@ class Watch(unittest.TestCase):
 
 
 class End(unittest.TestCase):
-    def end(self, arranged, rc=0):
+    def end(self, arranged, codes=(0,)):
         ran, cleared = [], []
+        left = list(codes)
         with mock.patch.object(DIAG, "arrange_windows_restart", lambda: arranged), \
              mock.patch.object(DIAG, "clear_next_boot_entry", lambda: cleared.append(True)), \
-             mock.patch.object(DIAG, "run", lambda argv, timeout=30: ran.append(argv) or (rc, "")):
-            RET.end_start()
+             mock.patch.object(DIAG, "run", lambda argv, timeout=30: ran.append(argv) or (left.pop(0), "")):
+            rc = RET.end_start(sleep=lambda s: None)
+        self.assertEqual(rc, codes[-1])
         return ran, cleared
 
     def test_restart_into_windows_when_it_can_be_arranged(self):
@@ -138,8 +141,23 @@ class End(unittest.TestCase):
     def test_power_off_rather_than_sit_when_it_cannot(self):
         self.assertEqual(self.end(False), ([["systemctl", "--no-block", "poweroff"]], []))
 
-    def test_a_failed_command_leaves_no_menu_setting_behind(self):
-        self.assertEqual(self.end(True, rc=1)[1], [True])
+    def test_a_restart_that_fails_is_forced(self):
+        ran, cleared = self.end(True, codes=(1, 124, 0))
+        self.assertEqual(ran[1:], [["systemctl", "--force", "reboot"], ["systemctl", "--force", "--force", "reboot"]])
+        self.assertEqual(cleared, [])
+
+    def test_when_nothing_works_the_menu_setting_is_taken_back_and_the_failure_reported(self):
+        self.assertEqual(self.end(True, codes=(1, 1, 1))[1], [True])
+
+
+class Arm(unittest.TestCase):
+    def test_the_driver_is_loaded_and_systemd_asked_again(self):
+        ran = []
+        with mock.patch.object(DIAG, "run", lambda argv, timeout=30: ran.append(argv) or (0, "")), \
+             mock.patch.object(DIAG, "read", lambda path: "active\n"):
+            self.assertEqual(RET.arm_watchdog(), "hardware watchdog: active")
+        self.assertEqual(ran[0], ["modprobe", "sbsa_gwdt"])
+        self.assertEqual(ran[1][-3:], ["RuntimeWatchdogUSec", "t", "60000000"])
 
 
 class WindowsArranged(unittest.TestCase):
@@ -199,6 +217,8 @@ class Wiring(unittest.TestCase):
         unit = (OVERLAY / "etc/systemd/system/fz-return.service").read_text(encoding="utf-8")
         self.assertIn("ConditionKernelCommandLine=fz_return=1\n", unit)
         self.assertIn("ExecStart=/usr/local/sbin/fz-return\n", unit)
+        self.assertIn("Restart=on-failure\n", unit)
+        self.assertNotIn("\nAfter=", unit)
 
 
 if __name__ == "__main__":

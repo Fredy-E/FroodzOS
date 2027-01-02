@@ -10,7 +10,7 @@ Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a Git
 
 ### After 0.4.0-alpha.1
 - Laptop test: a start made by the test tool always comes back to Windows (`fz-return`): it restarts when no test has run for 5 minutes or the
-  start lasts 100 minutes, restarts after a crash, forces a hung shutdown after 5 minutes and switches on the hardware watchdog. A new check,
+  start lasts 3 hours, restarts after a crash, forces a hung shutdown after 5 minutes and switches on the hardware watchdog. A new check,
   `-ProveWatchdog`, shows whether the watchdog really restarts this laptop. Not run on the laptop yet.
 - Laptop test: a test requested from Windows could be refused at startup, because another test service held the lock for a moment; the laptop then
   sat on the console. It now waits for the lock, and if it still cannot start, it goes back to Windows (or powers off) as requested.

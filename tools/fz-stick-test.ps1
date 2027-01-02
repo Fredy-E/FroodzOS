@@ -34,7 +34,7 @@
                -ProveWatchdog is a start of its own that stops feeding the hardware watchdog on purpose, to show whether
                it restarts the laptop; Report then prints PASS or FAIL. It cannot be combined with other tests.
                Every start that Run arms comes back to Windows by itself (FroodzOS fz-return): when no test runs for
-               5 minutes, or after 100 minutes. Start -Entry (looking around by hand) is not marked that way.
+               5 minutes, or after 3 hours. Start -Entry (looking around by hand) is not marked that way.
                -Full is all of them in one word: -Load -Gate05 -Android -Recovery.
                -NewKernel is kept for old sticks (fz_selftest_next); on a new stick it is the normal self-test.
                -PreviousKernel selects fz_selftest_prev; both together are refused.

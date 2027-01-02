@@ -3,11 +3,14 @@
 Description=FroodzOS: an unattended start always comes back to Windows
 # fz_return=1 is only on a one-time start asked for by the test tool or by a running test (set by the stick's menu)
 ConditionKernelCommandLine=fz_return=1
-After=fz-persist.service fz-smartlog.service
+# no After= on other services: one of them hanging must not keep the guard from starting
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 ExecStart=/usr/local/sbin/fz-return
+Restart=on-failure
+RestartSec=10
 StandardOutput=journal+console
 StandardError=journal+console
 TimeoutStopSec=10
