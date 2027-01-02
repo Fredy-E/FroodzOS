@@ -9,6 +9,8 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- Laptop test: on a stick left read-only (its log marker file missing), the return guard powered the laptop off instead of restarting into
+  Windows. It now makes the stick writable first. Found by a new emulator check.
 - Laptop test: a start made by the test tool always comes back to Windows (`fz-return`): it restarts when no test has run for 5 minutes or the
   start lasts 3 hours, restarts after a crash, forces a hung shutdown after 5 minutes and switches on the hardware watchdog. A new check,
   `-ProveWatchdog`, shows whether the watchdog really restarts this laptop. Not run on the laptop yet.

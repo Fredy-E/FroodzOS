@@ -91,6 +91,7 @@ class Watch(unittest.TestCase):
              mock.patch.object(RET, "stay_asked", lambda: stay_at is not None and now[0] >= stay_at), \
              mock.patch.object(RET, "heartbeat", lambda text: None), \
              mock.patch.object(RET, "arm_watchdog", lambda: "armed"), \
+             mock.patch.object(RET, "stick_writable", lambda: None), \
              mock.patch.object(RET, "announce", said.append), \
              mock.patch.object(RET, "append_to_stick", lambda name, line: True), \
              mock.patch.object(RET, "end_start", lambda: ended.append(now[0]) or 0):
@@ -129,6 +130,7 @@ class End(unittest.TestCase):
         ran, cleared = [], []
         left = list(codes)
         with mock.patch.object(DIAG, "arrange_windows_restart", lambda: arranged), \
+             mock.patch.object(RET, "stick_writable", lambda: None), \
              mock.patch.object(DIAG, "clear_next_boot_entry", lambda: cleared.append(True)), \
              mock.patch.object(DIAG, "run", lambda argv, timeout=30: ran.append(argv) or (left.pop(0), "")):
             rc = RET.end_start(sleep=lambda s: None)
@@ -148,6 +150,24 @@ class End(unittest.TestCase):
 
     def test_when_nothing_works_the_menu_setting_is_taken_back_and_the_failure_reported(self):
         self.assertEqual(self.end(True, codes=(1, 1, 1))[1], [True])
+
+
+class ReadOnlyStick(unittest.TestCase):
+    def test_the_stick_is_made_writable_before_the_next_start_is_set(self):
+        order = []
+        with mock.patch.object(DIAG, "running_copy_b", lambda: False), \
+             mock.patch.object(DIAG, "ensure_stick_writable", lambda: order.append("writable") or (True, "")), \
+             mock.patch.object(DIAG, "arrange_windows_restart", lambda: order.append("arrange") or True), \
+             mock.patch.object(DIAG, "run", lambda argv, timeout=30: order.append(argv[-1]) or (0, "")):
+            RET.end_start(sleep=lambda s: None)
+        self.assertEqual(order, ["writable", "arrange", "reboot"])
+
+    def test_copy_b_mounts_copy_a_itself(self):
+        called = []
+        with mock.patch.object(DIAG, "running_copy_b", lambda: True), \
+             mock.patch.object(DIAG, "ensure_stick_writable", lambda: called.append(True) or (True, "")):
+            RET.stick_writable()
+        self.assertEqual(called, [])
 
 
 class Arm(unittest.TestCase):

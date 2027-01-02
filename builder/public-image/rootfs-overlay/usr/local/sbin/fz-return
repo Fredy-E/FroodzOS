@@ -93,8 +93,17 @@ def stay_asked():
     return os.path.exists(fz_diag.RETURN_STAY)
 
 
+def stick_writable():
+    """A stick without the boot logger's marker file is left read-only; an unattended start has to write to it."""
+    if not fz_diag.running_copy_b():     # when copy B runs, copy A is mounted for writing for each operation
+        ok, why = fz_diag.ensure_stick_writable()
+        if not ok:
+            print("fz-return: %s" % why, flush=True)
+
+
 def append_to_stick(name, line):
     """Best effort: one line in FroodzOS-autorun/<name> on copy A, on the disk before this returns."""
+    stick_writable()
     try:
         with fz_diag.copy_a(write=True) as base:
             folder = os.path.join(base, "FroodzOS-autorun")
@@ -130,7 +139,10 @@ def announce(text):
 def end_start(sleep=time.sleep):
     """Restart into Windows (or power off when that cannot be arranged, so the laptop never just sits).  A restart
     that cannot even be started is asked for harder, up to the kernel call that needs nothing from systemd."""
+    stick_writable()    # the next start is set in a file on the stick
     command = "reboot" if fz_diag.arrange_windows_restart() else "poweroff"
+    if command == "poweroff":
+        print("fz-return: the next start could not be set to Windows; powering off instead.", flush=True)
     for force in (["--no-block"], ["--force"], ["--force", "--force"]):
         sync()
         rc, out = fz_diag.run(["systemctl"] + force + [command], timeout=60)
@@ -143,6 +155,7 @@ def end_start(sleep=time.sleep):
 
 
 def watch(sleep=time.sleep, clock=uptime):
+    stick_writable()
     heartbeat("the watch starts; %s" % arm_watchdog())
     idle_since = None
     while True:
@@ -203,7 +216,6 @@ def prove_watchdog(sleep=time.sleep):
         result = "SURVIVED: the hardware watchdog did not restart the laptop"
     except (OSError, ImportError) as exc:
         result = "NOT RUN: the watchdog could not be used (%s)" % exc
-    fz_diag.ensure_stick_writable()
     append_to_stick("watchdog-proof.txt", result)
     return end_start()
 
