@@ -114,6 +114,7 @@ Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a Git
 - Tests: the progress bar test read the terminal only once and could fail on a busy machine; it now reads until the end has arrived.
 - The hands-off laptop test shows a moving progress bar, in a window on the desktop and on the bottom line of the text screens (#95). Not yet
   seen on the laptop's own screens.
+- 0.6: the emulator test of a chosen menu entry also understands the menu with two system copies.
 
 ### Released (2026-12-27, 0.4.0-alpha.1 Viper — safety and self-test)
 Build `viper-public-alpha-20261227.2` (candidate c8), tagged source bd53171. The 764 packages of 0.3 plus `bluez`, `bluez-utils` and `usbutils`; rebuilt kernel. Laptop (one hands-off run, from the image's own menu): 54 checks passed before and 33 after the restart, none failed; 45-minute load at most 90.7 C; Android app check and recovery console passed. Released by owner decision without policy gate 1 and with two Helium rights points open.

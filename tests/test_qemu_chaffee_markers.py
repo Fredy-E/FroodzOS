@@ -87,6 +87,33 @@ class EntryMarkers(unittest.TestCase):
         mounted = entry_block("fz_persist=1", persist="active", home="ext4")  # looks right, but no disk was attached
         self.assertFalse(self.passed(mounted, disk=False)["entry_persistence_ok"])
 
+    def test_menu_with_two_copies_is_compared_with_the_values_of_copy_a(self):
+        menu = """function fz_pick_slot {
+    set fz_boot_slot=a
+    set fz_uki_root=
+    set fz_archisolabel=KESTREL_A64
+    if [ "$fz_boot_slot" = b ]; then
+        set fz_uki_root="($fz_b_root)"
+        set fz_archisolabel=FROODZ_B
+    fi
+}
+menuentry 'main' {
+    fz_pick_slot
+    linux $fz_uki_root/EFI/Linux/a.efi archisobasedir=froodzos archisolabel=$fz_archisolabel $platform_cmdline kestrel_graphics=1
+}
+menuentry 'recovery' --id fz_recovery {
+    fz_pick_slot
+    linux $fz_uki_root/EFI/Linux/a.efi archisobasedir=froodzos archisolabel=$fz_archisolabel $platform_cmdline kestrel_graphics=0
+}
+"""
+        want = MOD.chosen_entry_words(menu, 1)
+        self.assertEqual(want, ["BOOT_IMAGE=/EFI/Linux/a.efi", "archisobasedir=froodzos", "archisolabel=KESTREL_A64", "kestrel_graphics=0"])
+        for line, ok in (("BOOT_IMAGE=/EFI/Linux/a.efi archisobasedir=froodzos archisolabel=KESTREL_A64 kestrel_graphics=0", True),
+                         ("BOOT_IMAGE=/EFI/Linux/a.efi archisobasedir=froodzos archisolabel=KESTREL_A64 kestrel_graphics=1", False),
+                         ("BOOT_IMAGE=/EFI/Linux/a.efi archisobasedir=froodzos archisolabel=FROODZ_B kestrel_graphics=0", False)):
+            with self.subTest(line=line):
+                self.assertEqual(MOD.evaluate_entry_markers(line, "", False, want)["entry_is_the_chosen_one"], ok)
+
     def test_chosen_entry_is_read_from_the_menu_and_compared(self):
         want = MOD.chosen_entry_words(MENU, 0)
         self.assertEqual(want, ["BOOT_IMAGE=/EFI/Linux/a.efi", "archisobasedir=froodzos", "fz_touchpad=1"])
