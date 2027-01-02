@@ -1306,5 +1306,42 @@ class CopyB(unittest.TestCase):
         self.assertFalse((self.b / "FroodzOS-addons").exists())
 
 
+class OneRunLock(unittest.TestCase):
+    """At boot the test services start in the same second: a requested test waits for the lock instead of giving up."""
+
+    def setUp(self):
+        try:
+            import fcntl
+        except ImportError:
+            self.skipTest("needs flock (Linux)")
+        self.fcntl = fcntl
+        temp = tempfile.TemporaryDirectory(prefix="fz-lock-test-")
+        self.addCleanup(temp.cleanup)
+        path = os.path.join(temp.name, "fz.lock")
+        patcher = mock.patch.object(ALL, "LOCK_PATH", path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.other = open(path, "a+")
+        self.addCleanup(self.other.close)
+        fcntl.flock(self.other, fcntl.LOCK_EX)
+
+    def test_it_takes_the_lock_once_the_other_start_lets_go(self):
+        waits = []
+
+        def sleep(_seconds):
+            waits.append(1)
+            if len(waits) == 2:
+                self.fcntl.flock(self.other, self.fcntl.LOCK_UN)
+        lock, holder = ALL.acquire_lock(ALL.LOCK_WAIT_S, sleep)
+        self.addCleanup(ALL.release_lock, lock)
+        self.assertEqual((lock is not None, holder, len(waits)), (True, "", 2))
+
+    def test_without_waiting_and_after_the_limit_it_reports_the_holder(self):
+        waits = []
+        self.assertIsNone(ALL.acquire_lock()[0])
+        self.assertIsNone(ALL.acquire_lock(3, waits.append)[0])
+        self.assertEqual(len(waits), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

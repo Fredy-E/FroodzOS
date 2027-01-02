@@ -661,7 +661,10 @@ def state_is_stale(state):
     return age is None or age > MAX_STATE_AGE_S
 
 
-def acquire_lock():
+LOCK_WAIT_S = 120   # at boot the test services start in the same second; one of them holds the lock for a moment
+
+
+def acquire_lock(wait_s=0, sleep=time.sleep):
     """Take the one-run lock.  Returns (handle, "") or (None, who holds it).  The lock ends with the process; a lock
     file that cannot be made must not stop a test, so that case carries on without protection."""
     try:
@@ -670,9 +673,14 @@ def acquire_lock():
         handle = open(LOCK_PATH, "a+")
     except (ImportError, OSError):
         return True, ""
-    try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    for attempt in range(int(wait_s) + 1):     # counted, not timed: the clock can jump right after a start
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            if attempt < int(wait_s):
+                sleep(1)
+    else:
         handle.seek(0)
         who = handle.read().strip()
         handle.close()
@@ -937,7 +945,7 @@ def start(args, sleep=time.sleep):
               file=sys.stderr)
         return 2
     make_stick_writable()
-    lock, holder = acquire_lock()
+    lock, holder = acquire_lock(LOCK_WAIT_S if getattr(args, "auto", False) else 0, sleep)
     if lock is None:
         print("Another fz-04-all is already running (%s).\n"
               "If Windows started the test, it runs by itself: it checks, restarts once, checks again and ends as asked.\n"
@@ -948,8 +956,8 @@ def start(args, sleep=time.sleep):
         return _start(args, sleep)
     finally:
         end_progress()
-        release_lock(lock)
         close_test_window()
+        release_lock(lock)
 
 
 def _start(args, sleep):
@@ -1419,7 +1427,7 @@ def recovery_leg(sleep=time.sleep):
     if not on_recovery_entry():
         print("fz-04-all: this is not the recovery entry; nothing to do.", flush=True)
         return 0
-    lock, holder = acquire_lock()
+    lock, holder = acquire_lock(LOCK_WAIT_S, sleep)
     if lock is None:
         print("fz-04-all: another run is active (%s); the recovery check is not started twice." % holder, flush=True)
         return 2
@@ -1442,8 +1450,8 @@ def recovery_leg(sleep=time.sleep):
         return _recovery_leg(request, sleep)
     finally:
         end_progress()
-        release_lock(lock)
         close_test_window()
+        release_lock(lock)
 
 
 def _recovery_leg(request, sleep):
@@ -1543,8 +1551,8 @@ def resume(args, sleep=time.sleep):
         return _resume(args, sleep)
     finally:
         end_progress()
-        release_lock(lock)
         close_test_window()
+        release_lock(lock)
         mirrored = sys.stdout
         sys.stdout = original
         if isinstance(mirrored, Tee):
