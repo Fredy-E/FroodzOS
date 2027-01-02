@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """qemu-slots.py: the markers of the seven starts, from canned console text (no emulator)."""
 import importlib.util
+import json
 import unittest
 from pathlib import Path
 
@@ -36,6 +37,15 @@ class Markers(unittest.TestCase):
         typed = {label: '\n'.join(commands) for label, _, commands in MOD.STARTS}
         self.assertIsNone(MOD.slot_of(typed['s1']))
         self.assertFalse(MOD.evaluate(typed, REASONS)['good_update_applied'])
+
+    def test_the_own_second_copy_of_an_image_is_used(self):
+        def table(*names):
+            return json.dumps({'partitiontable': {'partitions': [
+                {'start': 2048 * (n + 1), 'size': 4096, 'name': name} for n, name in enumerate(names)]}})
+        self.assertIsNone(MOD.second_copy(table('KESTREL_A64')))
+        self.assertEqual((4096 * 512, 4096 * 512), MOD.second_copy(table('KESTREL_A64', 'FROODZ_B')))
+        with self.assertRaises(SystemExit):
+            MOD.second_copy(table('FROODZ_B', 'FROODZ_B'))
 
 
 if __name__ == '__main__':

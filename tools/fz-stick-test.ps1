@@ -26,6 +26,11 @@
                FroodzOS-addons\android-apks\apps.tsv on the stick, boot 2 re-checks them after the restart. It never
                downloads anything and never initialises Android; if images or APKs are missing the run records SKIP
                and cannot be PASS.
+               -UpdateCycle runs the signed update cycle on the laptop alone (two updates in a row and one undone
+               update, each with a restart: fz-update-cycle). It is refused with -Load, -Recovery, -Gate05,
+               -FanCompare, -Android, -Full or -Extra. Before arming it checks that the stick's disk has partitions
+               labelled FROODZ_B and FZ_UPDATES and, when FZ_UPDATES has a drive letter, that update-1 and update-2
+               both hold manifest.json and manifest.sig; the request carries update_cycle only when it is given.
                -Full is all of them in one word: -Load -Gate05 -Android -Recovery.
                -NewKernel is kept for old sticks (fz_selftest_next); on a new stick it is the normal self-test.
                -PreviousKernel selects fz_selftest_prev; both together are refused.
@@ -70,7 +75,7 @@
 
   Needs an elevated PowerShell (bcdedit). Run from the repository folder, for example:
       .\tools\fz-stick-test.ps1 Status
-      .\tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Full] or [-Load] [-Recovery] [-Gate05] [-Android] [-Extra fan,fantest,firewall,keepguard,openfiles]   (Setup if needed + Run, in one go)
+      .\tools\fz-stick-test.ps1 OneShot -Yes -Then windows -Restart [-Full] or [-Load] [-Recovery] [-Gate05] [-Android] [-Extra fan,fantest,firewall,keepguard,openfiles] or [-UpdateCycle]   (Setup if needed + Run, in one go)
       .\tools\fz-stick-test.ps1 Setup -Yes
       .\tools\fz-stick-test.ps1 Run -Yes -Then windows -Restart
       .\tools\fz-stick-test.ps1 Start -Entry 2 -Yes -Restart   (one start of menu entry 2; no automatic test)
@@ -87,6 +92,7 @@ param(
     [switch]$Gate05,
     [switch]$FanCompare,
     [switch]$Android,
+    [switch]$UpdateCycle,
     [switch]$Full,
     [ValidateSet('fan', 'fantest', 'bluetooth', 'audio', 'speakers', 'firewall', 'keepguard', 'openfiles')]
     [string[]]$Extra,
@@ -119,6 +125,7 @@ $MinFreeBytes = 64MB
 $WindowsTestFiles = '7z2606-arm64.exe', '7z2606-x64.exe', 'SumatraPDF-3.6.1-arm64-install.exe'
 if ($NewKernel -and $PreviousKernel) { throw 'Refusing: -NewKernel and -PreviousKernel cannot be combined.' }
 if ($Full) { $Load = $true; $Gate05 = $true; $Android = $true; $Recovery = $true }
+if ($UpdateCycle -and ($Load -or $Recovery -or $Gate05 -or $FanCompare -or $Android -or $Full -or $PSBoundParameters.ContainsKey('Extra'))) { throw 'Refusing: -UpdateCycle cannot be combined with -Load, -Recovery, -Gate05, -FanCompare, -Android, -Full or -Extra.' }
 $Gate05Minutes = $Minutes
 if ($Gate05 -and -not $PSBoundParameters.ContainsKey('Minutes')) { $Gate05Minutes = 45 }
 if ($FanCompare -and -not $Gate05) { throw 'Refusing: -FanCompare needs -Gate05.' }
@@ -471,6 +478,28 @@ function Assert-RunComplete {
     if ($problems.Count) { throw ("The stick is not ready, nothing was armed: " + ($problems -join '; ')) }
 }
 
+function Assert-UpdateCycleStick {
+    # the update cycle needs the two-slot image and both update folders on the same stick disk
+    param($Stick)
+    $parts = @(Get-Partition -DiskNumber $Stick.Disk)
+    $vols = @(Get-Volume)
+    $onDisk = @($vols | Where-Object { $vol = $_; @($parts | Where-Object { $_.AccessPaths -contains $vol.Path }).Count -gt 0 })
+    $labels = @($onDisk | ForEach-Object { $_.FileSystemLabel })
+    if ($labels -notcontains 'FROODZ_B') { throw "The stick's disk has no partition labelled FROODZ_B; -UpdateCycle needs the two-slot image." }
+    if ($labels -notcontains 'FZ_UPDATES') { throw "The stick's disk has no partition labelled FZ_UPDATES; -UpdateCycle needs the updates partition." }
+    $updates = @($onDisk | Where-Object { $_.FileSystemLabel -eq 'FZ_UPDATES' })[0]
+    if ($updates.DriveLetter) {
+        $root = "$($updates.DriveLetter):\"
+        foreach ($name in @('update-1', 'update-2')) {
+            foreach ($file in @('manifest.json', 'manifest.sig')) {
+                if (-not (Test-Path -LiteralPath (Join-Path $root "$name\$file"))) {
+                    throw "FZ_UPDATES\$name\$file is missing; -UpdateCycle needs both update folders with manifest.json and manifest.sig."
+                }
+            }
+        }
+    }
+}
+
 function Invoke-Run {
     param($Stick)
     Assert-StickReady $Stick
@@ -479,6 +508,7 @@ function Invoke-Run {
     }
     $loadRequested = [bool]($Load -or $Gate05)
     Assert-RunComplete $Stick
+    if ($UpdateCycle) { Assert-UpdateCycleStick $Stick }
     $entry = Get-OurEntry
     if (-not $entry) { throw 'No firmware entry yet: run  Setup -Yes  first (or OneShot -Yes).' }
     $target = Get-SelftestTarget $Stick
@@ -497,6 +527,7 @@ function Invoke-Run {
     if ($Gate05) { $request['gate05'] = $true }
     if ($FanCompare) { $request['fan_compare'] = $true }
     if ($Android) { $request['android'] = $true }
+    if ($UpdateCycle) { $request['update_cycle'] = $true }
     if ($Extra) {
         if (@($Extra | Select-Object -Unique).Count -ne @($Extra).Count) { throw 'Refusing: -Extra repeats a test id.' }
         $request['extra'] = @($Extra)
@@ -520,6 +551,7 @@ function Invoke-Run {
     if ($FanCompare) { Write-Output "The fan comparison under load is included: firmware and fz-fan-helper phases of $Gate05Minutes min each, with cool-down between." }
     if ($Android) { Write-Output 'The Android app check is included: boot 1 installs and launches the APKs in FroodzOS-addons\android-apks, boot 2 re-checks them after the restart; nothing is downloaded or initialised (a missing image or APK folder records SKIP and INCOMPLETE).' }
     if ($Recovery) { Write-Output 'The recovery check (B3) is included: the stick restarts into its text-console recovery entry once, runs the check by itself, then ends as asked.' }
+    if ($UpdateCycle) { Write-Output 'The signed update cycle is included: fz-update-cycle runs two updates and one undo, each with a restart, then ends as asked.' }
     Invoke-Restart
 }
 
@@ -544,6 +576,7 @@ switch ($Action) {
         $stick = Get-TestStick
         Assert-StickReady $stick
         Assert-RunComplete $stick
+        if ($UpdateCycle) { Assert-UpdateCycleStick $stick }
         Invoke-Setup $stick
         Invoke-Run $stick
     }
