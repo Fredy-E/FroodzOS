@@ -40,11 +40,6 @@ for _lib in (os.path.normpath(os.path.join(HERE, "..", "lib", "fz-diag")), "/usr
         sys.path.insert(0, _lib)
 import fz_diag  # noqa: E402
 
-try:
-    import fcntl
-except ImportError:   # only the tests on Windows
-    fcntl = None
-
 LOCK_WAIT = 1800   # seconds: an update writes about 1.8 GB to a slow stick
 SLOT_A_LABEL = "KESTREL_A64"
 SLOT_B_LABEL = "FROODZ_B"
@@ -915,24 +910,11 @@ def cmd_apply(args):
 @contextlib.contextmanager
 def one_change_at_a_time(timeout=LOCK_WAIT, sleep=time.sleep, clock=time.monotonic):
     """apply, mark-good and rollback all rewrite grubenv: a second one waits, so no stored choice is ever lost."""
-    if fcntl is None:
-        yield
-        return
     try:
-        handle = open(os.environ.get("FZ_UPDATE_LOCK", "/run/fz-update.lock"), "a")
-    except OSError as exc:
-        raise UpdateError("cannot open the update lock: %s" % exc)
-    with handle:
-        end = clock() + timeout
-        while True:
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError:
-                if clock() >= end:
-                    raise UpdateError("another fz-update command is still changing the stick; try again later")
-            sleep(1)
-        yield
+        with fz_diag.stick_lock(timeout=timeout, sleep=sleep, clock=clock):
+            yield
+    except fz_diag.StickLockError as exc:
+        raise UpdateError(str(exc))
 
 
 def cmd_mark_good(args):

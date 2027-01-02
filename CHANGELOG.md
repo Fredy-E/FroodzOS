@@ -9,6 +9,8 @@ namespaces and never mean a product release. Dates are record dates, not release
 Status: **`v0.4.0-alpha.1` Viper, the fourth alpha, released 2026-12-27 as a GitHub pre-release, for one laptop and a declared scope. Earlier pre-releases (`v0.3.0-alpha.1`, `v0.2.0-alpha.*`, `v0.1.0-alpha.1`, `v0.1.0-dev*-maverick`) stay published.**
 
 ### After 0.4.0-alpha.1
+- 0.6: a laptop test requested from Windows also works when copy B of the system runs: request, results and the next-start setting stay on
+  copy A, which is opened only for the moment it is needed; all tools that change the stick wait for each other. Not run on the laptop yet.
 - 0.6: `fz-update-cycle`, a hands-off laptop test of two signed updates and one undone update (test images only); `FZ_UPDATE_PUB` puts an update
   key into a two-copy image; the commands of `fz-update` that change the stick wait for each other. Not run on the laptop yet.
 - 0.5: the Android check waits until an app that was already installed is really replaced, tries a lost start once more and shows Android's reason.

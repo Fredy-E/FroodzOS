@@ -1,9 +1,9 @@
 [Unit]
 Description=FroodzOS 0.4 test: start the one-boot test that Windows requested (once)
-# Runs only on the test menu entries (fz_test_autorun=1) and only when the stick holds a request.
+# Runs only on the test menu entries (fz_test_autorun=1); the tool finds a request on copy A also when B runs
+# and exits at once and silently when there is none.
 ConditionKernelCommandLine=fz_test_autorun=1
 ConditionKernelCommandLine=fz_persist=1
-ConditionPathExists=/run/archiso/bootmnt/FroodzOS-autorun/request.json
 After=fz-persist.service fz-smartlog.service NetworkManager.service systemd-user-sessions.service
 Wants=fz-persist.service
 

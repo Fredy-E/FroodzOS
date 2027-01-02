@@ -136,132 +136,146 @@ class LiveEnv:
             raise CycleError(str(exc))
         return info, UPDATE.SlotMounts(info)
 
-    def load_state(self):
-        _info, mounts = self._mounts()
+    @contextlib.contextmanager
+    def _stick_lock(self):
         try:
-            slot_a = mounts.path("a", rw=False)
-            path = os.path.join(slot_a, STATE_DIR, STATE_NAME)
-            if not os.path.isfile(path):
-                return None
-            try:
-                data = json.loads(Path(path).read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                raise CycleError("cannot read the cycle state: %s" % exc)
-            if not isinstance(data, dict) or data.get("version") != STATE_VERSION:
-                raise CycleError("the cycle state has an unknown form")
-            return data
-        except UPDATE.UpdateError as exc:
+            with fz_diag.stick_lock():
+                yield
+        except fz_diag.StickLockError as exc:
             raise CycleError(str(exc))
-        finally:
-            mounts.close()
+
+    def load_state(self):
+        with self._stick_lock():
+            _info, mounts = self._mounts()
+            try:
+                slot_a = mounts.path("a", rw=False)
+                path = os.path.join(slot_a, STATE_DIR, STATE_NAME)
+                if not os.path.isfile(path):
+                    return None
+                try:
+                    data = json.loads(Path(path).read_text(encoding="utf-8"))
+                except (OSError, ValueError) as exc:
+                    raise CycleError("cannot read the cycle state: %s" % exc)
+                if not isinstance(data, dict) or data.get("version") != STATE_VERSION:
+                    raise CycleError("the cycle state has an unknown form")
+                return data
+            except UPDATE.UpdateError as exc:
+                raise CycleError(str(exc))
+            finally:
+                mounts.close()
 
     def save_state(self, state):
-        _info, mounts = self._mounts()
-        try:
-            slot_a = mounts.path("a", rw=True)
-            folder = os.path.join(slot_a, STATE_DIR)
-            os.makedirs(folder, exist_ok=True)
-            path = os.path.join(folder, STATE_NAME)
-            tmp = path + ".tmp"
-            payload = json.dumps(state, indent=1, sort_keys=True) + "\n"
+        with self._stick_lock():
+            _info, mounts = self._mounts()
             try:
-                with open(tmp, "w", encoding="utf-8") as fh:
-                    fh.write(payload)
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                os.replace(tmp, path)
-                UPDATE.fsync_dir(folder)
-                with open(path, encoding="utf-8") as fh:
-                    if fh.read() != payload:
-                        raise CycleError("the state file did not read back as written")
-            except OSError as exc:
-                raise CycleError("cannot write the cycle state: %s" % exc)
-        except UPDATE.UpdateError as exc:
-            raise CycleError(str(exc))
-        finally:
-            mounts.close()
+                slot_a = mounts.path("a", rw=True)
+                folder = os.path.join(slot_a, STATE_DIR)
+                os.makedirs(folder, exist_ok=True)
+                path = os.path.join(folder, STATE_NAME)
+                tmp = path + ".tmp"
+                payload = json.dumps(state, indent=1, sort_keys=True) + "\n"
+                try:
+                    with open(tmp, "w", encoding="utf-8") as fh:
+                        fh.write(payload)
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                    os.replace(tmp, path)
+                    UPDATE.fsync_dir(folder)
+                    with open(path, encoding="utf-8") as fh:
+                        if fh.read() != payload:
+                            raise CycleError("the state file did not read back as written")
+                except OSError as exc:
+                    raise CycleError("cannot write the cycle state: %s" % exc)
+            except UPDATE.UpdateError as exc:
+                raise CycleError(str(exc))
+            finally:
+                mounts.close()
 
     def clear_state(self):
-        _info, mounts = self._mounts()
-        try:
-            slot_a = mounts.path("a", rw=True)
-            path = os.path.join(slot_a, STATE_DIR, STATE_NAME)
+        with self._stick_lock():
+            _info, mounts = self._mounts()
             try:
-                if os.path.lexists(path):
-                    os.unlink(path)
-                    UPDATE.fsync_dir(os.path.dirname(path))
-            except OSError as exc:
-                raise CycleError("cannot clear the cycle state: %s" % exc)
-        except UPDATE.UpdateError as exc:
-            raise CycleError(str(exc))
-        finally:
-            mounts.close()
+                slot_a = mounts.path("a", rw=True)
+                path = os.path.join(slot_a, STATE_DIR, STATE_NAME)
+                try:
+                    if os.path.lexists(path):
+                        os.unlink(path)
+                        UPDATE.fsync_dir(os.path.dirname(path))
+                except OSError as exc:
+                    raise CycleError("cannot clear the cycle state: %s" % exc)
+            except UPDATE.UpdateError as exc:
+                raise CycleError(str(exc))
+            finally:
+                mounts.close()
 
     @contextlib.contextmanager
     def _slot_a(self, rw):
-        _info, mounts = self._mounts()
-        try:
-            yield mounts.path("a", rw=rw)
-        except UPDATE.UpdateError as exc:
-            raise CycleError(str(exc))
-        finally:
-            mounts.close()
+        with self._stick_lock():
+            _info, mounts = self._mounts()
+            try:
+                yield mounts.path("a", rw=rw)
+            except UPDATE.UpdateError as exc:
+                raise CycleError(str(exc))
+            finally:
+                mounts.close()
 
     @contextlib.contextmanager
     def updates(self):
-        try:
-            info = UPDATE.discover()
-            rows = UPDATE.read_lsblk()
-        except UPDATE.UpdateError as exc:
-            raise CycleError(str(exc))
-        same, other = [], []
-        for row in rows:
-            if row["label"] != UPDATES_LABEL:
-                continue
-            disk = UPDATE.norm_dev(row["pkname"]) or UPDATE.norm_dev(row["name"])
-            if disk == info["boot_disk"]:
-                same.append((row, disk))
-            else:
-                other.append(disk)
-        if len(same) > 1:
-            raise CycleError("more than one partition labelled %s on the boot disk" % UPDATES_LABEL)
-        if not same:
-            if other:
-                raise CycleError("partition labelled %s is on another disk (%s), not the stick disk; refused"
-                                 % (UPDATES_LABEL, other[0]))
-            raise CycleError("no partition with exact label %s on the boot disk" % UPDATES_LABEL)
-        record, disk = same[0]
-        if UPDATE.internal_disk(disk):
-            raise CycleError("the %s partition is on an internal disk (%s); refused" % (UPDATES_LABEL, disk))
-        if UPDATE.norm_dev(record["name"]) == UPDATE.norm_dev(info["boot_dev"]):
-            raise CycleError("the %s partition is the running boot device; refused" % UPDATES_LABEL)
-        mountpoint = tempfile.mkdtemp(prefix="fz-update-cycle-", dir="/run")
-        try:
-            result = subprocess.run(["mount", "-o", "noatime,ro", record["name"], mountpoint],
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                    errors="replace", timeout=60)
-        except (OSError, subprocess.SubprocessError) as exc:
-            shutil.rmtree(mountpoint, ignore_errors=True)
-            raise CycleError("cannot mount the %s partition (%s): %s" % (UPDATES_LABEL, record["name"], exc))
-        if result.returncode != 0:
-            shutil.rmtree(mountpoint, ignore_errors=True)
-            raise CycleError("cannot mount the %s partition (%s): %s"
-                             % (UPDATES_LABEL, record["name"], _tail(result.stderr or result.stdout)))
+        with self._stick_lock():
+            try:
+                info = UPDATE.discover()
+                rows = UPDATE.read_lsblk()
+            except UPDATE.UpdateError as exc:
+                raise CycleError(str(exc))
+            same, other = [], []
+            for row in rows:
+                if row["label"] != UPDATES_LABEL:
+                    continue
+                disk = UPDATE.norm_dev(row["pkname"]) or UPDATE.norm_dev(row["name"])
+                if disk == info["boot_disk"]:
+                    same.append((row, disk))
+                else:
+                    other.append(disk)
+            if len(same) > 1:
+                raise CycleError("more than one partition labelled %s on the boot disk" % UPDATES_LABEL)
+            if not same:
+                if other:
+                    raise CycleError("partition labelled %s is on another disk (%s), not the stick disk; refused"
+                                     % (UPDATES_LABEL, other[0]))
+                raise CycleError("no partition with exact label %s on the boot disk" % UPDATES_LABEL)
+            record, disk = same[0]
+            if UPDATE.internal_disk(disk):
+                raise CycleError("the %s partition is on an internal disk (%s); refused" % (UPDATES_LABEL, disk))
+            if UPDATE.norm_dev(record["name"]) == UPDATE.norm_dev(info["boot_dev"]):
+                raise CycleError("the %s partition is the running boot device; refused" % UPDATES_LABEL)
+            mountpoint = tempfile.mkdtemp(prefix="fz-update-cycle-", dir="/run")
+            try:
+                result = subprocess.run(["mount", "-o", "noatime,ro", record["name"], mountpoint],
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                        errors="replace", timeout=60)
+            except (OSError, subprocess.SubprocessError) as exc:
+                shutil.rmtree(mountpoint, ignore_errors=True)
+                raise CycleError("cannot mount the %s partition (%s): %s" % (UPDATES_LABEL, record["name"], exc))
+            if result.returncode != 0:
+                shutil.rmtree(mountpoint, ignore_errors=True)
+                raise CycleError("cannot mount the %s partition (%s): %s"
+                                 % (UPDATES_LABEL, record["name"], _tail(result.stderr or result.stdout)))
         try:
             yield mountpoint
         finally:
-            try:
-                done = subprocess.run(["umount", mountpoint], stdout=subprocess.DEVNULL,
-                                      stderr=subprocess.DEVNULL, timeout=60)
-                if done.returncode == 0:
-                    try:
-                        os.rmdir(mountpoint)
-                    except OSError:
-                        pass
-                else:
+            with self._stick_lock():
+                try:
+                    done = subprocess.run(["umount", mountpoint], stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.DEVNULL, timeout=60)
+                    if done.returncode == 0:
+                        try:
+                            os.rmdir(mountpoint)
+                        except OSError:
+                            pass
+                    else:
+                        sys.stderr.write("fz-update-cycle: warning: could not unmount %s\n" % mountpoint)
+                except (OSError, subprocess.SubprocessError):
                     sys.stderr.write("fz-update-cycle: warning: could not unmount %s\n" % mountpoint)
-            except (OSError, subprocess.SubprocessError):
-                sys.stderr.write("fz-update-cycle: warning: could not unmount %s\n" % mountpoint)
 
     def _run_update(self, args, timeout, what):
         command = [update_tool()] + list(args)

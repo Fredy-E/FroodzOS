@@ -20,6 +20,11 @@ import sys
 import time
 import traceback
 
+try:
+    import fcntl
+except ImportError:   # only the tests on Windows
+    fcntl = None
+
 PASS, FAIL, SKIP, INFO, INCOMPLETE = "pass", "fail", "skip", "info", "incomplete"
 BOOTMNT = os.environ.get("FZ_DIAG_BOOTMNT", os.environ.get("FZ_ACCEPT_BOOTMNT", "/run/archiso/bootmnt"))
 PERSIST = os.environ.get("FZ_DIAG_PERSIST", os.environ.get("FZ_PERSIST_MNT", "/run/fz-persist"))
@@ -186,6 +191,291 @@ PREV_SELFTEST_ENTRY_ID = "fz_selftest_prev"   # the same test on the previous ke
 NEXT_SELFTEST_ENTRY_ID = "fz_selftest_next"   # older test sticks: the same test on the then-newer kernel (fz_entry=fz_selftest_next)
 RECOVERY_ENTRY_ID = "fz_recovery"   # the release menu's text-console recovery entry (kernel line with fz_recovery_autorun=1)
 
+# -- copy A while copy B runs -------------------------------------------------------------------------
+# Copy A (label KESTREL_A64) holds the menu, grubenv, FroodzOS-autorun and add-ons; copy B (FROODZ_B)
+# holds only the system files.  Tests and Windows requests always live on copy A.  When B runs, copy A
+# is found by exact label on the SAME disk and mounted at this root-only folder only inside copy_a().
+COPY_A_LABEL = "KESTREL_A64"
+COPY_B_LABEL = "FROODZ_B"
+COPY_A_DIR = "/run/froodzos/copy-a"
+COPY_A_MODE = 0o700
+COPY_A_TIMEOUT = 60
+_COPY_A_OPEN = {"path": None, "device": None, "write": False, "depth": 0}
+_STICK_LOCK = {"path": None, "handle": None, "depth": 0}
+
+
+class CopyARefused(Exception):
+    """Copy A cannot be located safely; the message says why."""
+
+
+class StickLockError(CopyARefused):
+    """The stick-wide change lock could not be taken; the message says why."""
+
+
+@contextlib.contextmanager
+def stick_lock(timeout=1800, sleep=time.sleep, clock=time.monotonic):
+    """One exclusive stick change lock (FZ_UPDATE_LOCK), re-entrant within this process."""
+    if fcntl is None:
+        yield
+        return
+    path = os.environ.get("FZ_UPDATE_LOCK", "/run/fz-update.lock")
+    state = _STICK_LOCK
+    if state["depth"] > 0:
+        if state["path"] != path:
+            raise StickLockError("another stick lock is already held in this process (%s); refused" % state["path"])
+        state["depth"] += 1
+        try:
+            yield
+        finally:
+            state["depth"] -= 1
+        return
+    try:
+        handle = open(path, "a")
+    except OSError as exc:
+        raise StickLockError("cannot open the update lock: %s" % exc)
+    end = clock() + timeout
+    try:
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if clock() >= end:
+                    raise StickLockError("another fz-update command is still changing the stick; try again later")
+                sleep(1)
+    except BaseException:
+        handle.close()
+        raise
+    state.update(path=path, handle=handle, depth=1)
+    try:
+        yield
+    finally:
+        state.update(path=None, handle=None, depth=0)
+        try:
+            handle.close()
+        except OSError:
+            pass
+
+
+def _norm_dev(value):
+    return value[5:] if value.startswith("/dev/") else value
+
+
+def _internal_disk(disk):
+    return re.fullmatch(r"(nvme\d+n\d+|mmcblk\d+|loop\d+|ram\d+|zram\d+)", disk) is not None
+
+
+def _cmdline_label():
+    path = os.environ.get("FZ_DIAG_CMDLINE", "/proc/cmdline")
+    for word in read(path).split():
+        if word.startswith("archisolabel="):
+            return word.split("=", 1)[1]
+    return None
+
+
+def _parse_lsblk(text):
+    rows = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        fields = {}
+        for match in re.finditer(r'([A-Z0-9_]+)="([^"]*)"', line):
+            fields[match.group(1)] = match.group(2)
+        if "NAME" in fields:
+            rows.append({"name": fields.get("NAME", ""), "pkname": fields.get("PKNAME", ""),
+                         "label": fields.get("LABEL", ""), "uuid": fields.get("UUID", "")})
+    return rows
+
+
+def _read_lsblk():
+    inline = os.environ.get("FZ_DIAG_LSBLK_OUTPUT")
+    if inline is not None:
+        return _parse_lsblk(inline)
+    path = os.environ.get("FZ_DIAG_LSBLK_OUTPUT_FILE")
+    if path:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                return _parse_lsblk(fh.read())
+        except OSError as exc:
+            raise CopyARefused("cannot read lsblk output: %s" % exc)
+    command = os.environ.get("FZ_DIAG_LSBLK", "lsblk")
+    rc, out = run([command, "-P", "-p", "-n", "-o", "NAME,PKNAME,LABEL,UUID"], timeout=30)
+    if rc != 0:
+        raise CopyARefused("cannot list partitions (%s)" % (out or "lsblk exit %s" % rc))
+    return _parse_lsblk(out)
+
+
+def _mount_entries():
+    path = os.environ.get("FZ_DIAG_MOUNTS", "/proc/mounts")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.readlines()
+    except OSError as exc:
+        raise CopyARefused("cannot read the mount table: %s" % exc)
+    entries = []
+    for line in lines:
+        fields = line.split()
+        if len(fields) >= 2:
+            entries.append((fields[0], fields[1]))
+    return entries
+
+
+def _boot_device(bootmnt):
+    forced = os.environ.get("FZ_DIAG_BOOT_DEV")
+    if forced:
+        return forced
+    for source, mountpoint in _mount_entries():
+        if os.path.normpath(mountpoint) != os.path.normpath(bootmnt):
+            continue
+        if os.path.islink(source):
+            source = os.path.realpath(source)
+        if not source.startswith("/dev/"):
+            raise CopyARefused("boot medium source %s is not a block device" % source)
+        return source
+    raise CopyARefused("the boot medium is not mounted at %s" % bootmnt)
+
+
+def _mount_source(mountpoint):
+    try:
+        entries = _mount_entries()
+    except CopyARefused:
+        return None
+    for source, mounted in entries:
+        if os.path.normpath(mounted) == os.path.normpath(mountpoint):
+            return source
+    return None
+
+
+def _mounted_copy_a_plan():
+    boot_dev = _boot_device(BOOTMNT)
+    rows = _read_lsblk()
+    by_name = {_norm_dev(row["name"]): row for row in rows}
+    boot_rec = by_name.get(_norm_dev(boot_dev))
+    if boot_rec is None:
+        raise CopyARefused("boot medium device %s is not listed by lsblk" % boot_dev)
+    boot_disk = _norm_dev(boot_rec["pkname"]) or _norm_dev(boot_rec["name"])
+    if boot_rec["label"] == COPY_A_LABEL:
+        raise CopyARefused("the boot medium label does not match the running copy")
+    if boot_rec["label"] != COPY_B_LABEL:
+        raise CopyARefused("running boot partition has label %r, expected %s or %s"
+                           % (boot_rec["label"], COPY_A_LABEL, COPY_B_LABEL))
+    if _internal_disk(boot_disk):
+        raise CopyARefused("running copy B is on an internal disk (%s); refused" % boot_disk)
+    same, other, internal_other = [], [], []
+    for row in rows:
+        if row["label"] != COPY_A_LABEL:
+            continue
+        disk = _norm_dev(row["pkname"]) or _norm_dev(row["name"])
+        if disk == boot_disk:
+            same.append(row)
+        elif _internal_disk(disk):
+            internal_other.append(disk)
+        else:
+            other.append(disk)
+    if len(same) > 1:
+        raise CopyARefused("more than one partition labelled %s on the boot disk" % COPY_A_LABEL)
+    if not same:
+        if internal_other:
+            raise CopyARefused("partition labelled %s is on an internal disk (%s); refused"
+                               % (COPY_A_LABEL, sorted(set(internal_other))[0]))
+        if other:
+            raise CopyARefused("partition labelled %s is on another disk (%s), not the boot stick disk; refused"
+                               % (COPY_A_LABEL, sorted(set(other))[0]))
+        raise CopyARefused("no partition with exact label %s on the boot disk" % COPY_A_LABEL)
+    record = same[0]
+    if _norm_dev(record["name"]) == _norm_dev(boot_dev):
+        raise CopyARefused("copy A is the running boot device; refused")
+    return {"path": COPY_A_DIR, "direct": False, "device": record["name"]}
+
+
+def running_copy_b():
+    """True only when the kernel command line selects FROODZ_B; any other label is treated as today (BOOTMNT)."""
+    return _cmdline_label() == COPY_B_LABEL
+
+
+def _copy_a_plan():
+    if not running_copy_b():
+        return {"path": BOOTMNT, "direct": True}
+    return _mounted_copy_a_plan()
+
+
+def _root_ok():
+    geteuid = getattr(os, "geteuid", None)
+    return geteuid is None or geteuid() == 0
+
+
+def _ensure_copy_a_dir():
+    path = COPY_A_DIR
+    if os.path.lexists(path) and not os.path.isdir(path):
+        raise CopyARefused("%s exists and is not a directory; refused" % path)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.makedirs(path, mode=COPY_A_MODE, exist_ok=True)
+        os.chmod(path, COPY_A_MODE)
+    except OSError as exc:
+        raise CopyARefused("cannot prepare %s: %s" % (path, exc))
+
+
+def _sync_filesystem():
+    sync = getattr(os, "sync", None)
+    if sync is not None:
+        try:
+            sync()
+        except OSError:
+            pass
+
+
+@contextlib.contextmanager
+def _copy_a_context(plan, write):
+    if plan["direct"]:
+        yield plan["path"]
+        return
+    state = _COPY_A_OPEN
+    if state["path"] is not None:
+        if state["path"] != plan["path"] or _norm_dev(state["device"]) != _norm_dev(plan["device"]):
+            raise CopyARefused("copy A is already open for another medium in this process; refused")
+        if write and not state["write"]:
+            raise CopyARefused("copy A is already open read-only in this process; a nested write is refused")
+        state["depth"] += 1
+        try:
+            yield state["path"]
+        finally:
+            state["depth"] -= 1
+        return
+    if not _root_ok():
+        raise CopyARefused("copy A is root-only at %s; refused" % plan["path"])
+    with stick_lock():
+        if _mount_source(plan["path"]) is not None:
+            raise CopyARefused("another mount is already at %s; refused" % plan["path"])
+        _ensure_copy_a_dir()
+        options = "noatime,rw" if write else "noatime,ro"
+        rc, out = run(["mount", "-o", options, plan["device"], plan["path"]], timeout=COPY_A_TIMEOUT)
+        if rc != 0:
+            raise CopyARefused("cannot mount copy A (%s) at %s: %s"
+                               % (plan["device"], plan["path"], out or "exit %s" % rc))
+        state.update(path=plan["path"], device=plan["device"], write=bool(write), depth=1)
+        try:
+            yield plan["path"]
+        finally:
+            try:
+                try:
+                    _sync_filesystem()
+                finally:
+                    rc, out = run(["umount", plan["path"]], timeout=COPY_A_TIMEOUT)
+                    if rc != 0:
+                        sys.stderr.write("fz_diag: warning: could not unmount copy A at %s: %s\n"
+                                         % (plan["path"], out or "exit %s" % rc))
+            finally:
+                state.update(path=None, device=None, write=False, depth=0)
+
+
+@contextlib.contextmanager
+def copy_a(write=False):
+    """Copy A for one operation: BOOTMNT as today unless copy B runs, then locked, mounted and unmounted."""
+    plan = _copy_a_plan()
+    with _copy_a_context(plan, write) as folder:
+        yield folder
+
 
 def grubenv_encode(variables):
     """A 1024-byte GRUB environment block holding these variables (names and values: plain ASCII)."""
@@ -208,8 +498,12 @@ def grubenv_decode(data):
     return out
 
 
-def grubenv_path():
-    return os.path.join(BOOTMNT, "boot", "grub", "grubenv")
+def _copy_a_grub_cfg():
+    try:
+        with copy_a(write=False) as folder:
+            return read(os.path.join(folder, "boot", "grub", "grub.cfg"))
+    except CopyARefused:
+        return ""
 
 
 def selftest_entry_id(cmdline=None):
@@ -223,47 +517,59 @@ def selftest_entry_id(cmdline=None):
 
 def selftest_entry_available():
     """True when the stick's menu has the self-test entry (the release menu); older test menus start the test entry by default."""
-    return ("--id %s " % selftest_entry_id()) in read(os.path.join(BOOTMNT, "boot", "grub", "grub.cfg"))
+    return ("--id %s " % selftest_entry_id()) in _copy_a_grub_cfg()
 
 
 def windows_entry_available():
     """True when the stick's menu has the entry that boots the internal disk's Windows."""
-    return ("--id %s" % WINDOWS_ENTRY_ID) in read(os.path.join(BOOTMNT, "boot", "grub", "grub.cfg"))
+    return ("--id %s" % WINDOWS_ENTRY_ID) in _copy_a_grub_cfg()
 
 
 def recovery_entry_available():
     """True when the stick's menu has the text-console recovery entry the opt-in B3 leg restarts into."""
-    return ("--id %s" % RECOVERY_ENTRY_ID) in read(os.path.join(BOOTMNT, "boot", "grub", "grub.cfg"))
+    return ("--id %s" % RECOVERY_ENTRY_ID) in _copy_a_grub_cfg()
 
 
 def _update_grubenv(change):
-    """Read the stick's grubenv, apply change(variables), write it back in place and check it; (ok, why)."""
-    path = grubenv_path()
-    if not os.path.ismount(BOOTMNT):
-        return False, "the boot medium is not mounted (%s)" % BOOTMNT
-    if not os.access(os.path.dirname(path), os.W_OK):
-        return False, "the boot medium is read-only"
-    variables = {}
-    if os.path.exists(path):
-        try:
-            with open(path, "rb") as fh:
-                variables = grubenv_decode(fh.read())
-        except OSError as exc:
-            return False, "cannot read %s: %s" % (path, exc)
-    if variables is None:
-        variables = {}  # not a valid block: start a clean one (GRUB would ignore it anyway)
-    change(variables)
+    """Read copy A's grubenv, apply change(variables), write it back in place and check it; (ok, why)."""
     try:
-        block = grubenv_encode(variables)
-        with open(path, "wb") as fh:
-            fh.write(block)
-            fh.flush()
-            os.fsync(fh.fileno())
-        with open(path, "rb") as fh:
-            ok = grubenv_decode(fh.read()) == variables
-    except (OSError, ValueError) as exc:
-        return False, "cannot write %s: %s" % (path, exc)
-    return (True, "") if ok else (False, "the grubenv block did not read back as written")
+        plan = _copy_a_plan()
+    except CopyARefused as exc:
+        return False, str(exc)
+    try:
+        with _copy_a_context(plan, True) as folder:
+            path = os.path.join(folder, "boot", "grub", "grubenv")
+            if plan["direct"]:
+                if not os.path.ismount(BOOTMNT):
+                    return False, "the boot medium is not mounted (%s)" % BOOTMNT
+                if not os.access(os.path.dirname(path), os.W_OK):
+                    return False, "the boot medium is read-only"
+            variables = {}
+            if os.path.exists(path):
+                try:
+                    with open(path, "rb") as fh:
+                        variables = grubenv_decode(fh.read())
+                except OSError as exc:
+                    return False, "cannot read %s: %s" % (path, exc)
+            if variables is None:
+                variables = {}  # not a valid block: start a clean one (GRUB would ignore it anyway)
+            change(variables)
+            try:
+                block = grubenv_encode(variables)
+            except ValueError as exc:
+                return False, "cannot write %s: %s" % (path, exc)
+            try:
+                with open(path, "wb") as fh:
+                    fh.write(block)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                with open(path, "rb") as fh:
+                    ok = grubenv_decode(fh.read()) == variables
+            except (OSError, ValueError) as exc:
+                return False, "cannot write %s: %s" % (path, exc)
+            return (True, "") if ok else (False, "the grubenv block did not read back as written")
+    except CopyARefused as exc:
+        return False, str(exc)
 
 
 def set_next_boot_entry(entry):

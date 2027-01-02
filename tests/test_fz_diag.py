@@ -235,5 +235,266 @@ class ReportDirs(unittest.TestCase):
         self.assertEqual([call.kwargs["stderr"] for call in popen.call_args_list], [None, MOD.subprocess.STDOUT])
 
 
+def lsblk_rows(rows):
+    return "\n".join('NAME="%s" PKNAME="%s" LABEL="%s" UUID=""' % row[:3] for row in rows) + "\n"
+
+
+class CopyAFolder(unittest.TestCase):
+    """copy A while copy B runs: same-disk lookup, transient mount, writable contexts and nested use."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="fz-diag-copy-a-")
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.slot_a = self.base / "slot_a"
+        self.slot_b = self.base / "slot_b"
+        (self.slot_a / "boot" / "grub").mkdir(parents=True)
+        (self.slot_a / "boot" / "grub" / "grubenv").write_bytes(MOD.grubenv_encode({"fz_slot": "b"}))
+        (self.slot_a / "boot" / "grub" / "grub.cfg").write_text(
+            "menuentry 'Windows' --id fz_windows {\n    boot\n}\n", encoding="utf-8")
+        (self.slot_a / "FroodzOS-autorun").mkdir()
+        (self.slot_a / "FroodzOS-autorun" / "request.json").write_text("{}", encoding="utf-8")
+        (self.slot_b / "EFI" / "Linux").mkdir(parents=True)
+        (self.slot_b / "froodzos" / "aarch64").mkdir(parents=True)
+        self.mounts = self.base / "mounts"
+        self.mounts.write_text("", encoding="utf-8")
+        self.cmdline = self.base / "cmdline"
+        self.cmdline.write_text("", encoding="utf-8")
+        self.cmds = []
+        self.syncs = 0
+        self.mount_dev = ""
+        for patcher in (mock.patch.object(MOD, "_COPY_A_OPEN", {"path": None, "device": None,
+                                                               "write": False, "depth": 0}),
+                        mock.patch.object(MOD, "_STICK_LOCK", {"path": None, "handle": None, "depth": 0}),
+                        mock.patch.object(MOD, "_sync_filesystem", self.fake_sync)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for name in ("FZ_DIAG_LSBLK", "FZ_DIAG_LSBLK_OUTPUT", "FZ_DIAG_LSBLK_OUTPUT_FILE",
+                     "FZ_DIAG_BOOT_DEV", "FZ_DIAG_MOUNTS", "FZ_DIAG_CMDLINE", "FZ_UPDATE_LOCK"):
+            self.addCleanup(os.environ.pop, name, None)
+
+    def fake_sync(self):
+        self.syncs += 1
+
+    def fake_run(self, argv, timeout=30):
+        self.cmds.append(list(argv))
+        if argv[:3] in (["mount", "-o", "noatime,ro"], ["mount", "-o", "noatime,rw"]) and len(argv) == 5:
+            self.mount_dev = argv[3]
+            mode = "rw" if argv[2].endswith("rw") else "ro"
+            self.mounts.write_text("%s %s vfat %s 0 0\n" % (argv[3], argv[4], mode), encoding="utf-8")
+            return 0, ""
+        if argv[:1] == ["umount"] and len(argv) == 2:
+            lines = [line for line in self.mounts.read_text(encoding="utf-8").splitlines()
+                     if len(line.split()) < 2 or line.split()[1] != argv[1]]
+            self.mounts.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+            return 0, ""
+        return 1, "unexpected command"
+
+    def env(self, active="b", rows=None, cmdline="archisolabel=FROODZ_B\n", boot_dev="/dev/sdb2"):
+        if rows is None:
+            rows = (("/dev/sdb", "", "", ""),
+                    ("/dev/sdb1", "/dev/sdb", "KESTREL_A64", ""),
+                    ("/dev/sdb2", "/dev/sdb", "FROODZ_B", ""))
+        self.cmdline.write_text(cmdline, encoding="utf-8")
+        os.environ["FZ_DIAG_MOUNTS"] = str(self.mounts)
+        os.environ["FZ_DIAG_CMDLINE"] = str(self.cmdline)
+        os.environ["FZ_DIAG_BOOT_DEV"] = boot_dev
+        os.environ["FZ_DIAG_LSBLK_OUTPUT"] = lsblk_rows(rows)
+        os.environ["FZ_UPDATE_LOCK"] = str(self.base / "update.lock")
+        boot = self.slot_a if active == "a" else self.slot_b
+        for patcher in (mock.patch.object(MOD, "BOOTMNT", str(boot)),
+                        mock.patch.object(MOD, "COPY_A_DIR", str(self.slot_a)),
+                        mock.patch.object(MOD, "_root_ok", lambda: True),  # the suite runs as a normal user
+                        mock.patch.object(MOD, "run", self.fake_run)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def mounted_paths(self):
+        return [line.split()[1] for line in self.mounts.read_text(encoding="utf-8").splitlines() if line.split()]
+
+    def test_copy_a_one_copy_and_other_labels_return_bootmnt_with_no_command(self):
+        self.env(active="a", cmdline="archisolabel=KESTREL_A64\n")
+        for label in ("archisolabel=KESTREL_A64\n", "archisolabel=ANOTHER_IMAGE\n", ""):
+            with self.subTest(label=label):
+                self.cmdline.write_text(label, encoding="utf-8")
+                with MOD.copy_a() as folder:
+                    self.assertEqual(folder, str(self.slot_a))
+                with MOD.copy_a(write=True) as folder:
+                    self.assertEqual(folder, str(self.slot_a))
+                self.assertEqual(self.cmds, [])
+
+    def test_copy_b_mounts_read_only_for_the_context_and_unmounts_afterward(self):
+        self.env(active="b")
+        with MOD.copy_a() as folder:
+            self.assertEqual(folder, str(self.slot_a))
+            self.assertEqual(self.cmds, [["mount", "-o", "noatime,ro", "/dev/sdb1", str(self.slot_a)]])
+            self.assertEqual(self.mounted_paths(), [str(self.slot_a)])
+        self.assertEqual(self.cmds, [["mount", "-o", "noatime,ro", "/dev/sdb1", str(self.slot_a)],
+                                     ["umount", str(self.slot_a)]])
+        self.assertEqual(self.mounted_paths(), [])
+        self.assertEqual(self.syncs, 1)
+
+    def test_copy_b_mounts_read_write_when_asked_and_unmounts(self):
+        self.env(active="b")
+        with MOD.copy_a(write=True) as folder:
+            self.assertEqual(folder, str(self.slot_a))
+            self.assertEqual(self.cmds, [["mount", "-o", "noatime,rw", "/dev/sdb1", str(self.slot_a)]])
+            self.assertEqual(self.mounted_paths(), [str(self.slot_a)])
+        self.assertEqual(self.cmds[-1], ["umount", str(self.slot_a)])
+        self.assertEqual(self.mounted_paths(), [])
+        self.assertEqual(self.syncs, 1)
+
+    def test_copy_b_unmounts_and_syncs_after_an_error_in_the_context(self):
+        self.env(active="b")
+        with self.assertRaisesRegex(RuntimeError, "boom"):
+            with MOD.copy_a(write=True):
+                raise RuntimeError("boom")
+        self.assertEqual(self.cmds, [["mount", "-o", "noatime,rw", "/dev/sdb1", str(self.slot_a)],
+                                     ["umount", str(self.slot_a)]])
+        self.assertEqual(self.mounted_paths(), [])
+        self.assertEqual(self.syncs, 1)
+
+    def test_copy_b_uses_copy_a_for_grubenv_and_grub_cfg_with_balanced_mounts(self):
+        self.env(active="b")
+        self.assertTrue(MOD.windows_entry_available())
+        self.assertEqual(self.cmds, [["mount", "-o", "noatime,ro", "/dev/sdb1", str(self.slot_a)],
+                                     ["umount", str(self.slot_a)]])
+        self.assertEqual(MOD.set_next_boot_entry("fz_windows"), (True, ""))
+        variables = MOD.grubenv_decode((self.slot_a / "boot" / "grub" / "grubenv").read_bytes())
+        self.assertEqual(variables, {"fz_slot": "b", "next_entry": "fz_windows"})
+        self.assertFalse((self.slot_b / "boot").exists())
+        self.assertEqual(self.cmds[-2:], [["mount", "-o", "noatime,rw", "/dev/sdb1", str(self.slot_a)],
+                                          ["umount", str(self.slot_a)]])
+        self.assertEqual(self.mounted_paths(), [])
+
+    def test_nested_reads_and_writes_reuse_the_mount_and_do_not_remount(self):
+        self.env(active="b")
+        with MOD.copy_a() as outer:
+            with MOD.copy_a() as inner:
+                self.assertEqual((outer, inner), (str(self.slot_a), str(self.slot_a)))
+            self.assertEqual(len(self.cmds), 1)
+        self.assertEqual(len(self.cmds), 2)
+        with MOD.copy_a(write=True) as outer:
+            with MOD.copy_a() as read_inside:
+                self.assertEqual(read_inside, outer)
+            with MOD.copy_a(write=True) as write_inside:
+                self.assertEqual(write_inside, outer)
+            self.assertEqual(self.cmds[-1], ["mount", "-o", "noatime,rw", "/dev/sdb1", str(self.slot_a)])
+            self.assertEqual(len(self.cmds), 3)
+        self.assertEqual(self.cmds[-1], ["umount", str(self.slot_a)])
+        self.assertEqual(self.cmds.count(["umount", str(self.slot_a)]), 2)
+        self.assertEqual(self.mounted_paths(), [])
+
+    def test_nested_write_inside_a_read_is_refused_without_a_remount(self):
+        self.env(active="b")
+        with MOD.copy_a() as outer:
+            with self.assertRaises(MOD.CopyARefused) as caught:
+                with MOD.copy_a(write=True):
+                    pass
+            self.assertIn("nested write", str(caught.exception))
+            self.assertEqual(outer, str(self.slot_a))
+        self.assertEqual(self.cmds, [["mount", "-o", "noatime,ro", "/dev/sdb1", str(self.slot_a)],
+                                     ["umount", str(self.slot_a)]])
+        self.assertEqual(self.mounted_paths(), [])
+
+    def test_copy_a_on_another_disk_is_refused_without_mounting(self):
+        rows = (("/dev/sdb", "", "", ""), ("/dev/sdb2", "/dev/sdb", "FROODZ_B", ""),
+                ("/dev/sdc", "", "", ""), ("/dev/sdc1", "/dev/sdc", "KESTREL_A64", ""))
+        self.env(active="b", rows=rows)
+        with self.assertRaises(MOD.CopyARefused) as caught:
+            with MOD.copy_a():
+                pass
+        self.assertIn("another disk", str(caught.exception))
+        self.assertEqual(self.cmds, [])
+
+    def test_copy_a_on_an_internal_disk_is_refused_without_mounting(self):
+        rows = (("/dev/sdb", "", "", ""), ("/dev/sdb2", "/dev/sdb", "FROODZ_B", ""),
+                ("/dev/nvme0n1", "", "", ""), ("/dev/nvme0n1p1", "/dev/nvme0n1", "KESTREL_A64", ""))
+        self.env(active="b", rows=rows)
+        with self.assertRaises(MOD.CopyARefused) as caught:
+            with MOD.copy_a():
+                pass
+        self.assertIn("internal disk", str(caught.exception))
+        self.assertEqual(self.cmds, [])
+        rows = (("/dev/nvme0n1", "", "", ""),
+                ("/dev/nvme0n1p1", "/dev/nvme0n1", "KESTREL_A64", ""),
+                ("/dev/nvme0n1p2", "/dev/nvme0n1", "FROODZ_B", ""))
+        os.environ["FZ_DIAG_LSBLK_OUTPUT"] = lsblk_rows(rows)
+        os.environ["FZ_DIAG_BOOT_DEV"] = "/dev/nvme0n1p2"
+        with self.assertRaises(MOD.CopyARefused) as caught:
+            with MOD.copy_a():
+                pass
+        self.assertIn("internal disk", str(caught.exception))
+        self.assertEqual(self.cmds, [])
+
+    def test_a_missing_or_ambiguous_copy_a_is_refused_without_mounting(self):
+        self.env(active="b", rows=(("/dev/sdb", "", "", ""), ("/dev/sdb2", "/dev/sdb", "FROODZ_B", "")))
+        with self.assertRaises(MOD.CopyARefused) as caught:
+            with MOD.copy_a():
+                pass
+        self.assertIn("no partition with exact label KESTREL_A64", str(caught.exception))
+        rows = (("/dev/sdb", "", "", ""),
+                ("/dev/sdb1", "/dev/sdb", "KESTREL_A64", ""),
+                ("/dev/sdb2", "/dev/sdb", "FROODZ_B", ""),
+                ("/dev/sdb3", "/dev/sdb", "KESTREL_A64", ""))
+        os.environ["FZ_DIAG_LSBLK_OUTPUT"] = lsblk_rows(rows)
+        with self.assertRaises(MOD.CopyARefused) as caught:
+            with MOD.copy_a():
+                pass
+        self.assertIn("more than one", str(caught.exception))
+        self.assertEqual(self.cmds, [])
+
+    def test_a_normal_user_is_refused_before_anything_is_mounted(self):
+        self.env(active="b")
+        with mock.patch.object(MOD, "_root_ok", lambda: False), self.assertRaises(MOD.CopyARefused) as caught:
+            with MOD.copy_a():
+                pass
+        self.assertIn("root-only", str(caught.exception))
+        self.assertEqual(self.cmds, [])
+
+    def test_another_mount_already_at_the_private_folder_is_refused(self):
+        self.env(active="b")
+        self.mounts.write_text("/dev/sdc1 %s vfat ro 0 0\n" % self.slot_a, encoding="utf-8")
+        with self.assertRaises(MOD.CopyARefused) as caught:
+            with MOD.copy_a():
+                pass
+        self.assertIn("already", str(caught.exception))
+        self.assertEqual(self.cmds, [])
+
+
+@unittest.skipIf(sys.platform == "win32", "needs POSIX flock")
+class StickLock(unittest.TestCase):
+    def test_it_is_reentrant_and_releases_after_an_error(self):
+        import fcntl
+        with tempfile.TemporaryDirectory(prefix="fz-diag-lock-") as tmp:
+            path = os.path.join(tmp, "update.lock")
+            old = os.environ.get("FZ_UPDATE_LOCK")
+            os.environ["FZ_UPDATE_LOCK"] = path
+            state = mock.patch.object(MOD, "_STICK_LOCK", {"path": None, "handle": None, "depth": 0})
+            state.start()
+            self.addCleanup(state.stop)
+            try:
+                with MOD.stick_lock():
+                    with MOD.stick_lock():
+                        self.assertEqual(MOD._STICK_LOCK["depth"], 2)
+                    self.assertEqual(MOD._STICK_LOCK["depth"], 1)
+                self.assertEqual(MOD._STICK_LOCK["depth"], 0)
+                with self.assertRaises(RuntimeError):
+                    with MOD.stick_lock():
+                        raise RuntimeError("x")
+                self.assertEqual(MOD._STICK_LOCK["depth"], 0)
+                with open(path, "a") as held:
+                    fcntl.flock(held, fcntl.LOCK_EX)
+                    with self.assertRaises(MOD.StickLockError) as caught:
+                        with MOD.stick_lock(timeout=0, sleep=lambda _s: None, clock=lambda: 0):
+                            pass
+                self.assertIn("try again later", str(caught.exception))
+            finally:
+                if old is None:
+                    os.environ.pop("FZ_UPDATE_LOCK", None)
+                else:
+                    os.environ["FZ_UPDATE_LOCK"] = old
+
+
 if __name__ == "__main__":
     unittest.main()

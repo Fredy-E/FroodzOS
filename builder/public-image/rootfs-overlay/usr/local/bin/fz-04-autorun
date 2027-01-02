@@ -182,50 +182,68 @@ def validate(raw, now=None):
 
 
 def archive(request_id, outcome):
-    """Move the request out of the way (atomic rename on the same stick); returns (ok, why)."""
-    src = request_path()
-    done = os.path.join(autorun_dir(), "done")
+    """Move the request out of the way (atomic rename on copy A); returns (ok, why)."""
     safe = request_id if request_id and ID_RE.match(request_id) else "invalid-" + fz_diag.utc_stamp()
-    dst = os.path.join(done, "%s-%s.json" % (safe, fz_diag.utc_stamp()))
     try:
-        os.makedirs(done, exist_ok=True)
-        os.replace(src, dst)
-    except OSError as exc:
+        with fz_diag.copy_a(write=True) as base:
+            folder = os.path.join(base, "FroodzOS-autorun")
+            src = os.path.join(folder, "request.json")
+            done = os.path.join(folder, "done")
+            dst = os.path.join(done, "%s-%s.json" % (safe, fz_diag.utc_stamp()))
+            os.makedirs(done, exist_ok=True)
+            os.replace(src, dst)
+            try:  # best effort: record what happened to it
+                with open(dst, encoding="utf-8") as fh:
+                    body = json.load(fh)
+                if isinstance(body, dict):
+                    body["outcome"] = outcome
+                    body["boot_id"] = fz_diag.boot_id()
+                    with open(dst, "w", encoding="utf-8") as fh:
+                        json.dump(body, fh, indent=1, sort_keys=True)
+                        fh.flush()
+                        os.fsync(fh.fileno())
+            except (OSError, ValueError):
+                pass
+    except (OSError, fz_diag.CopyARefused) as exc:
         return False, "cannot move the request out of the way (%s)" % exc
-    try:  # best effort: record what happened to it
-        with open(dst, encoding="utf-8") as fh:
-            body = json.load(fh)
-        if isinstance(body, dict):
-            body["outcome"] = outcome
-            body["boot_id"] = fz_diag.boot_id()
-            with open(dst, "w", encoding="utf-8") as fh:
-                json.dump(body, fh, indent=1, sort_keys=True)
-                fh.flush()
-                os.fsync(fh.fileno())
-    except (OSError, ValueError):
-        pass
     return True, ""
 
 
 def read_request():
     try:
-        with open(request_path(), encoding="utf-8") as fh:
-            return fh.read(), ""
-    except FileNotFoundError:
+        with fz_diag.copy_a() as base:
+            path = os.path.join(base, "FroodzOS-autorun", "request.json")
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    return fh.read(), ""
+            except FileNotFoundError:
+                return None, "no request"
+            except OSError as exc:
+                return None, "cannot read the request: %s" % exc
+    except fz_diag.CopyARefused as exc:
+        print("fz-04-autorun: copy A cannot be opened: %s" % exc, file=sys.stderr, flush=True)
         return None, "no request"
-    except OSError as exc:
-        return None, "cannot read the request: %s" % exc
 
 
 def record(text):
     """Keep the outcome where Windows (the stick) and FroodzOS (the persistent partition) can read it; best effort."""
     line = "%s boot %s: %s\n" % (fz_diag.utc_stamp(), fz_diag.boot_id(), text)
-    paths = [os.path.join(autorun_dir(), "last-result.txt")]
+    try:
+        with fz_diag.copy_a(write=True) as base:
+            path = os.path.join(base, "FroodzOS-autorun", "last-result.txt")
+            try:
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(line)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            except OSError:
+                pass
+    except fz_diag.CopyARefused:
+        pass
     if os.path.ismount(fz_diag.PERSIST):
-        paths.append(os.path.join(fz_diag.PERSIST, "accept", "fz-04-autorun.txt"))
-    for path in paths:
         try:
-            with open(path, "w", encoding="utf-8") as fh:
+            with open(os.path.join(fz_diag.PERSIST, "accept", "fz-04-autorun.txt"),
+                      "w", encoding="utf-8") as fh:
                 fh.write(line)
                 fh.flush()
                 os.fsync(fh.fileno())
@@ -278,7 +296,6 @@ def run():
     raw, why = read_request()
     if raw is None:
         if why == "no request":
-            print("fz-04-autorun: nothing to do (%s)." % why, flush=True)
             return 0
         return not_started(why)
     writable, read_only_why = fz_diag.ensure_stick_writable()

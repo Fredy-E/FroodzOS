@@ -5,6 +5,7 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import os
 import sys
 import tempfile
 import time
@@ -170,10 +171,9 @@ class Run(unittest.TestCase):
     def done(self):
         return sorted((self.dir / "done").glob("*.json"))
 
-    def test_no_request_does_nothing(self):
-        rc, out, _ = self.run_main()
-        self.assertEqual((rc, self.calls), (0, []))
-        self.assertIn("nothing to do", out)
+    def test_no_request_does_nothing_silently(self):
+        rc, out, err = self.run_main()
+        self.assertEqual((rc, self.calls, out, err), (0, [], "", ""))
 
     def test_a_request_starts_the_one_boot_test_with_the_requested_ending(self):
         self.put(request())
@@ -335,12 +335,135 @@ class Run(unittest.TestCase):
         self.assertTrue((self.dir / "request.json").exists())
 
 
+class CopyB(unittest.TestCase):
+    """When copy B runs, the request on copy A is still found, run once and archived on copy A."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="fz-autorun-copy-b-")
+        self.addCleanup(self.temp.cleanup)
+        base = Path(self.temp.name)
+        self.b = base / "slot_b"
+        self.a = base / "slot_a"
+        (self.b / "EFI" / "Linux").mkdir(parents=True)
+        (self.b / "froodzos" / "aarch64").mkdir(parents=True)
+        (self.a / "boot" / "grub").mkdir(parents=True)
+        (self.a / "FroodzOS-autorun").mkdir()
+        (self.a / "boot" / "grub" / "grubenv").write_bytes(AUTO.fz_diag.grubenv_encode({"fz_slot": "b"}))
+        self.mounts = base / "mounts"
+        self.mounts.write_text("", encoding="utf-8")
+        self.cmdline = base / "cmdline"
+        self.cmdline.write_text("archisolabel=FROODZ_B\n", encoding="utf-8")
+        self.calls = []
+        self.cmds = []
+        self.mount_dev = ""
+        rows = (("/dev/sdb", "", "", ""),
+                ("/dev/sdb1", "/dev/sdb", "KESTREL_A64", ""),
+                ("/dev/sdb2", "/dev/sdb", "FROODZ_B", ""))
+        lsblk = "\n".join('NAME="%s" PKNAME="%s" LABEL="%s" UUID=""' % row[:3] for row in rows) + "\n"
+        for name in ("FZ_DIAG_LSBLK", "FZ_DIAG_LSBLK_OUTPUT", "FZ_DIAG_LSBLK_OUTPUT_FILE",
+                     "FZ_DIAG_BOOT_DEV", "FZ_DIAG_MOUNTS", "FZ_DIAG_CMDLINE", "FZ_UPDATE_LOCK"):
+            self.addCleanup(os.environ.pop, name, None)
+        os.environ["FZ_DIAG_MOUNTS"] = str(self.mounts)
+        os.environ["FZ_DIAG_CMDLINE"] = str(self.cmdline)
+        os.environ["FZ_DIAG_BOOT_DEV"] = "/dev/sdb2"
+        os.environ["FZ_DIAG_LSBLK_OUTPUT"] = lsblk
+        os.environ["FZ_UPDATE_LOCK"] = str(base / "update.lock")
+        for patcher in (
+            mock.patch.object(AUTO.fz_diag, "BOOTMNT", str(self.b)),
+            mock.patch.object(AUTO.fz_diag, "COPY_A_DIR", str(self.a)),
+            mock.patch.object(AUTO.fz_diag, "_root_ok", lambda: True),  # the suite runs as a normal user
+            mock.patch.object(AUTO.fz_diag, "_COPY_A_OPEN", {"path": None, "device": None,
+                                                             "write": False, "depth": 0}),
+            mock.patch.object(AUTO.fz_diag, "_STICK_LOCK", {"path": None, "handle": None, "depth": 0}),
+            mock.patch.object(AUTO.fz_diag, "run", self.fake_run),
+            mock.patch.object(AUTO, "is_root", lambda: True),
+            mock.patch.object(AUTO.fz_diag, "boot_id", lambda: "boot-b"),
+            mock.patch.object(AUTO.fz_diag, "PERSIST", str(base / "no-persist")),
+            mock.patch.object(AUTO.fz_diag, "ensure_stick_writable", lambda: (True, "")),
+            mock.patch.object(AUTO, "all_tool", lambda: "/usr/local/bin/fz-04-all"),
+            mock.patch.object(AUTO.subprocess, "call", self.fake_call),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def fake_run(self, argv, timeout=30):
+        self.cmds.append(list(argv))
+        if argv[:2] == ["mount", "-o"] and len(argv) == 5 and argv[2] in ("noatime,ro", "noatime,rw"):
+            self.mount_dev = argv[3]
+            mode = "rw" if argv[2].endswith("rw") else "ro"
+            self.mounts.write_text("%s %s vfat %s 0 0\n" % (argv[3], argv[4], mode), encoding="utf-8")
+            return 0, ""
+        if argv[:1] == ["umount"] and len(argv) == 2:
+            lines = [line for line in self.mounts.read_text(encoding="utf-8").splitlines()
+                     if len(line.split()) < 2 or line.split()[1] != argv[1]]
+            self.mounts.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+            return 0, ""
+        return 1, "unexpected command"
+
+    def fake_call(self, argv):
+        self.calls.append(list(argv))
+        self.request_present_at_start = (self.a / "FroodzOS-autorun" / "request.json").exists()
+        return 0
+
+    def run_main(self, argv=None):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = AUTO.main(argv or [])
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_a_request_is_found_run_once_and_archived_on_copy_a_while_b_runs(self):
+        (self.a / "FroodzOS-autorun" / "request.json").write_text(request(id="runb"))
+        rc, out, err = self.run_main()
+        self.assertEqual((rc, err), (0, ""))
+        self.assertIn("accepted", out)
+        self.assertEqual(self.calls, [["/usr/local/bin/fz-04-all", "--auto", "--then", "windows"]])
+        self.assertFalse(self.request_present_at_start)
+        self.assertFalse((self.a / "FroodzOS-autorun" / "request.json").exists())
+        (done,) = list((self.a / "FroodzOS-autorun" / "done").glob("*.json"))
+        body = json.loads(done.read_text())
+        self.assertEqual((body["id"], body["outcome"], body["boot_id"]), ("runb", "started", "boot-b"))
+        self.assertIn("started request runb", (self.a / "FroodzOS-autorun" / "last-result.txt").read_text())
+        self.assertFalse((self.b / "FroodzOS-autorun").exists())
+        self.assertEqual(self.cmds[0], ["mount", "-o", "noatime,ro", "/dev/sdb1", str(self.a)])
+        self.assertIn(["mount", "-o", "noatime,rw", "/dev/sdb1", str(self.a)], self.cmds)
+        self.assertEqual(self.cmds[-1], ["umount", str(self.a)])
+        self.assertEqual(self.mounts.read_text(encoding="utf-8"), "")
+        self.assertEqual(self.cmds.count(["mount", "-o", "noatime,ro", "/dev/sdb1", str(self.a)]), 1)
+        self.assertEqual(self.cmds.count(["mount", "-o", "noatime,rw", "/dev/sdb1", str(self.a)]), 2)
+        self.assertEqual(self.cmds.count(["umount", str(self.a)]), 3)
+        before = len(self.cmds)
+        rc, out, err = self.run_main()
+        self.assertEqual((rc, out, err, len(self.calls)), (0, "", "", 1))
+        self.assertEqual(self.cmds[before:], [["mount", "-o", "noatime,ro", "/dev/sdb1", str(self.a)],
+                                             ["umount", str(self.a)]])
+        self.assertEqual(self.mounts.read_text(encoding="utf-8"), "")
+        self.assertFalse((self.b / "FroodzOS-autorun").exists())
+
+    def test_no_request_on_copy_a_is_silent_and_changes_nothing(self):
+        rc, out, err = self.run_main()
+        self.assertEqual((rc, out, err, self.calls), (0, "", "", []))
+        self.assertEqual(self.cmds, [["mount", "-o", "noatime,ro", "/dev/sdb1", str(self.a)],
+                                     ["umount", str(self.a)]])
+        self.assertEqual(self.mounts.read_text(encoding="utf-8"), "")
+        self.assertFalse((self.a / "FroodzOS-autorun" / "last-result.txt").exists())
+        self.assertFalse((self.a / "FroodzOS-autorun" / "done").exists())
+        self.assertFalse((self.b / "FroodzOS-autorun").exists())
+
+    def test_a_refused_copy_a_means_no_request_and_no_mount(self):
+        rows = (("/dev/sdb", "", "", ""), ("/dev/sdb2", "/dev/sdb", "FROODZ_B", ""))
+        lsblk = "\n".join('NAME="%s" PKNAME="%s" LABEL="%s" UUID=""' % row[:3] for row in rows) + "\n"
+        os.environ["FZ_DIAG_LSBLK_OUTPUT"] = lsblk
+        rc, out, err = self.run_main()
+        self.assertEqual((rc, out, self.calls, self.cmds), (0, "", [], []))
+        self.assertIn("copy A cannot be opened", err)
+
+
 class Wiring(unittest.TestCase):
-    def test_the_unit_runs_only_on_a_test_entry_with_persistence_and_a_request(self):
+    def test_the_unit_runs_on_a_test_entry_with_persistence_and_checks_for_the_request_itself(self):
         unit = (OVERLAY / "etc/systemd/system/fz-04-autorun.service").read_text()
         self.assertIn("ConditionKernelCommandLine=fz_test_autorun=1", unit)
         self.assertIn("ConditionKernelCommandLine=fz_persist=1", unit)
-        self.assertIn("ConditionPathExists=/run/archiso/bootmnt/FroodzOS-autorun/request.json", unit)
+        self.assertNotIn("ConditionPathExists=", unit)   # copy A may be the other partition when B runs
         self.assertIn("ExecStart=/usr/local/bin/fz-04-autorun", unit)
         # the older private hook (fz-stick-autorun, flag fz_autorun=1) must stay a separate thing
         self.assertNotIn("fz_autorun=1", unit)
