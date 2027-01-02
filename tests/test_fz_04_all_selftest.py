@@ -37,7 +37,7 @@ class SelfTestEntry(T.Base):
     def test_the_middle_restart_selects_the_self_test_entry_once(self):
         rc, out, _ = self.call(ALL.start)
         self.assertEqual(rc, 0)
-        self.assertEqual(self.env(), {"next_entry": "fz_selftest", "saved_entry": "0"})
+        self.assertEqual(self.env(), {"next_entry": "fz_selftest", "fz_return": "1", "saved_entry": "0"})
         self.assertEqual(self.systemctl, [["--no-block", "reboot"]])
         self.assertIn("self-test entry once", out)
 
